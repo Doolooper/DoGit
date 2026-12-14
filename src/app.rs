@@ -25,9 +25,10 @@ use crate::icons;
 use crate::remote_view::RemoteView;
 use crate::repo_picker::{RepoEvent, RepoPicker};
 use crate::repos::{self, RepoList};
-use crate::config::{self, Config, Theme};
+use crate::config::{self, CloseToTray, Config, Theme};
 use crate::nav::{self, ListView, NavKeys, Pane, TreeCursor, TreeMove};
 use crate::shortcuts::{Action, Keymap, Scope};
+use crate::tray::{self, Tray, TrayCommand};
 use crate::worktree_view::{Event, WorktreeView};
 
 const ROW_HEIGHT: f32 = 22.0;
@@ -214,6 +215,14 @@ pub struct DoGitApp {
     show_shortcuts: bool,
     /// List keys taken from the input in `raw_input_hook`, applied one per frame.
     pending_nav: std::collections::VecDeque<NavKeys>,
+    /// The tray icon (Windows, macOS); `None` where there is none.
+    tray: Option<Tray>,
+    /// The window is hidden in the tray.
+    hidden: bool,
+    /// Quit asked for (tray, Quit key): let the next close through.
+    quitting: bool,
+    /// Ask whether closing should keep DoGit in the tray (first close).
+    ask_close: bool,
 }
 
 impl DoGitApp {
@@ -259,6 +268,10 @@ impl DoGitApp {
             details_view: ListView::default(),
             show_shortcuts: false,
             pending_nav: Default::default(),
+            tray: Tray::new(ctx),
+            hidden: false,
+            quitting: false,
+            ask_close: false,
         };
         match initial_path {
             Some(path) => app.open(path),
@@ -574,6 +587,7 @@ impl DoGitApp {
                 }
                 Action::ZoomIn | Action::ZoomOut | Action::ZoomReset => self.zoom(ctx, action),
                 Action::Shortcuts => self.show_shortcuts = true,
+                Action::Quit => self.quit(ctx),
                 _ => {}
             }
         }
@@ -614,6 +628,7 @@ impl DoGitApp {
     /// Show the branch, repository and shortcuts windows and act on what they return.
     fn pickers(&mut self, ctx: &egui::Context) {
         self.shortcuts_window(ctx);
+        self.close_to_tray_window(ctx);
         match self.branch_picker.show(ctx, self.keymap.label(Action::SwitchBranch)) {
             Some(BranchEvent::CheckedOut) => self.refresh_history(false),
             Some(BranchEvent::Show(id)) => self.select(id),
@@ -831,12 +846,18 @@ impl DoGitApp {
         let mut theme = self.config.theme;
         let mut open_shortcuts = false;
         let mut open_file = false;
+        let mut keep_in_tray = self.config.close_to_tray == CloseToTray::Yes;
+        let has_tray = self.tray.is_some();
         let problems = self.config_problems.len();
         let text = if problems > 0 { format!("{} {problems}", icons::SETTINGS) } else { icons::SETTINGS.to_string() };
         ui.menu_button(text, |ui| {
             ui.weak("Theme");
             for choice in Theme::ALL {
                 ui.radio_value(&mut theme, choice, choice.name());
+            }
+            if has_tray {
+                ui.separator();
+                ui.checkbox(&mut keep_in_tray, format!("Keep running in the {} when closed", tray::place()));
             }
             ui.separator();
             let label = self.keymap.tip(&format!("{} Keyboard shortcuts", icons::KEYBOARD), Action::Shortcuts);
@@ -860,6 +881,121 @@ impl DoGitApp {
         }
         if open_file {
             self.open_config_file();
+        }
+        if has_tray && keep_in_tray != (self.config.close_to_tray == CloseToTray::Yes) {
+            self.config.set_close_to_tray(if keep_in_tray { CloseToTray::Yes } else { CloseToTray::No });
+        }
+    }
+
+    /// Menu clicks on the tray icon; runs in `logic`, so also while hidden.
+    fn tray_commands(&mut self, ctx: &egui::Context) {
+        let Some(tray) = self.tray.as_mut() else {
+            return;
+        };
+        tray.set_repos(tray::recent_entries(&self.repo_picker.list.pinned, &self.repo_picker.list.recent));
+        tray.set_tooltip(&match &self.current_path {
+            Some(path) => format!("DoGit · {}", repos::display_name(path)),
+            None => "DoGit".to_string(),
+        });
+        for command in tray.poll() {
+            match command {
+                TrayCommand::Show => self.show_window(ctx),
+                TrayCommand::Open(path) => {
+                    self.show_window(ctx);
+                    let current = self.current_path.as_deref().is_some_and(|c| repos::same_path(c, &path));
+                    if !current && self.can_switch() {
+                        self.open(path);
+                    }
+                }
+                TrayCommand::Fetch => {
+                    if matches!(self.state, State::Ready(_))
+                        && let Some(path) = self.worktree.repo_path().map(Path::to_path_buf)
+                    {
+                        self.remote.shortcut(&path, self.worktree.status(), Action::Fetch);
+                    }
+                }
+                TrayCommand::Quit => self.quit(ctx),
+            }
+        }
+    }
+
+    fn show_window(&mut self, ctx: &egui::Context) {
+        if std::mem::take(&mut self.hidden) {
+            tray::set_in_dock(true);
+        }
+        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+    }
+
+    fn hide_window(&mut self, ctx: &egui::Context) {
+        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+        tray::set_in_dock(false);
+        self.hidden = true;
+    }
+
+    /// Quit for real, even where closing hides the window.
+    fn quit(&mut self, ctx: &egui::Context) {
+        self.quitting = true;
+        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+    }
+
+    /// The window's close button: hide to the tray, ask the first time, or quit.
+    fn on_close_requested(&mut self, ctx: &egui::Context) {
+        if self.quitting || self.tray.is_none() {
+            return;
+        }
+        match self.config.close_to_tray {
+            CloseToTray::No => {}
+            CloseToTray::Yes => {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                self.hide_window(ctx);
+            }
+            CloseToTray::Ask => {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                self.ask_close = true;
+            }
+        }
+    }
+
+    /// First close: keep DoGit in the tray, or quit? The answer is saved.
+    fn close_to_tray_window(&mut self, ctx: &egui::Context) {
+        if !self.ask_close {
+            return;
+        }
+        let place = tray::place();
+        let quit_key = self.keymap.label(Action::Quit).map(|k| format!(", or with {k}")).unwrap_or_default();
+        let mut choice = None;
+        let modal = egui::Modal::new(egui::Id::unique("close_to_tray")).show(ctx, |ui| {
+            ui.set_width(400.0);
+            ui.heading(format!("Keep DoGit in the {place}?"));
+            ui.add_space(6.0);
+            ui.label(format!(
+                "Closing the window can leave DoGit running in the {place}, ready to open again at once. Quit it from the {place} icon{quit_key}."
+            ));
+            ui.add_space(4.0);
+            ui.weak("You can change this later in the settings menu.");
+            ui.add_space(10.0);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.button("Keep running").clicked() {
+                    choice = Some(CloseToTray::Yes);
+                }
+                if ui.button("Quit").clicked() {
+                    choice = Some(CloseToTray::No);
+                }
+            });
+        });
+        if modal.should_close() {
+            self.ask_close = false; // Esc: keep the window open, ask again next time
+        }
+        if let Some(choice) = choice {
+            self.ask_close = false;
+            self.config.set_close_to_tray(choice);
+            if choice == CloseToTray::Yes {
+                self.hide_window(ctx);
+            } else {
+                self.quit(ctx);
+            }
         }
     }
 
@@ -1235,8 +1371,24 @@ impl eframe::App for DoGitApp {
         self.pending_nav.extend(NavKeys::take(&mut raw_input.events));
     }
 
+    /// Runs before every `ui`, and also while the window is hidden in the tray
+    /// whenever something asks for a repaint (a tray click, a running fetch).
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // After fetch, pull or push: branches and the working copy may have changed.
+        if let Some(finished) = self.remote.poll(ctx) {
+            self.worktree.refresh();
+            if finished.ok && matches!(self.state, State::Ready(_)) {
+                self.refresh_history(true);
+            }
+        }
+        self.tray_commands(ctx);
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        if ctx.input(|i| i.viewport().close_requested()) {
+            self.on_close_requested(&ctx);
+        }
         self.poll_loading(&ctx);
         self.poll_reloading(&ctx);
         self.sync_changes(&ctx);
@@ -1247,14 +1399,6 @@ impl eframe::App for DoGitApp {
         {
             // Add the new commit to the history and select it; stay in Changes.
             self.refresh_history(false);
-        }
-
-        // After fetch, pull or push: branches and the working copy may have changed.
-        if let Some(finished) = self.remote.poll(&ctx) {
-            self.worktree.refresh();
-            if finished.ok && matches!(self.state, State::Ready(_)) {
-                self.refresh_history(true);
-            }
         }
 
         // Files may have changed in an editor while the window was in the background.

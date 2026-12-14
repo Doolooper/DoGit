@@ -8,8 +8,8 @@
 //!   template image on macOS (the menu bar tints it) and for the tray.
 //!
 //! Small sizes are drawn from `*-small.svg` (solid leaves, thicker lines),
-//! which reads better than a plain downscale: the app icon at 16 px, the
-//! tray at 16 and 32 px (32 is the double-resolution 16).
+//! which reads better than a plain downscale: the app icon at 16 px and
+//! every tray size (the menu bar shows it about 18 pt high).
 //!
 //! Run from the repository root:
 //! `cargo run --release --manifest-path tools/make-icons/Cargo.toml`
@@ -34,7 +34,7 @@ fn main() {
     std::fs::write(dir.join("dogit.ico"), ico(&ico_entries)).expect("write ico");
     std::fs::write(dir.join("icon-mac-512.png"), render(dir, "dogit-mac", 512, 0)).expect("write png");
     for size in TRAY_SIZES {
-        std::fs::write(dir.join(format!("tray-{size}.png")), render(dir, "tray", size, 32)).expect("write png");
+        std::fs::write(dir.join(format!("tray-{size}.png")), render(dir, "tray", size, 64)).expect("write png");
     }
     println!("wrote {} app sizes, dogit.ico, the macOS icon and {} tray sizes", APP_SIZES.len(), TRAY_SIZES.len());
 }

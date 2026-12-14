@@ -25,6 +25,9 @@ as they do on the command line.
   and Cancel.
 - **Keyboard**: arrow keys in every list and tree, and configurable
   shortcuts for every action (see below).
+- **Tray / menu bar**: on Windows and macOS, closing the window can keep
+  DoGit running in the tray (menu bar on macOS), with Show, recent
+  repositories, Fetch and Quit in its menu.
 - **Light and dark theme**, following the system by default.
 - **Small and quick**: about 6 MB as a single binary. On a 252k-commit
   repository the history loads in about 0.6 s and the app uses about
@@ -62,6 +65,7 @@ every shortcut and any problems in the file.
 [general]
 theme = "system"        # "system", "light" or "dark"
 zoom = 1.0              # 0.5 to 3.0
+close_to_tray = "ask"   # "ask", true or false (Windows, macOS)
 
 [keys]
 fetch  = "Cmd+Shift+F"
@@ -87,6 +91,7 @@ Control key.
 | Commit | ⌘Enter | Ctrl+Enter |
 | Zoom in / out / actual size | ⌘= / ⌘- / ⌘0 | Ctrl+= / Ctrl+- / Ctrl+0 |
 | Keyboard shortcuts | F1 | F1 |
+| Quit | ⌘Q | Ctrl+Q |
 
 In lists (not configurable): Up/Down, Page Up/Down and Home/End move the
 selection, Left/Right close or open folders, and Tab / Shift+Tab move

@@ -44,6 +44,7 @@ UI-free modules:
 | `src/icons.rs` | Monochrome icons: the Phosphor glyphs we use, subset at compile time and added as a text-font fallback | Yes (egui fonts only) |
 | `src/shortcuts.rs` | The configurable actions and their default keys, parsing `Cmd+Shift+F`, conflicts, exact matching, labels (`⇧⌘F` on macOS, `Ctrl+Shift+F` elsewhere) | No (egui key types only) |
 | `src/nav.rs` | The fixed list keys (arrows, Page Up/Down, Home/End, Tab): list and folder-tree moves, panes, scrolling a row into view | No (egui key types only) |
+| `src/tray.rs` | Tray / menu bar icon and menu (Windows, macOS): menu entries and ids (tested), events to the app, leaving the Dock while hidden on macOS | Platform only (no egui drawing) |
 | `src/branch_picker.rs` | The branch window (Ctrl+B) | Yes (egui only) |
 | `src/repo_picker.rs` | The repository window (Ctrl+O), folder picker | Yes (egui only) |
 | `src/main.rs` | Window setup and icon, command-line argument | Yes (eframe only) |
@@ -370,7 +371,7 @@ instance and more) are in [LATER.md](LATER.md).
     could not send ⌘= to the window, and the test repo had no remote);
     check on Windows and Linux; a settings window instead of editing the
     file, if wanted.
-12. 🔄 **Tray icon, close to tray** (from LATER.md).
+12. ✅ **Tray icon, close to tray** (from LATER.md).
     Done: a new app icon to go with it. Was a dark red "G" on white,
     which could be any Git tool and does not work as a menu bar icon.
     Now a sprout (a commit at the root of a branch with two leaves) on a
@@ -388,27 +389,47 @@ instance and more) are in [LATER.md](LATER.md).
     other app in the Dock. Other systems keep the full-size 256 px tile.
     Binary unchanged at 6,070,176 bytes on macOS (the 512 px macOS PNG,
     13.7 KB, fits in segment padding).
-    Plan for the tray itself:
-    On the systems that support it: Windows and macOS first; Linux only if it
-    is easy (see the last point), otherwise skipped there and the window
-    closes as usual.
-
-    - A tray icon (the `tray-icon` crate; menu bar icon on macOS) with a
-      menu: Show DoGit, recent repositories, Fetch all, Quit.
-    - Closing the window hides it instead of quitting
-      (`ViewportCommand::CancelClose` + `ViewportCommand::Visible(false)`);
-      Quit from the tray or Ctrl+Q really exits. A setting turns this off.
-    - First time the window closes to the tray, say so once (a small notice),
-      so people don't think it quit.
-    - Pairs well with auto-fetch on a timer (step 5) and a badge or tooltip
-      for "N new commits upstream".
-    - Check memory while hidden: egui should not repaint; drop large caches
-      (diffs) when hidden for a while.
-    - Linux: `tray-icon` needs GTK and libappindicator, and not every desktop
-      shows tray icons (GNOME needs an extension). Skip it there unless it
-      stays small and simple: build the tray only for `cfg(windows)` and
-      `cfg(target_os = "macos")`, and on Linux leave closing the window as
-      quitting.
+    The tray itself (`src/tray.rs`, Windows and macOS; Linux has none and
+    closing quits as before):
+    - A menu bar icon on macOS (the black sprout as a template image, 64 px
+      drawn at 16 pt, tinted by the system) and a tray icon on Windows
+      (the coloured 32 px app icon; a left click shows the window, the menu
+      is on the right button). Tooltip: `DoGit · <repository>`.
+    - Menu: Show DoGit, Open recent ▸ (pinned then recent, at most 10, the
+      parent folder added when two share a name), Fetch (the open
+      repository, same rules as the toolbar button), Quit DoGit.
+    - Clicks arrive on the tray library's thread; they go over a channel
+      and wake egui with `request_repaint`. eframe 0.38 calls `App::logic`
+      even while the window is hidden, so the app handles them there. The
+      fetch result is polled in `logic` too, so a fetch started from the
+      tray finishes while hidden.
+    - Closing the window: `close_to_tray` in `config.toml` (`"ask"` by
+      default, then `true` or `false`). The first close asks "Keep DoGit
+      in the menu bar / tray?" (Keep running / Quit; Esc keeps the window
+      open) and saves the answer; the gear menu has a checkbox to change
+      it. Hiding sends `CancelClose` + `Visible(false)`.
+    - macOS: while hidden, DoGit leaves the Dock (accessory activation
+      policy) and comes back when shown, as menu bar apps do; with the
+      Dock icon left in place, a click on it could not bring the window
+      back (winit does not report it).
+    - Quit: a new action `quit` (Cmd+Q / Ctrl+Q), the tray's Quit, and
+      macOS's own ⌘Q all exit for real.
+    Dependencies: `tray-icon` 0.28 with `default-features = false` (its
+    defaults are only the Linux GTK backends), for Windows and macOS only;
+    it brings `muda` for menus. On macOS also `objc2` and `objc2-app-kit`
+    (3 features), which winit already uses.
+    Tests: 73 → 76 (menu entries, labels, menu ids; `close_to_tray` and
+    `true`/`false` values in the config).
+    Measured on macOS (arm64, release): binary 6,070,176 → 6,224,896 bytes
+    (**+154,720 bytes**); `__TEXT` +128 KB.
+    Checked on macOS (by hand): the menu bar icon and its menu, the
+    first-close question, hiding to the menu bar and leaving the Dock,
+    Show DoGit bringing the window and the Dock icon back, Open recent and
+    Quit.
+    Left for later: check on Windows (tray icon, left click, menu); memory
+    while hidden (drop large caches after a while); auto-fetch on a timer
+    with "N new commits" in the tooltip; a notice the first time the
+    window hides, if the question turns out not to be enough.
 
 Check timings on any repo with:
 

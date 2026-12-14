@@ -46,6 +46,28 @@ impl Theme {
     }
 }
 
+/// What closing the window does where there is a tray (Windows, macOS).
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum CloseToTray {
+    /// Ask the first time, then remember the answer.
+    #[default]
+    Ask,
+    /// Hide the window; DoGit keeps running in the tray.
+    Yes,
+    /// Quit.
+    No,
+}
+
+impl CloseToTray {
+    fn literal(self) -> &'static str {
+        match self {
+            CloseToTray::Ask => "\"ask\"",
+            CloseToTray::Yes => "true",
+            CloseToTray::No => "false",
+        }
+    }
+}
+
 pub const ZOOM_RANGE: std::ops::RangeInclusive<f32> = 0.5..=3.0;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -53,6 +75,7 @@ pub struct Config {
     pub theme: Theme,
     /// UI scale; 1.0 is actual size.
     pub zoom: f32,
+    pub close_to_tray: CloseToTray,
     /// `[keys]` entries as written: action name and its keys.
     pub keys: Vec<(String, Vec<String>)>,
     /// Lines that could not be used, with their line numbers.
@@ -65,7 +88,7 @@ pub struct Config {
 
 impl Default for Config {
     fn default() -> Self {
-        Self { theme: Theme::System, zoom: 1.0, keys: Vec::new(), problems: Vec::new(), text: String::new(), file: None, modified: None }
+        Self { theme: Theme::System, zoom: 1.0, close_to_tray: CloseToTray::Ask, keys: Vec::new(), problems: Vec::new(), text: String::new(), file: None, modified: None }
     }
 }
 
@@ -151,9 +174,12 @@ impl Config {
                 },
                 ("general", "zoom", Value::Number(z)) if ZOOM_RANGE.contains(&(z as f32)) => config.zoom = z as f32,
                 ("general", "zoom", _) => config.problems.push(problem("zoom: a number from 0.5 to 3.0".to_string())),
+                ("general", "close_to_tray", Value::Bool(yes)) => config.close_to_tray = if yes { CloseToTray::Yes } else { CloseToTray::No },
+                ("general", "close_to_tray", Value::Text(t)) if t == "ask" => config.close_to_tray = CloseToTray::Ask,
+                ("general", "close_to_tray", _) => config.problems.push(problem("close_to_tray: true, false or \"ask\"".to_string())),
                 ("keys", name, Value::Text(t)) => config.keys.push((name.to_string(), vec![t])),
                 ("keys", name, Value::List(list)) => config.keys.push((name.to_string(), list)),
-                ("keys", name, Value::Number(_)) => config.problems.push(problem(format!("{name}: keys are text, like \"Cmd+B\""))),
+                ("keys", name, Value::Number(_) | Value::Bool(_)) => config.problems.push(problem(format!("{name}: keys are text, like \"Cmd+B\""))),
                 (section, key, _) => config.problems.push(problem(format!("unknown setting {key} in [{section}]"))),
             }
         }
@@ -175,6 +201,13 @@ impl Config {
         }
     }
 
+    pub fn set_close_to_tray(&mut self, value: CloseToTray) {
+        if self.close_to_tray != value {
+            self.close_to_tray = value;
+            self.set_value("general", "close_to_tray", value.literal());
+        }
+    }
+
     fn set_value(&mut self, section: &str, key: &str, literal: &str) {
         self.text = replace_value(&self.text, section, key, literal);
         if let Some(file) = &self.file {
@@ -188,6 +221,7 @@ impl Config {
 enum Value {
     Text(String),
     Number(f64),
+    Bool(bool),
     List(Vec<String>),
 }
 
@@ -217,6 +251,11 @@ fn parse_value(value: &str) -> Result<Value, String> {
             rest = after.trim_start();
             rest = rest.strip_prefix(',').unwrap_or(rest).trim_start();
         }
+    }
+    match value {
+        "true" => return Ok(Value::Bool(true)),
+        "false" => return Ok(Value::Bool(false)),
+        _ => {}
     }
     value.parse::<f64>().map(Value::Number).map_err(|_| format!("cannot read \"{value}\"; put text in quotes"))
 }
@@ -304,7 +343,10 @@ pub fn default_text(theme: Theme, mac: bool) -> String {
          # \"system\" follows the operating system; or \"light\" or \"dark\".\n",
     );
     out += &format!("theme = \"{}\"\n", theme.key());
-    out += "# Size of everything; 1.0 is actual size (0.5 to 3.0).\nzoom = 1.0\n\n[keys]\n";
+    out += "# Size of everything; 1.0 is actual size (0.5 to 3.0).\nzoom = 1.0\n";
+    out += "# Closing the window keeps DoGit running in the tray (Windows) or menu bar\n\
+            # (macOS): \"ask\" the first time, then true or false. Linux always quits.\n\
+            close_to_tray = \"ask\"\n\n[keys]\n";
     out += "# Modifiers: Cmd, Ctrl, Alt (Option) and Shift, joined with +, e.g. \"Cmd+Shift+F\".\n\
             # Cmd is the Command key on macOS and Ctrl on Windows and Linux; Ctrl is\n\
             # always the Control key. Several keys: [\"F5\", \"Cmd+R\"]; none: [].\n\
@@ -402,6 +444,21 @@ mod tests {
         assert_eq!(config.zoom, 1.0);
         let lines: Vec<&str> = config.problems.iter().map(|p| p.split(':').next().unwrap()).collect();
         assert_eq!(lines, vec!["line 2", "line 3", "line 4", "line 6", "line 7", "line 8"], "{:?}", config.problems);
+    }
+
+    #[test]
+    fn close_to_tray_reads_and_writes() {
+        let read = |v: &str| Config::from_text(&format!("[general]\nclose_to_tray = {v}\n"));
+        assert_eq!(read("true").close_to_tray, CloseToTray::Yes);
+        assert_eq!(read("false").close_to_tray, CloseToTray::No);
+        assert_eq!(read("\"ask\"").close_to_tray, CloseToTray::Ask);
+        assert_eq!(read("\"yes\"").problems.len(), 1);
+        assert_eq!(Config::from_text("[keys]\nfetch = true\n").problems.len(), 1);
+        let mut config = Config::from_text(&default_text(Theme::System, true));
+        assert_eq!(config.close_to_tray, CloseToTray::Ask);
+        config.set_close_to_tray(CloseToTray::Yes);
+        assert!(config.text.contains("\nclose_to_tray = true\n"), "{}", config.text);
+        assert_eq!(Config::from_text(&config.text).close_to_tray, CloseToTray::Yes);
     }
 
     #[test]

@@ -26,6 +26,18 @@ version = "0.38.0"
 default-features = false
 features = ["x11", "wayland"]
 
+# Tray / menu bar icon. Windows and macOS only: on Linux it needs GTK and
+# libappindicator, so there the window closes as usual. Default features
+# are only the Linux backends.
+[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
+tray-icon = { version = "0.28.0", default-features = false }
+
+# macOS: leave the Dock while the window is hidden in the menu bar, and come
+# back when it is shown (activation policy). Already used by winit.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6.5"
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSApplication", "NSResponder", "NSRunningApplication"] }
+
 # Small, fast release binary.
 [profile.release]
 # "s": 2 MB smaller than 3 for ~5% slower history load and diffs;

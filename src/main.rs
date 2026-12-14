@@ -21,6 +21,7 @@ mod remote_view;
 mod repo_picker;
 mod repos;
 mod shortcuts;
+mod tray;
 mod worktree;
 mod worktree_view;
 

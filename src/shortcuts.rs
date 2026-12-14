@@ -33,6 +33,7 @@ pub enum Action {
     ZoomOut,
     ZoomReset,
     Shortcuts,
+    Quit,
 }
 
 /// Where an action listens. Actions in different lists may share a key
@@ -77,10 +78,11 @@ const TABLE: &[Info] = &[
     Info { action: Action::ZoomOut, name: "zoom_out", description: "Zoom out", scope: Scope::Everywhere, keys: &["Cmd+-"] },
     Info { action: Action::ZoomReset, name: "zoom_reset", description: "Actual size", scope: Scope::Everywhere, keys: &["Cmd+0"] },
     Info { action: Action::Shortcuts, name: "shortcuts", description: "Keyboard shortcuts", scope: Scope::Everywhere, keys: &["F1"] },
+    Info { action: Action::Quit, name: "quit", description: "Quit DoGit", scope: Scope::Everywhere, keys: &["Cmd+Q"] },
 ];
 
 impl Action {
-    pub const ALL: [Action; 17] = [
+    pub const ALL: [Action; 18] = [
         Action::OpenRepo,
         Action::SwitchBranch,
         Action::History,
@@ -98,6 +100,7 @@ impl Action {
         Action::ZoomOut,
         Action::ZoomReset,
         Action::Shortcuts,
+        Action::Quit,
     ];
 
     fn info(self) -> &'static Info {
