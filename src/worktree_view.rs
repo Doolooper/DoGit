@@ -47,6 +47,10 @@ impl WorktreeView {
         self.refresh();
     }
 
+    pub fn status(&self) -> Option<&WorkingStatus> {
+        self.status.as_ref()
+    }
+
     pub fn repo_path(&self) -> Option<&Path> {
         self.repo_path.as_deref()
     }

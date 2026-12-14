@@ -60,20 +60,8 @@ impl WorkingStatus {
 /// Run `git -C <repo> <args>`, feeding `stdin` if given, and return stdout.
 /// Fails with git's own error text when git exits with an error.
 pub fn run_git(repo: &Path, args: &[&str], stdin: Option<&[u8]>) -> Result<String> {
-    let mut command = Command::new("git");
-    command
-        .arg("-C")
-        .arg(repo)
-        .args(args)
-        .stdin(if stdin.is_some() { Stdio::piped() } else { Stdio::null() })
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt as _;
-        // CREATE_NO_WINDOW: don't flash a console window from the GUI.
-        command.creation_flags(0x0800_0000);
-    }
+    let mut command = git_command(repo, args);
+    command.stdin(if stdin.is_some() { Stdio::piped() } else { Stdio::null() });
 
     let mut child = command.spawn().context("could not start git; is it installed and on PATH?")?;
     if let Some(input) = stdin {
@@ -92,6 +80,28 @@ pub fn run_git(repo: &Path, args: &[&str], stdin: Option<&[u8]>) -> Result<Strin
         bail!("git {} failed: {}", args.first().unwrap_or(&""), message);
     }
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+/// `git -C <repo> <args>` with piped output, set up for running from a GUI.
+pub fn git_command(repo: &Path, args: &[&str]) -> Command {
+    let mut command = Command::new("git");
+    command
+        .arg("-C")
+        .arg(repo)
+        .args(args)
+        // Never wait for a username/password typed into a terminal nobody can see.
+        // Credential helpers (e.g. Git Credential Manager) still show their own windows.
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt as _;
+        // CREATE_NO_WINDOW: don't flash a console window from the GUI.
+        command.creation_flags(0x0800_0000);
+    }
+    command
 }
 
 /// Read the working copy status with `git status --porcelain=v2`.

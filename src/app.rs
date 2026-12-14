@@ -13,6 +13,7 @@ use gix::ObjectId;
 use crate::diff::{self, ChangeKind, FileChange, FileDiff, LineKind};
 use crate::git::{self, RefKind, RepoData};
 use crate::graph::{self, GraphRow, Y};
+use crate::remote_view::RemoteView;
 use crate::worktree_view::{Event, WorktreeView};
 
 const ROW_HEIGHT: f32 = 22.0;
@@ -109,6 +110,10 @@ pub struct DoGitApp {
     show_worktree: bool,
     /// Window focus in the last frame, to refresh the status when it comes back.
     was_focused: bool,
+    /// Fetch, pull and push.
+    remote: RemoteView,
+    /// Commit to select once a reload finishes, instead of HEAD.
+    reselect_after_load: Option<ObjectId>,
 }
 
 impl DoGitApp {
@@ -124,6 +129,8 @@ impl DoGitApp {
             worktree: WorktreeView::default(),
             show_worktree: false,
             was_focused: true,
+            remote: RemoteView::default(),
+            reselect_after_load: None,
         };
         if let Some(path) = initial_path {
             app.path_input = path.display().to_string();
@@ -147,6 +154,7 @@ impl DoGitApp {
         });
         self.state = State::Loading { path, rx };
         self.selected = None;
+        self.reselect_after_load = None;
         self.scroll_to_row = None;
         self.changes = None;
         self.selected_file = None;
@@ -209,8 +217,10 @@ impl DoGitApp {
                         self.show_worktree = false;
                     }
                     self.path_input = loaded.repo.path.display().to_string();
-                    self.selected = loaded.repo.head_id;
-                    self.scroll_to_row = Some(0);
+                    // After a fetch, keep the commit the user was looking at if it still exists.
+                    let keep = self.reselect_after_load.take().filter(|id| loaded.repo.index_of.contains_key(id));
+                    self.selected = keep.or(loaded.repo.head_id);
+                    self.scroll_to_row = Some(keep.and_then(|id| loaded.repo.index_of.get(&id).copied()).unwrap_or(0));
                     self.state = State::Ready(Box::new(loaded));
                 }
                 Ok(Err(err)) => self.state = State::Failed(format!("{err:#}")),
@@ -237,10 +247,12 @@ impl DoGitApp {
             ui.label("Repository:");
             let edit = ui.add(egui::TextEdit::singleline(&mut self.path_input).desired_width(420.0));
             let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            if ui.button("Open").clicked() || enter {
+            // Don't switch or reload repositories while git is talking to a remote.
+            let idle = !self.remote.is_running();
+            if ui.add_enabled(idle, egui::Button::new("Open")).clicked() || (enter && idle) {
                 self.open(PathBuf::from(self.path_input.trim()));
             }
-            let can_reload = matches!(self.state, State::Ready(_));
+            let can_reload = idle && matches!(self.state, State::Ready(_));
             if ui.add_enabled(can_reload, egui::Button::new("Reload")).clicked() {
                 self.open(PathBuf::from(self.path_input.trim()));
             }
@@ -264,6 +276,12 @@ impl DoGitApp {
                 State::Failed(err) => {
                     ui.colored_label(ui.visuals().error_fg_color, err);
                 }
+            }
+            if matches!(self.state, State::Ready(_))
+                && let Some(path) = self.worktree.repo_path().map(Path::to_path_buf)
+            {
+                ui.separator();
+                self.remote.controls(ui, &path, self.worktree.status());
             }
         });
     }
@@ -560,6 +578,19 @@ impl eframe::App for DoGitApp {
             let path = loaded.repo.path.clone();
             self.show_worktree = false;
             self.open(path);
+        }
+
+        // After fetch, pull or push: branches and the working copy may have changed.
+        if let Some(finished) = self.remote.poll(&ctx) {
+            self.worktree.refresh();
+            if finished.ok
+                && let State::Ready(loaded) = &self.state
+            {
+                let path = loaded.repo.path.clone();
+                let keep = self.selected;
+                self.open(path);
+                self.reselect_after_load = keep;
+            }
         }
 
         // Files may have changed in an editor while the window was in the background.

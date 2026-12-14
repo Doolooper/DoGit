@@ -5,6 +5,8 @@ mod app;
 mod diff;
 mod git;
 mod graph;
+mod remote;
+mod remote_view;
 mod worktree;
 mod worktree_view;
 

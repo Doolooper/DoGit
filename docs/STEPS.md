@@ -28,8 +28,10 @@ UI-free modules:
 | `src/graph.rs` | Commit graph lane layout: per-row lane and line segments (`GraphRow`, `Segment`) | No |
 | `src/diff.rs` | Changed files of a commit (`FileChange`) and line diffs with context (`FileDiff`, `DiffLine`) | No |
 | `src/worktree.rs` | Working-copy status (porcelain v2 parser), stage/unstage/commit via the `git` CLI, local-change diffs | No |
+| `src/remote.rs` | Fetch/pull/push/publish via the `git` CLI with streamed progress lines and cancellation | No |
 | `src/app.rs` | egui panels, list virtualization, painting the graph, badges and diffs, the `Job` background helper | Yes (egui only) |
 | `src/worktree_view.rs` | egui working-copy panel: file lists, commit box, local diff | Yes (egui only) |
+| `src/remote_view.rs` | egui toolbar controls for fetch/pull/push: progress bar, Cancel, last result | Yes (egui only) |
 | `src/main.rs` | Window setup, command-line argument | Yes (eframe only) |
 
 New features should follow the same split: put the Git work and any layout
@@ -78,8 +80,25 @@ Status: ✅ done · 🔄 in progress · ⬜ not started
    Still to do: discard changes (with confirmation), amend, stage single
    hunks or lines, a commit-message summary-length hint, and reloading only
    the new commits instead of the whole history after a commit.
-5. ⬜ **Fetch, pull, push.**
-   Run `git` in a background thread, stream progress to the UI, show errors.
+5. 🔄 **Fetch, pull, push.**
+   Done: Fetch, Pull and Push buttons in the toolbar. Pull shows `↓N` and Push
+   `↑N` from the last known ahead/behind counts; a branch without an upstream
+   gets Publish (`push --set-upstream origin HEAD`). While git runs, the
+   toolbar shows a spinner, a progress bar with git's live progress line
+   (percent parsed from it) and Cancel, which kills git. The result shows as
+   "✓ Pull done" (git's summary on hover) or the error's first line (full
+   text on hover). Afterwards the working copy refreshes and, on success,
+   the history reloads keeping the selected commit. Open/Reload are disabled
+   while git runs. `src/remote.rs` streams stderr split on `\r`/`\n`; git
+   runs with `GIT_TERMINAL_PROMPT=0` so it never waits on an invisible
+   prompt, while credential helpers (Git Credential Manager) still show
+   their own windows. Pull uses the user's own `pull.rebase`/ff settings.
+   Tested against a local bare remote: publish, push, fetch, pull, a
+   rejected push, and cancel.
+   Still to do: force push with lease (with confirmation), choosing the
+   remote/branch, fetch a single remote, auto-fetch on a timer, SSH
+   passphrase prompts (needs an askpass helper), and showing pull conflicts
+   in the working-copy view.
 6. ⬜ **Polish.** Search/filter in history, keyboard navigation, remember
    recent repositories, a native folder picker, settings, app icon.
 7. ⬜ **Size pass.** Trim `gix` and `eframe` default features to what we use,
@@ -122,6 +141,7 @@ API; check them against the version you pin.
 | `WorktreeView` struct (its own state, `poll` returning `Event::Committed`) | Its own `Entity<WorktreeView>` that emits an event (`cx.emit`) the root view subscribes to, to reload history |
 | Multiline `TextEdit` commit box, Ctrl+Enter | `gpui-component` `Input` in multi-line mode plus a key binding action |
 | Window focus check each frame (`viewport().focused`) | `window.observe_window_activation(...)` to refresh status on activation |
+| `RemoteView` progress: `mpsc` channel of lines drained each frame | `cx.spawn` task reading the channel and calling `cx.notify()` per line; `gpui-component` progress bar |
 | Immediate-mode "redraw every frame" | Re-render on `cx.notify()` only; keep state in entities |
 
 Things to check before switching:
