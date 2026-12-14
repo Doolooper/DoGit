@@ -365,8 +365,8 @@ commit is not in the subset, HEAD is selected.
 
 ### Settings (later)
 
-When settings arrive (step 6 "afterwards"), add **Remote badges:
-Important / All**. "All" gives every remote branch its own badge, still
+Add **Remote badges: Important / All** to the settings menu (the gear at
+the right of the toolbar, step 10). "All" gives every remote branch its own badge, still
 subject to the 3-badge limit and the `+N` chip. Not in the toolbar.
 
 ### Code

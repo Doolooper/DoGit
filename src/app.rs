@@ -16,14 +16,16 @@ use crate::badge_view;
 use crate::badges::{BadgeRules, RowBadges};
 use crate::branch_picker::{BranchEvent, BranchPicker};
 use crate::branches;
-use crate::diff::{self, ChangeKind, FileChange, FileDiff, LineKind};
+use crate::diff::{self, FileChange, FileDiff, LineKind};
 use crate::file_tree::{self, TreeRow};
 use crate::git::{self, RepoData};
 use crate::graph::{self, Graph, GraphRow, Y};
+use crate::palette::Palette;
 use crate::icons;
 use crate::remote_view::RemoteView;
 use crate::repo_picker::{RepoEvent, RepoPicker};
 use crate::repos::{self, RepoList};
+use crate::settings::{Settings, Theme};
 use crate::shortcuts::cmd;
 use crate::worktree_view::{Event, WorktreeView};
 
@@ -31,21 +33,6 @@ const ROW_HEIGHT: f32 = 22.0;
 const LANE_WIDTH: f32 = 14.0;
 const MAX_GRAPH_LANES: usize = 24;
 const DOT_RADIUS: f32 = 4.0;
-
-const LANE_COLORS: [Color32; 8] = [
-    Color32::from_rgb(0x4c, 0x9a, 0xff),
-    Color32::from_rgb(0x3f, 0xb9, 0x50),
-    Color32::from_rgb(0xf0, 0x88, 0x3e),
-    Color32::from_rgb(0xbc, 0x8c, 0xff),
-    Color32::from_rgb(0xff, 0x7b, 0x72),
-    Color32::from_rgb(0x39, 0xc5, 0xcf),
-    Color32::from_rgb(0xd2, 0x99, 0x22),
-    Color32::from_rgb(0xf7, 0x78, 0xba),
-];
-
-fn lane_color(lane: usize) -> Color32 {
-    LANE_COLORS[lane % LANE_COLORS.len()]
-}
 
 struct Loaded {
     repo: Arc<RepoData>,
@@ -203,11 +190,15 @@ pub struct DoGitApp {
     branch_picker: BranchPicker,
     /// The repository window (Ctrl+O) and the pinned/recent list.
     repo_picker: RepoPicker,
+    /// Saved user settings: the theme for now.
+    settings: Settings,
 }
 
 impl DoGitApp {
     /// Opens `initial_path`, else the last repository used, else shows the repository window.
-    pub fn new(initial_path: Option<PathBuf>) -> Self {
+    pub fn new(ctx: &egui::Context, initial_path: Option<PathBuf>) -> Self {
+        let settings = Settings::load();
+        apply_theme(ctx, settings.theme);
         let list = RepoList::load();
         let initial_path = initial_path.or_else(|| list.startup());
         let mut app = Self {
@@ -232,6 +223,7 @@ impl DoGitApp {
             details_text: None,
             branch_picker: BranchPicker::default(),
             repo_picker: RepoPicker::new(list),
+            settings,
         };
         match initial_path {
             Some(path) => app.open(path),
@@ -467,9 +459,12 @@ impl DoGitApp {
                     ui.colored_label(ui.visuals().error_fg_color, err);
                 }
             }
-            if self.mode == Mode::History && matches!(self.state, State::Ready(_)) {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| self.head_only_toggle(ui));
-            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                self.settings_menu(ui);
+                if self.mode == Mode::History && matches!(self.state, State::Ready(_)) {
+                    self.head_only_toggle(ui);
+                }
+            });
         });
     }
 
@@ -565,6 +560,7 @@ impl DoGitApp {
         let weak_color = ui.visuals().weak_text_color();
         let selection = ui.visuals().selection.bg_fill;
         let hover = ui.visuals().widgets.hovered.weak_bg_fill;
+        let palette = Palette::of(ui.visuals());
 
         scroll.show_rows(ui, ROW_HEIGHT, row_count, |ui, range| {
             for i in range {
@@ -581,7 +577,7 @@ impl DoGitApp {
                     painter.rect_filled(rect, CornerRadius::ZERO, hover);
                 }
 
-                paint_graph_row(&painter, rect, &graph.row(i));
+                paint_graph_row(&painter, rect, &graph.row(i), palette);
 
                 // Right-hand columns: author, date, short hash.
                 let hash_w = 64.0;
@@ -716,6 +712,23 @@ impl DoGitApp {
         });
         if let Some(mode) = picked {
             self.set_mode(mode);
+        }
+    }
+
+    /// Settings menu at the right end of the toolbar: the theme for now.
+    fn settings_menu(&mut self, ui: &mut egui::Ui) {
+        let mut theme = self.settings.theme;
+        ui.menu_button(icons::SETTINGS, |ui| {
+            ui.weak("Theme");
+            for choice in Theme::ALL {
+                ui.radio_value(&mut theme, choice, choice.name());
+            }
+        })
+        .response
+        .on_hover_text("Settings");
+        if theme != self.settings.theme {
+            self.settings.set_theme(theme);
+            apply_theme(ui.ctx(), theme);
         }
     }
 
@@ -877,7 +890,7 @@ impl DoGitApp {
                             TreeRow::File { index, depth, name } => {
                                 let file = &files[*index];
                                 ui.add_space(*depth as f32 * indent + 12.0);
-                                ui.colored_label(change_color(file.kind), egui::RichText::new(file.kind.letter()).monospace());
+                                ui.colored_label(Palette::of(ui.visuals()).change(file.kind), egui::RichText::new(file.kind.letter()).monospace());
                                 let label = match &file.old_path {
                                     Some(old) => format!("{name} ← {old}"),
                                     None => name.clone(),
@@ -920,7 +933,7 @@ impl DoGitApp {
         show_diff(
             ui,
             file.kind.letter(),
-            change_color(file.kind),
+            Palette::of(ui.visuals()).change(file.kind),
             &label,
             self.file_diff.as_ref().map(|job| &job.state),
             ("diff", self.selected, i),
@@ -1009,16 +1022,16 @@ fn fill_panel(ui: &mut egui::Ui) {
     ui.expand_to_include_rect(full);
 }
 
-pub(crate) fn change_color(kind: ChangeKind) -> Color32 {
-    match kind {
-        ChangeKind::Added => Color32::from_rgb(0x3f, 0xb9, 0x50),
-        ChangeKind::Deleted => Color32::from_rgb(0xf8, 0x51, 0x49),
-        ChangeKind::Modified => Color32::from_rgb(0xd2, 0x99, 0x22),
-        ChangeKind::Renamed | ChangeKind::Copied => Color32::from_rgb(0x4c, 0x9a, 0xff),
-    }
+/// Light, dark, or whatever the system uses.
+fn apply_theme(ctx: &egui::Context, theme: Theme) {
+    ctx.set_theme(match theme {
+        Theme::System => egui::ThemePreference::System,
+        Theme::Light => egui::ThemePreference::Light,
+        Theme::Dark => egui::ThemePreference::Dark,
+    });
 }
 
-fn paint_graph_row(painter: &egui::Painter, rect: Rect, row: &GraphRow) {
+fn paint_graph_row(painter: &egui::Painter, rect: Rect, row: &GraphRow, palette: &Palette) {
     let x = |lane: u16| rect.left() + LANE_WIDTH / 2.0 + usize::from(lane).min(MAX_GRAPH_LANES) as f32 * LANE_WIDTH;
     let y = |y: Y| match y {
         Y::Top => rect.top(),
@@ -1028,11 +1041,11 @@ fn paint_graph_row(painter: &egui::Painter, rect: Rect, row: &GraphRow) {
     for s in &row.segments {
         painter.line_segment(
             [Pos2::new(x(s.from_lane), y(s.from_y)), Pos2::new(x(s.to_lane), y(s.to_y))],
-            Stroke::new(1.5, lane_color(s.color_lane.into())),
+            Stroke::new(1.5, palette.lane(s.color_lane.into())),
         );
     }
     let center = Pos2::new(x(row.lane as u16), rect.center().y);
-    painter.circle_filled(center, DOT_RADIUS, lane_color(row.lane));
+    painter.circle_filled(center, DOT_RADIUS, palette.lane(row.lane));
 }
 
 
@@ -1052,8 +1065,9 @@ pub(crate) fn show_diff(
         if let Some(JobState::Done(diff)) = state
             && diff.note.is_none()
         {
-            ui.colored_label(change_color(ChangeKind::Added), format!("+{}", diff.additions));
-            ui.colored_label(change_color(ChangeKind::Deleted), format!("−{}", diff.deletions));
+            let palette = Palette::of(ui.visuals());
+            ui.colored_label(palette.added, format!("+{}", diff.additions));
+            ui.colored_label(palette.deleted, format!("−{}", diff.deletions));
         }
     });
     ui.separator();
@@ -1084,6 +1098,7 @@ pub(crate) fn show_diff(
     let visuals = ui.visuals();
     let text_color = visuals.text_color();
     let weak_color = visuals.weak_text_color();
+    let palette = Palette::of(visuals);
     let row_height = ROW_HEIGHT - 4.0;
 
     ui.spacing_mut().item_spacing.y = 0.0;
@@ -1097,9 +1112,9 @@ pub(crate) fn show_diff(
                 let (rect, _) = ui.allocate_exact_size(Vec2::new(width, row_height), Sense::hover());
                 let painter = ui.painter_at(rect);
                 let (background, marker) = match line.kind {
-                    LineKind::Added => (Some(Color32::from_rgba_unmultiplied(46, 160, 67, 45)), "+"),
-                    LineKind::Removed => (Some(Color32::from_rgba_unmultiplied(248, 81, 73, 45)), "-"),
-                    LineKind::Hunk => (Some(Color32::from_rgba_unmultiplied(56, 139, 253, 30)), ""),
+                    LineKind::Added => (Some(palette.diff_added_bg), "+"),
+                    LineKind::Removed => (Some(palette.diff_removed_bg), "-"),
+                    LineKind::Hunk => (Some(palette.diff_hunk_bg), ""),
                     LineKind::Context => (None, " "),
                 };
                 if let Some(fill) = background {

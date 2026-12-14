@@ -6,7 +6,8 @@ use std::path::{Path, PathBuf};
 
 use eframe::egui::{self, Color32, Key, ScrollArea, Sense, Vec2};
 
-use crate::app::{Job, JobState, change_color, show_diff};
+use crate::app::{Job, JobState, show_diff};
+use crate::palette::Palette;
 use crate::diff::{ChangeKind, FileDiff};
 use crate::file_tree::{self, TreeRow};
 use crate::worktree::{self, StatusEntry, WorkingStatus};
@@ -328,7 +329,7 @@ impl WorktreeView {
                                 toggled = Some(vec![entry]);
                             }
                             ui.add_space(*depth as f32 * indent + 12.0);
-                            let (letter, color) = entry_letter(entry, staged_side);
+                            let (letter, color) = entry_letter(entry, staged_side, Palette::of(ui.visuals()));
                             ui.colored_label(color, egui::RichText::new(letter).monospace());
                             let label = match &entry.orig_path {
                                 Some(old) if staged_side => format!("{name} ← {old}"),
@@ -365,7 +366,7 @@ impl WorktreeView {
         let Some(entry) = status.entries.iter().find(|e| &e.path == path) else {
             return;
         };
-        let (letter, color) = entry_letter(entry, *staged);
+        let (letter, color) = entry_letter(entry, *staged, Palette::of(ui.visuals()));
         let side = if *staged { "staged" } else { "unstaged" };
         let label = match &entry.orig_path {
             Some(old) if *staged => format!("{old} → {path}  ({side})"),
@@ -376,16 +377,16 @@ impl WorktreeView {
 }
 
 /// Letter and colour for an entry on the staged or unstaged side.
-fn entry_letter(entry: &StatusEntry, staged_side: bool) -> (&'static str, Color32) {
+fn entry_letter(entry: &StatusEntry, staged_side: bool, palette: &Palette) -> (&'static str, Color32) {
     if !staged_side {
         if entry.conflicted {
-            return ("!", change_color(ChangeKind::Deleted));
+            return ("!", palette.deleted);
         }
         if entry.untracked {
-            return ("?", change_color(ChangeKind::Added));
+            return ("?", palette.added);
         }
     }
     let kind = if staged_side { entry.staged } else { entry.unstaged };
     let kind = kind.unwrap_or(ChangeKind::Modified);
-    (kind.letter(), change_color(kind))
+    (kind.letter(), palette.change(kind))
 }

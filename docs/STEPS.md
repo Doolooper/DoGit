@@ -39,6 +39,8 @@ UI-free modules:
 | `src/remote_view.rs` | egui toolbar controls for fetch/pull/push: progress bar, Cancel, last result | Yes (egui only) |
 | `src/picker.rs` | Shared window pieces: key handling, selection movement, highlighted text, scrolling | Yes (egui only) |
 | `src/badge_view.rs` | Painting history badges, marks and the `+N` chip | Yes (egui only) |
+| `src/palette.rs` | The app's own colours per theme (graph lanes, change letters, diff rows, badges), with contrast tests | No (egui colour type only) |
+| `src/settings.rs` | User settings in `settings.txt` next to `repos.txt`: the theme (System / Light / Dark) | No |
 | `src/icons.rs` | Monochrome icons: the Phosphor glyphs we use, subset at compile time and added as a text-font fallback | Yes (egui fonts only) |
 | `src/shortcuts.rs` | How shortcut keys are written in hints: `⌘B` on macOS, `Ctrl+B` elsewhere | No |
 | `src/branch_picker.rs` | The branch window (Ctrl+B) | Yes (egui only) |
@@ -53,8 +55,8 @@ math in a UI-free module with tests, and keep `app.rs` to drawing and input.
 
 Status: ✅ done · 🔄 in progress · ⬜ not started
 
-Ideas not yet scheduled as a step (themes, keyboard, tray, start with
-Windows and more) are in [LATER.md](LATER.md).
+Ideas not yet scheduled as a step (keyboard, tray, start with Windows
+and more) are in [LATER.md](LATER.md).
 
 1. ✅ **Open a repository; show branches, remotes and tags in a sidebar.**
    Path box plus Open and Reload buttons, `dogit <path>` on the command line,
@@ -139,9 +141,10 @@ Windows and more) are in [LATER.md](LATER.md).
    - Search and filter in the history (summary, author, hash, path).
    - Keyboard navigation in the history (up/down, Page Up/Down, Home/End,
      Enter) and in the file trees.
-   - Settings: a place for the remote-badge choice (Important / All, UI.md
-     section 7), theme, font size and the "Current branch only" default,
-     saved next to `repos.txt`.
+   - Settings: the remote-badge choice (Important / All, UI.md section 7),
+     font size and the "Current branch only" default. The settings menu
+     (gear at the right of the toolbar) and `settings.txt` exist since
+     step 10, which added the theme.
    - Branch window extras: new branch from here, delete, rename.
    - Commit details extras: +/− line counts per file, a filter box for
      commits with hundreds of files.
@@ -272,6 +275,34 @@ Windows and more) are in [LATER.md](LATER.md).
    branch window, repository window (pinned and unpinned).
    Left for later: check the icons on Windows and Linux; measure the
    Windows binary.
+10. ✅ **Light and dark theme** (from LATER.md).
+    Was: egui's theme followed the system, but the 18 colours DoGit adds
+    (graph lanes, change letters A/M/D/R, diff rows, badges) were tuned for
+    dark only and hard-coded in `app.rs` and `badge_view.rs`.
+    Now: `src/palette.rs` holds one palette per theme and `Palette::of`
+    picks it from `Visuals::dark_mode`, so a theme change repaints with
+    the right colours at once. The light palette uses darker versions of
+    the same hues, and opaque pale diff rows. A gear menu at the right end
+    of the toolbar chooses System (default) / Light / Dark; the choice is
+    saved in `settings.txt` next to `repos.txt` (`src/settings.rs`, one
+    `key<TAB>value` per line, unknown lines ignored) and applied before
+    the first frame.
+    Contrast tests (WCAG formula) against each theme's panel, and white
+    for light: change letters ≥ 4.5:1, lanes and badge outlines ≥ 3:1,
+    white on the current-branch badge ≥ 4.5:1, body text on diff rows
+    ≥ 4.5:1 in light. Dark keeps its old diff tint: egui's dark body text
+    is a dim gray 140, which reaches only 4.07:1 on the green rows, and no
+    tint that still reads as green gets it to 4.5, so dark is held at
+    ≥ 4.0. Line numbers use egui's weak text, under 3:1 even on a plain
+    panel in both themes, so they are not checked.
+    Measured on macOS (release): binary 5,987,296 → 6,020,384 bytes
+    (**+33 KB**); code and data sections +26 KB, mostly egui's menu and
+    radio-button code used for the first time.
+    Checked in the app on macOS: switching between System, Light and Dark
+    repaints at once and the choice is saved.
+    Left for later: look at the branch and repository windows, tag badges
+    and the Changes mode in light; brighter diff text in dark if 4.07:1
+    turns out hard to read; check on Windows and Linux.
 
 Check timings on any repo with:
 

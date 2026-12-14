@@ -5,6 +5,7 @@ use eframe::egui::{self, Color32, CornerRadius, FontId, Painter, Pos2, Rect, Sen
 
 use crate::badges::{Badge, RowBadges};
 use crate::git::RefKind;
+use crate::palette::Palette;
 
 const MAX_WIDTH: f32 = 180.0;
 const HEIGHT: f32 = 18.0;
@@ -12,9 +13,6 @@ const PAD: f32 = 6.0;
 const GAP: f32 = 4.0;
 const MARK: f32 = 12.0;
 
-const ACCENT: Color32 = Color32::from_rgb(0x2f, 0x6f, 0xd6);
-const LOCAL: Color32 = Color32::from_rgb(0x3f, 0xb9, 0x50);
-const TAG: Color32 = Color32::from_rgb(0xd2, 0x99, 0x22);
 
 /// Paint a row's badges from `x` and return where the summary text starts,
 /// plus the first folded ref if its `+N` chip was clicked.
@@ -45,12 +43,13 @@ pub fn paint_row(ui: &egui::Ui, painter: &Painter, x: f32, cy: f32, row: &RowBad
 }
 
 fn paint_badge(painter: &Painter, x: f32, cy: f32, badge: &Badge, font: &FontId, visuals: &egui::Visuals) -> Rect {
+    let palette = Palette::of(visuals);
     let (stroke, fill, name_color, prefix_color) = if badge.current {
-        (ACCENT, Some(ACCENT), Color32::WHITE, Color32::from_white_alpha(170))
+        (palette.badge_current, Some(palette.badge_current), Color32::WHITE, Color32::from_white_alpha(170))
     } else {
         match badge.kind {
-            RefKind::Local | RefKind::Head => (LOCAL, None, visuals.text_color(), visuals.weak_text_color()),
-            RefKind::Tag => (TAG, None, visuals.text_color(), visuals.weak_text_color()),
+            RefKind::Local | RefKind::Head => (palette.badge_local, None, visuals.text_color(), visuals.weak_text_color()),
+            RefKind::Tag => (palette.badge_tag, None, visuals.text_color(), visuals.weak_text_color()),
             RefKind::Remote => (visuals.weak_text_color(), None, visuals.weak_text_color(), visuals.weak_text_color().gamma_multiply(0.7)),
         }
     };
@@ -77,7 +76,7 @@ fn paint_badge(painter: &Painter, x: f32, cy: f32, badge: &Badge, font: &FontId,
         painter.circle_filled(Pos2::new(tx + 3.5, cy), 3.0, name_color);
         tx += lead;
     } else if badge.kind == RefKind::Tag {
-        paint_tag(painter, Pos2::new(tx, cy), TAG);
+        paint_tag(painter, Pos2::new(tx, cy), palette.badge_tag);
         tx += lead;
     }
     let text_y = cy - name_galley.size().y / 2.0;
