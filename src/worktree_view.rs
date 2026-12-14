@@ -1,12 +1,14 @@
 //! egui view of the working copy: unstaged and staged files, the commit box,
 //! and the diff of the selected local change.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
-use eframe::egui::{self, Color32, Key, ScrollArea};
+use eframe::egui::{self, Color32, Key, ScrollArea, Sense, Vec2};
 
 use crate::app::{Job, JobState, change_color, show_diff};
 use crate::diff::{ChangeKind, FileDiff};
+use crate::file_tree::{self, TreeRow};
 use crate::worktree::{self, StatusEntry, WorkingStatus};
 
 /// What a finished git action means for the rest of the app.
@@ -37,6 +39,8 @@ pub struct WorktreeView {
     action: Option<Job<(), Outcome>>,
     last_error: Option<String>,
     last_info: Option<String>,
+    /// Closed folders, by (staged side, folder path).
+    collapsed: HashSet<(bool, String)>,
 }
 
 impl WorktreeView {
@@ -66,16 +70,6 @@ impl WorktreeView {
 
     pub fn is_busy(&self) -> bool {
         self.action.as_ref().is_some_and(|job| matches!(job.state, JobState::Running(_)))
-    }
-
-    /// Short summary for the history row, e.g. `2 staged · 5 unstaged`.
-    pub fn summary(&self) -> Option<(usize, usize)> {
-        let status = self.status.as_ref()?;
-        Some((status.staged().count(), status.unstaged().count()))
-    }
-
-    pub fn status_loading(&self) -> bool {
-        self.status.is_none() && self.status_error.is_none()
     }
 
     /// Advance background work. Returns an event when the history needs reloading.
@@ -183,28 +177,6 @@ impl WorktreeView {
             return;
         }
 
-        ui.horizontal(|ui| {
-            match self.status.as_ref() {
-                Some(status) => {
-                    let branch = status.branch.as_deref().unwrap_or("detached HEAD");
-                    ui.strong(format!("On {branch}"));
-                    if let Some(upstream) = &status.upstream {
-                        ui.weak(format!("↑{} ↓{} {upstream}", status.ahead, status.behind));
-                    }
-                }
-                None => {
-                    ui.strong("Working copy");
-                }
-            }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.add_enabled(!self.is_busy(), egui::Button::new("Refresh")).clicked() {
-                    self.refresh();
-                }
-                if self.status_job.is_some() {
-                    ui.spinner();
-                }
-            });
-        });
         if let Some(err) = &self.status_error {
             ui.colored_label(ui.visuals().error_fg_color, err);
         }
@@ -212,7 +184,6 @@ impl WorktreeView {
             ui.spinner();
             return;
         };
-        ui.separator();
 
         let busy = self.is_busy();
         let list_height = ((ui.available_height() - 230.0) / 2.0).max(80.0);
@@ -225,6 +196,9 @@ impl WorktreeView {
         let unstaged: Vec<&StatusEntry> = status.unstaged().collect();
         ui.horizontal(|ui| {
             ui.strong(format!("Unstaged ({})", unstaged.len()));
+            if self.status_job.is_some() {
+                ui.spinner();
+            }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.add_enabled(!busy && !unstaged.is_empty(), egui::Button::new("Stage all")).clicked() {
                     stage_everything = true;
@@ -232,7 +206,7 @@ impl WorktreeView {
             });
         });
         if let Some(clicked) = self.file_list(ui, "unstaged", &unstaged, false, busy, list_height) {
-            stage_paths = Some(vec![clicked.path.clone()]);
+            stage_paths = Some(clicked.iter().map(|e| e.path.clone()).collect());
         }
 
         ui.add_space(6.0);
@@ -249,8 +223,7 @@ impl WorktreeView {
         });
         if let Some(clicked) = self.file_list(ui, "staged", &staged, true, busy, list_height) {
             // Unstaging a rename must also restore its source path.
-            let mut paths = vec![clicked.path.clone()];
-            paths.extend(clicked.orig_path.clone());
+            let paths = clicked.iter().flat_map(|e| std::iter::once(e.path.clone()).chain(e.orig_path.clone())).collect();
             unstage_paths = Some(paths);
         }
 
@@ -299,8 +272,10 @@ impl WorktreeView {
         }
     }
 
-    /// A virtualized list of files. Clicking a name selects it for the diff;
-    /// the button (or a double click) stages or unstages it, which is returned.
+    /// A virtualized folder tree of files. Clicking a file selects it for the
+    /// diff and clicking a folder opens or closes it. The +/− button (or a
+    /// double click on a file) stages or unstages that file, or everything
+    /// below a folder; those entries are returned.
     fn file_list<'a>(
         &mut self,
         ui: &mut egui::Ui,
@@ -309,44 +284,77 @@ impl WorktreeView {
         staged_side: bool,
         busy: bool,
         max_height: f32,
-    ) -> Option<&'a StatusEntry> {
+    ) -> Option<Vec<&'a StatusEntry>> {
         if entries.is_empty() {
             ui.weak("Nothing here.");
             return None;
         }
+        let collapsed: HashSet<String> =
+            self.collapsed.iter().filter(|(side, _)| *side == staged_side).map(|(_, key)| key.clone()).collect();
+        let paths: Vec<&str> = entries.iter().map(|e| e.path.as_str()).collect();
+        let rows = file_tree::rows(&paths, &collapsed);
+
         let mut toggled = None;
+        let mut flip_folder = None;
         let row_height = ui.spacing().interact_size.y;
+        let indent = 14.0;
+        let symbol = if staged_side { "−" } else { "+" };
         ScrollArea::vertical()
             .id_salt(id)
             .max_height(max_height)
             .auto_shrink([false, true])
-            .show_rows(ui, row_height, entries.len(), |ui, range| {
-                for &entry in &entries[range] {
-                    let (letter, color) = entry_letter(entry, staged_side);
-                    let selected = self.selected.as_ref().is_some_and(|(p, s)| p == &entry.path && *s == staged_side);
-                    ui.horizontal(|ui| {
-                        let symbol = if staged_side { "−" } else { "+" };
-                        let tip = if staged_side { "Unstage" } else { "Stage" };
-                        if ui.add_enabled(!busy, egui::Button::new(symbol).small()).on_hover_text(tip).clicked() {
-                            toggled = Some(entry);
+            .show_rows(ui, row_height, rows.len(), |ui, range| {
+                for row in &rows[range] {
+                    ui.horizontal(|ui| match row {
+                        TreeRow::Folder { key, name, depth, files, expanded } => {
+                            let tip = if staged_side { "Unstage folder" } else { "Stage folder" };
+                            if ui.add_enabled(!busy, egui::Button::new(symbol).small()).on_hover_text(tip).clicked() {
+                                toggled = Some(files.iter().map(|&i| entries[i]).collect());
+                            }
+                            ui.add_space(*depth as f32 * indent);
+                            let (rect, arrow) = ui.allocate_exact_size(Vec2::new(12.0, row_height), Sense::click());
+                            let color = ui.visuals().weak_text_color();
+                            crate::picker::paint_arrow(ui.painter(), rect.center(), 8.0, *expanded, color);
+                            let label = ui.add(egui::Label::new(format!("📁 {name}")).sense(Sense::click()));
+                            ui.weak(files.len().to_string());
+                            if arrow.clicked() || label.clicked() {
+                                flip_folder = Some(key.clone());
+                            }
                         }
-                        ui.colored_label(color, egui::RichText::new(letter).monospace());
-                        let label = match &entry.orig_path {
-                            Some(old) if staged_side => format!("{old} → {}", entry.path),
-                            _ => entry.path.clone(),
-                        };
-                        let response = ui.selectable_label(selected, label);
-                        if response.clicked() {
-                            self.selected = Some((entry.path.clone(), staged_side));
-                        }
-                        if response.double_clicked() && !busy {
-                            toggled = Some(entry);
+                        TreeRow::File { index, depth, name } => {
+                            let entry = entries[*index];
+                            let tip = if staged_side { "Unstage" } else { "Stage" };
+                            if ui.add_enabled(!busy, egui::Button::new(symbol).small()).on_hover_text(tip).clicked() {
+                                toggled = Some(vec![entry]);
+                            }
+                            ui.add_space(*depth as f32 * indent + 12.0);
+                            let (letter, color) = entry_letter(entry, staged_side);
+                            ui.colored_label(color, egui::RichText::new(letter).monospace());
+                            let label = match &entry.orig_path {
+                                Some(old) if staged_side => format!("{name} ← {old}"),
+                                _ => name.clone(),
+                            };
+                            let selected = self.selected.as_ref().is_some_and(|(p, s)| p == &entry.path && *s == staged_side);
+                            let response = ui.selectable_label(selected, label).on_hover_text(&entry.path);
+                            if response.clicked() {
+                                self.selected = Some((entry.path.clone(), staged_side));
+                            }
+                            if response.double_clicked() && !busy {
+                                toggled = Some(vec![entry]);
+                            }
                         }
                     });
                 }
             });
+        if let Some(key) = flip_folder {
+            let key = (staged_side, key);
+            if !self.collapsed.remove(&key) {
+                self.collapsed.insert(key);
+            }
+        }
         toggled
     }
+
 
     /// The diff panel for the selected local change.
     pub fn diff_view(&self, ui: &mut egui::Ui) {

@@ -54,6 +54,15 @@ struct Loaded {
     took: Duration,
 }
 
+/// What the main area shows.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    /// History list, commit details and commit diff.
+    History,
+    /// Working-copy file lists and commit box beside a full-height diff.
+    Changes,
+}
+
 /// The history limited to the first-parent line of HEAD: a single lane.
 struct HeadView {
     /// Indices into `repo.commits`, in history order.
@@ -156,8 +165,8 @@ pub struct DoGitApp {
     file_diff: Option<Job<(ObjectId, usize), FileDiff>>,
     /// Status, staging and committing of local changes.
     worktree: WorktreeView,
-    /// Show the working copy instead of the selected commit.
-    show_worktree: bool,
+    /// History or the working copy.
+    mode: Mode,
     /// Window focus in the last frame, to refresh the status when it comes back.
     was_focused: bool,
     /// Fetch, pull and push.
@@ -188,7 +197,7 @@ impl DoGitApp {
             selected_file: None,
             file_diff: None,
             worktree: WorktreeView::default(),
-            show_worktree: false,
+            mode: Mode::History,
             was_focused: true,
             remote: RemoteView::default(),
             reselect_after_load: None,
@@ -295,7 +304,6 @@ impl DoGitApp {
                         self.worktree.refresh();
                     } else {
                         self.worktree.open(workdir);
-                        self.show_worktree = false;
                     }
                     let root = repos::normalize(&loaded.repo.path);
                     self.repo_picker.list.record_open(&root);
@@ -319,7 +327,7 @@ impl DoGitApp {
 
     fn select(&mut self, id: ObjectId) {
         self.selected = Some(id);
-        self.show_worktree = false;
+        self.mode = Mode::History;
         if let State::Ready(loaded) = &self.state {
             self.scroll_to_row = loaded.row_of(self.head_only, id);
         }
@@ -354,6 +362,11 @@ impl DoGitApp {
                 self.reload();
             }
 
+            if matches!(self.state, State::Ready(_)) && self.worktree.repo_path().is_some() {
+                ui.separator();
+                self.mode_switch(ui);
+            }
+
             if matches!(self.state, State::Ready(_))
                 && let Some(path) = self.worktree.repo_path().map(Path::to_path_buf)
             {
@@ -380,6 +393,9 @@ impl DoGitApp {
                     ui.colored_label(ui.visuals().error_fg_color, err);
                 }
             }
+            if self.mode == Mode::History && matches!(self.state, State::Ready(_)) {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| self.head_only_toggle(ui));
+            }
         });
     }
 
@@ -403,11 +419,13 @@ impl DoGitApp {
         if self.repo_picker.is_open() || self.branch_picker.is_open() {
             return;
         }
-        let (repo, branch, reload) = ctx.input_mut(|i| {
+        let (repo, branch, reload, history, changes) = ctx.input_mut(|i| {
             (
                 i.consume_key(egui::Modifiers::COMMAND, egui::Key::O),
                 i.consume_key(egui::Modifiers::COMMAND, egui::Key::B),
                 i.consume_key(egui::Modifiers::NONE, egui::Key::F5),
+                i.consume_key(egui::Modifiers::COMMAND, egui::Key::Num1),
+                i.consume_key(egui::Modifiers::COMMAND, egui::Key::Num2),
             )
         });
         if repo {
@@ -416,16 +434,17 @@ impl DoGitApp {
             self.open_branch_picker();
         } else if reload && self.can_switch() {
             self.reload();
+        } else if history {
+            self.set_mode(Mode::History);
+        } else if changes && self.worktree.repo_path().is_some() {
+            self.set_mode(Mode::Changes);
         }
     }
 
     /// Show the branch and repository windows and act on what they return.
     fn pickers(&mut self, ctx: &egui::Context) {
         match self.branch_picker.show(ctx) {
-            Some(BranchEvent::CheckedOut) => {
-                self.show_worktree = false;
-                self.reload();
-            }
+            Some(BranchEvent::CheckedOut) => self.reload(),
             Some(BranchEvent::Show(id)) => self.select(id),
             None => {}
         }
@@ -540,7 +559,6 @@ impl DoGitApp {
 
         if let Some(id) = clicked {
             self.selected = Some(id);
-            self.show_worktree = false;
         }
         if let Some(name) = open_folded
             && self.can_switch()
@@ -596,51 +614,59 @@ impl DoGitApp {
 
     /// The "Uncommitted changes" row above the history. Clicking it shows the
     /// working copy in the details and diff panels.
-    fn worktree_row(&mut self, ui: &mut egui::Ui) {
-        if self.worktree.repo_path().is_none() {
-            return;
+    fn set_mode(&mut self, mode: Mode) {
+        if mode == Mode::Changes && self.mode != Mode::Changes {
+            self.worktree.refresh();
         }
-        let text = match self.worktree.summary() {
-            Some((0, 0)) => "Working copy clean".to_string(),
-            Some((staged, unstaged)) => format!("Uncommitted changes · {staged} staged · {unstaged} unstaged"),
-            None if self.worktree.status_loading() => "Reading working copy…".to_string(),
-            None => "Working copy status unavailable".to_string(),
-        };
-        let dirty = !matches!(self.worktree.summary(), Some((0, 0)));
+        self.mode = mode;
+    }
 
-        let (rect, response) = ui.allocate_exact_size(Vec2::new(ui.available_width(), ROW_HEIGHT), Sense::click());
-        let painter = ui.painter_at(rect);
-        let visuals = ui.visuals();
-        if self.show_worktree {
-            painter.rect_filled(rect, CornerRadius::ZERO, visuals.selection.bg_fill);
-        } else if response.hovered() {
-            painter.rect_filled(rect, CornerRadius::ZERO, visuals.widgets.hovered.weak_bg_fill);
+    /// "History | Changes N" switch in the toolbar.
+    fn mode_switch(&mut self, ui: &mut egui::Ui) {
+        let changed = self.worktree.status().map(|s| s.entries.len()).unwrap_or(0);
+        let changes = if changed == 0 { "Changes".to_string() } else { format!("Changes {changed}") };
+        let mut picked = None;
+        ui.scope(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            if ui.add(egui::Button::selectable(self.mode == Mode::History, "History")).on_hover_text("Ctrl+1").clicked() {
+                picked = Some(Mode::History);
+            }
+            let tip = if changed == 0 { "Working copy clean (Ctrl+2)".to_string() } else { format!("{changed} changed file{} (Ctrl+2)", if changed == 1 { "" } else { "s" }) };
+            if ui.add(egui::Button::selectable(self.mode == Mode::Changes, changes)).on_hover_text(tip).clicked() {
+                picked = Some(Mode::Changes);
+            }
+        });
+        if let Some(mode) = picked {
+            self.set_mode(mode);
         }
-        let center = Pos2::new(rect.left() + LANE_WIDTH / 2.0, rect.center().y);
-        let dot = if dirty { change_color(ChangeKind::Modified) } else { visuals.weak_text_color() };
-        painter.circle_stroke(center, DOT_RADIUS, Stroke::new(1.5, dot));
-        let color = if dirty { visuals.strong_text_color() } else { visuals.weak_text_color() };
-        painter.text(
-            Pos2::new(rect.left() + LANE_WIDTH * 1.5, rect.center().y),
-            Align2::LEFT_CENTER,
-            text,
-            FontId::proportional(13.0),
-            color,
-        );
-        // "Current branch only" toggle at the right end of the row.
+    }
+
+    /// "Current branch only" toggle, at the right end of the toolbar in History mode.
+    fn head_only_toggle(&mut self, ui: &mut egui::Ui) {
         let building = self.head_only && self.head_view_job.is_some();
         let label = if building { "Current branch only…" } else { "Current branch only" };
-        let toggle_rect = Rect::from_min_max(Pos2::new(rect.right() - 150.0, rect.top() + 1.0), Pos2::new(rect.right() - 4.0, rect.bottom() - 1.0));
         let toggle = ui
-            .put(toggle_rect, egui::Button::selectable(self.head_only, label))
+            .add(egui::Button::selectable(self.head_only, label))
             .on_hover_text("Show only the checked-out branch as a single line: its own commits, each merge as one row (git log --first-parent)");
         if toggle.clicked() {
             self.set_head_only(!self.head_only);
-        } else         if response.clicked() {
-            self.show_worktree = true;
-            self.worktree.refresh();
         }
-        ui.separator();
+    }
+
+    /// Diff area of Changes mode when nothing has changed.
+    fn clean_state(&self, ui: &mut egui::Ui) {
+        ui.vertical_centered(|ui| {
+            ui.add_space(ui.available_height() / 3.0);
+            ui.heading("Working copy clean");
+            if let State::Ready(loaded) = &self.state
+                && let Some(head) = loaded.repo.head_id
+                && let Some(&i) = loaded.repo.index_of.get(&head)
+            {
+                let commit = &loaded.repo.commits[i];
+                ui.add_space(6.0);
+                ui.weak(format!("Last commit {} · {}", head.to_hex_with_len(8), commit.summary));
+            }
+        });
     }
 
     fn details(&mut self, ui: &mut egui::Ui) {
@@ -763,9 +789,8 @@ impl eframe::App for DoGitApp {
         if let State::Ready(loaded) = &self.state
             && let Some(Event::Committed) = self.worktree.poll(&ctx, &loaded.repo.handle)
         {
-            // Show the new commit: reload the history, which selects HEAD.
+            // Reload the history, which selects the new commit; stay in Changes.
             let path = loaded.repo.path.clone();
-            self.show_worktree = false;
             self.open(path);
         }
 
@@ -803,30 +828,33 @@ impl eframe::App for DoGitApp {
         // egui stores a resizable panel's size from the area its content used,
         // so each panel claims its full area first. Otherwise short content
         // (a spinner while loading) would shrink the panel the user resized.
+        if self.mode == Mode::Changes && matches!(self.state, State::Ready(_)) && self.worktree.repo_path().is_some() {
+            Panel::left("changes_files").resizable(true).default_size(380.0).show(ui, |ui| {
+                fill_panel(ui);
+                self.worktree.panel(ui);
+            });
+            let clean = self.worktree.status().is_some_and(|s| s.entries.is_empty());
+            egui::CentralPanel::default_margins().show(ui, |ui| {
+                if clean {
+                    self.clean_state(ui);
+                } else {
+                    self.worktree.diff_view(ui);
+                }
+            });
+            self.pickers(&ctx);
+            return;
+        }
         Panel::right("details").resizable(true).default_size(360.0).show(ui, |ui| {
             fill_panel(ui);
-            if self.show_worktree {
-                self.worktree.panel(ui);
-            } else {
-                self.details(ui);
-            }
+            self.details(ui);
         });
         if matches!(self.state, State::Ready(_)) {
             Panel::bottom("diff").resizable(true).default_size(340.0).show(ui, |ui| {
                 fill_panel(ui);
-                if self.show_worktree {
-                    self.worktree.diff_view(ui);
-                } else {
-                    self.diff_view(ui);
-                }
+                self.diff_view(ui);
             });
         }
-        egui::CentralPanel::default_margins().show(ui, |ui| {
-            if matches!(self.state, State::Ready(_)) {
-                self.worktree_row(ui);
-            }
-            self.history(ui);
-        });
+        egui::CentralPanel::default_margins().show(ui, |ui| self.history(ui));
         self.pickers(&ctx);
     }
 }

@@ -7,6 +7,7 @@ mod badges;
 mod branch_picker;
 mod branches;
 mod diff;
+mod file_tree;
 mod fuzzy;
 mod git;
 mod graph;

@@ -10,7 +10,7 @@ decision changes.
 ## 1. Toolbar
 
 ```
-[ 📁 Katimavik ⏷ ]  [ 🔀 bugfix/KAT1-57460 ⏷ ]  🔄  Fetch  Pull ↓3  Push ↑1   status…
+[ 📁 Katimavik ⏷ ]  [ 🔀 bugfix/KAT1-57460 ⏷ ]  🔄  [ History | Changes 3 ]  Fetch  Pull ↓3  Push ↑1   status…   [Current branch only]
 ```
 
 | Element | Shows | Click / key |
@@ -18,8 +18,10 @@ decision changes.
 | Repository button | Folder name of the open repository; full path on hover. "Open a repository" when none is open | Opens the repository window. **Ctrl+O** |
 | Branch button | Current branch, or `detached at 1a2b3c4d`. Hidden until a repository is loaded | Opens the branch window. **Ctrl+B** |
 | 🔄 | Reload icon, "Reload (F5)" on hover | Reloads history and status. **F5** |
+| History / Changes | Two-way switch; Changes shows the number of changed files, nothing when clean | Switches the mode (section 8). **Ctrl+1** / **Ctrl+2** |
 | Fetch / Pull / Push | Unchanged from step 5 | Unchanged |
 | Status text | Load time and commit count, or the error | — |
+| Current branch only | Right end, History mode only | Toggles the single-line history (section 7) |
 
 Icons come from the system fonts (eframe `system_fonts`), so they need no bundled font.
 
@@ -348,8 +350,8 @@ All marks (dot, tag shape, cloud) are painted, not font characters.
 
 ### Current branch only
 
-A **Current branch only** toggle at the right end of the "Uncommitted
-changes" row shows the checked-out branch as a single line: HEAD, its
+A **Current branch only** toggle at the right end of the toolbar (History
+mode only) shows the checked-out branch as a single line: HEAD, its
 first parent, that one's first parent, and so on (like
 `git log --first-parent`). Each merge is one row; the merged branches'
 own commits and all other branches are hidden. (A first version showed
@@ -385,7 +387,55 @@ branch shows (via `HEAD`, and via the main fallback); detached `HEAD`
 first; ordering; more than 3 badges fold into `+N`; prefix/name split.
 Truncation width is measured in `app.rs`, so it is checked by eye.
 
-## 8. GPUI notes
+## 8. History and Changes modes
+
+The window has two modes, switched in the toolbar (**Ctrl+1** / **Ctrl+2**).
+The "Uncommitted changes" row above the history is gone: the working copy
+has its own mode instead.
+
+**History** is the history list, the commit details on the right and the
+commit diff at the bottom, as before.
+
+**Changes** gives the diff the room:
+
+```
+┌─ Files ───────────────┬─ Diff ──────────────────────────────┐
+│ Unstaged (2) [Stage all]  │ M src/app.rs  +12 −3                  │
+│  + M src/app.rs        │ @@ -14,4 +14,4 @@                    │
+│  + A docs/new.md       │ - old line                           │
+│ Staged (1) [Unstage all]                                     │
+│  − M Cargo.toml        │ + new line                           │
+│───────────────────────│                                      │
+│ Commit message        │                                      │
+│ [                   ] │                                      │
+│ [Commit 1 file]       │                                      │
+└───────────────────────┴──────────────────────────────────────┘
+```
+
+- Left: a resizable column with the unstaged and staged lists and the
+  commit box: the existing `WorktreeView::panel`. It has no status line
+  ("On branch ↑0 ↓0 upstream" and Refresh): the branch button, Pull ↓N /
+  Push ↑N (upstream on hover) and 🔄 already show and do that. A spinner
+  next to "Unstaged" shows a status refresh; a status error shows at the
+  top only when there is one.
+- Both lists are folder trees (`src/file_tree.rs`, UI-free and tested):
+  folders first, then files, by name; a chain of folders that each hold
+  only one subfolder shows as one row (`src/ui/widgets`). Every folder is
+  open at first; clicking its arrow or name closes it, remembered per list
+  until another repository is opened. A folder shows its file count, and
+  its +/− button stages or unstages every file below it. File rows show
+  the change letter and the file name, the full path on hover, and
+  `name ← old/path` for a staged rename.
+- Right: the diff of the selected file over the rest of the window
+  (`WorktreeView::diff_view`).
+- A clean working copy shows "Working copy clean" and the last commit in
+  the diff area.
+- The app starts in History. The mode is kept when switching repository or
+  branch, and after a commit, so the emptied list is visible. "Show in
+  history" from the branch window switches to History.
+- Switching to Changes refreshes the status.
+
+## 9. GPUI notes
 
 | egui | GPUI |
 |---|---|
@@ -395,8 +445,9 @@ Truncation width is measured in `app.rs`, so it is checked by eye.
 | `rfd` folder picker | `cx.prompt_for_paths(PathPromptOptions { directories: true, .. })`, built into GPUI |
 | `with_icon` + `winresource` | Window icon is set by the platform bundle; keep `build.rs` for the Windows .exe icon |
 | Painted badges (`rect_stroke`, `convex_polygon`) | A `div()` per badge with border, background and an `svg()` icon for the dot, tag and cloud |
+| Mode switch and per-mode layout | A segmented `ButtonGroup` and a `match` on the mode in `render` |
 
-## 9. Later
+## 10. Later
 
 Further decluttering, to discuss after this lands:
 
