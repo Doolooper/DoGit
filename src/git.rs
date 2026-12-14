@@ -20,6 +20,8 @@ pub struct RepoData {
     pub head_branch: Option<String>,
     pub head_id: Option<ObjectId>,
     pub local_branches: Vec<RefInfo>,
+    /// Configured remote names, e.g. `origin`.
+    pub remotes: Vec<String>,
     pub remote_branches: Vec<RefInfo>,
     pub tags: Vec<RefInfo>,
     /// Commits newest first, children always before their parents.
@@ -35,9 +37,11 @@ pub struct RefInfo {
     pub name: String,
     /// The commit the reference points at, after peeling tags.
     pub target: Option<ObjectId>,
+    /// Author time of the target commit, seconds since the Unix epoch, when it is in the loaded history.
+    pub time: Option<i64>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RefKind {
     Head,
     Local,
@@ -83,6 +87,9 @@ pub fn load(path: &Path) -> Result<RepoData> {
         .filter(|r| !r.name.ends_with("/HEAD"))
         .collect::<Vec<_>>();
     let tags = collect_refs(platform.tags()?);
+    let mut remotes: Vec<String> = repo.remote_names().iter().map(|n| n.to_str_lossy().into_owned()).collect();
+    // Longest first, so `origin/x` is not taken for remote `origin` when `origin/x` is also a remote.
+    remotes.sort_by_key(|r| std::cmp::Reverse(r.len()));
 
     let mut labels: HashMap<ObjectId, Vec<RefLabel>> = HashMap::new();
     if let (Some(id), None) = (head_id, &head_branch) {
@@ -146,7 +153,13 @@ pub fn load(path: &Path) -> Result<RepoData> {
         }
     }
 
-    let index_of = commits.iter().enumerate().map(|(i, c)| (c.id, i)).collect();
+    let index_of: HashMap<ObjectId, usize> = commits.iter().enumerate().map(|(i, c)| (c.id, i)).collect();
+    let mut local_branches = local_branches;
+    let mut remote_branches = remote_branches;
+    let mut tags = tags;
+    for r in local_branches.iter_mut().chain(&mut remote_branches).chain(&mut tags) {
+        r.time = r.target.and_then(|t| index_of.get(&t)).map(|&i| commits[i].time_seconds);
+    }
 
     Ok(RepoData {
         handle: repo.clone().into_sync(),
@@ -154,6 +167,7 @@ pub fn load(path: &Path) -> Result<RepoData> {
         head_branch,
         head_id,
         local_branches,
+        remotes,
         remote_branches,
         tags,
         commits,
@@ -168,7 +182,7 @@ fn collect_refs(iter: gix::reference::iter::Iter<'_, '_>) -> Vec<RefInfo> {
         .map(|mut r| {
             let name = r.name().shorten().to_str_lossy().into_owned();
             let target = r.peel_to_id().ok().map(|id| id.detach());
-            RefInfo { name, target }
+            RefInfo { name, target, time: None }
         })
         .collect();
     refs.sort_by_key(|r| r.name.to_lowercase());

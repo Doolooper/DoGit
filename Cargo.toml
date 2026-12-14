@@ -7,6 +7,7 @@ edition = "2024"
 anyhow = "1.0.105"
 eframe = "0.38.0"
 gix = "0.91.0"
+rfd = "0.18.0"
 
 # Small, fast release binary.
 [profile.release]
@@ -15,3 +16,6 @@ lto = true
 codegen-units = 1
 strip = true
 panic = "abort"
+
+[build-dependencies]
+winresource = "0.1.34"

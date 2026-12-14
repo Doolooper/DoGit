@@ -2,18 +2,25 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
+mod branch_picker;
+mod branches;
 mod diff;
+mod fuzzy;
 mod git;
 mod graph;
+mod picker;
 mod remote;
 mod remote_view;
+mod repo_picker;
+mod repos;
 mod worktree;
 mod worktree_view;
 
 use std::path::PathBuf;
 
 fn main() -> eframe::Result {
-    // `dogit [path]` opens that repository; with no argument, the current folder if it is one.
+    // `dogit [path]` opens that repository; with no argument, the current folder if it is one,
+    // otherwise the app reopens the last repository used.
     let initial = std::env::args_os()
         .nth(1)
         .map(PathBuf::from)
@@ -23,7 +30,10 @@ fn main() -> eframe::Result {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_title("DoGit")
             .with_inner_size([1280.0, 800.0])
-            .with_min_inner_size([640.0, 400.0]),
+            .with_min_inner_size([640.0, 400.0])
+            .with_icon(std::sync::Arc::new(
+                eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon/icon-256.png")).expect("bundled icon is a valid PNG"),
+            )),
         ..Default::default()
     };
     eframe::run_native("DoGit", options, Box::new(|_cc| Ok(Box::new(app::DoGitApp::new(initial)))))

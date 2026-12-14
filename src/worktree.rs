@@ -422,3 +422,45 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
+
+/// Throwaway repositories for tests in any module.
+#[cfg(test)]
+pub mod tests_support {
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    /// Deletes the folder when dropped.
+    pub struct TempDir(pub PathBuf);
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// An empty folder unique to this test.
+    pub fn temp_dir() -> TempDir {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let dir = std::env::temp_dir().join(format!("dogit-t-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        TempDir(dir)
+    }
+
+    /// A new repository on branch `main` with a test identity and no signing.
+    pub fn temp_repo() -> (TempDir, PathBuf) {
+        let tmp = temp_dir();
+        let repo = tmp.0.clone();
+        git(&repo, &["init", "-q", "-b", "main"]);
+        git(&repo, &["config", "user.name", "DoGit Test"]);
+        git(&repo, &["config", "user.email", "test@example.invalid"]);
+        git(&repo, &["config", "commit.gpgsign", "false"]);
+        git(&repo, &["config", "tag.gpgsign", "false"]);
+        (tmp, repo)
+    }
+
+    /// Run git in `repo` and return stdout; panics with git's message on failure.
+    pub fn git(repo: &Path, args: &[&str]) -> String {
+        super::run_git(repo, args, None).unwrap_or_else(|e| panic!("{e:#}"))
+    }
+}

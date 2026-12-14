@@ -1,4 +1,4 @@
-//! The egui front end: toolbar, refs sidebar, commit history with graph, and
+//! The egui front end: toolbar, commit history with graph, and
 //! commit details.
 
 use std::path::{Path, PathBuf};
@@ -10,10 +10,13 @@ use eframe::egui::{
 };
 use gix::ObjectId;
 
+use crate::branch_picker::{BranchEvent, BranchPicker};
 use crate::diff::{self, ChangeKind, FileChange, FileDiff, LineKind};
 use crate::git::{self, RefKind, RepoData};
 use crate::graph::{self, GraphRow, Y};
 use crate::remote_view::RemoteView;
+use crate::repo_picker::{RepoEvent, RepoPicker};
+use crate::repos::{self, RepoList};
 use crate::worktree_view::{Event, WorktreeView};
 
 const ROW_HEIGHT: f32 = 22.0;
@@ -93,7 +96,8 @@ impl<K, T: Send + 'static> Job<K, T> {
 }
 
 pub struct DoGitApp {
-    path_input: String,
+    /// The repository shown (or being loaded); used by Reload.
+    current_path: Option<PathBuf>,
     state: State,
     selected: Option<ObjectId>,
     /// Row to bring into view on the next frame.
@@ -114,12 +118,19 @@ pub struct DoGitApp {
     remote: RemoteView,
     /// Commit to select once a reload finishes, instead of HEAD.
     reselect_after_load: Option<ObjectId>,
+    /// The branch window (Ctrl+B).
+    branch_picker: BranchPicker,
+    /// The repository window (Ctrl+O) and the pinned/recent list.
+    repo_picker: RepoPicker,
 }
 
 impl DoGitApp {
+    /// Opens `initial_path`, else the last repository used, else shows the repository window.
     pub fn new(initial_path: Option<PathBuf>) -> Self {
+        let list = RepoList::load();
+        let initial_path = initial_path.or_else(|| list.startup());
         let mut app = Self {
-            path_input: String::new(),
+            current_path: None,
             state: State::Empty,
             selected: None,
             scroll_to_row: None,
@@ -131,12 +142,25 @@ impl DoGitApp {
             was_focused: true,
             remote: RemoteView::default(),
             reselect_after_load: None,
+            branch_picker: BranchPicker::default(),
+            repo_picker: RepoPicker::new(list),
         };
-        if let Some(path) = initial_path {
-            app.path_input = path.display().to_string();
-            app.open(path);
+        match initial_path {
+            Some(path) => app.open(path),
+            None => app.repo_picker.open(None),
         }
         app
+    }
+
+    fn reload(&mut self) {
+        if let Some(path) = self.current_path.clone() {
+            self.open(path);
+        }
+    }
+
+    fn can_switch(&self) -> bool {
+        // Don't switch or reload repositories while git is talking to a remote.
+        !self.remote.is_running()
     }
 
     /// Load a repository on a background thread so the window stays responsive.
@@ -152,6 +176,7 @@ impl DoGitApp {
             // The receiver is gone if another repository was opened meanwhile.
             let _ = tx.send(result);
         });
+        self.current_path = Some(repos::normalize(&path));
         self.state = State::Loading { path, rx };
         self.selected = None;
         self.reselect_after_load = None;
@@ -216,7 +241,9 @@ impl DoGitApp {
                         self.worktree.open(workdir);
                         self.show_worktree = false;
                     }
-                    self.path_input = loaded.repo.path.display().to_string();
+                    let root = repos::normalize(&loaded.repo.path);
+                    self.repo_picker.list.record_open(&root);
+                    self.current_path = Some(root);
                     // After a fetch, keep the commit the user was looking at if it still exists.
                     let keep = self.reselect_after_load.take().filter(|id| loaded.repo.index_of.contains_key(id));
                     self.selected = keep.or(loaded.repo.head_id);
@@ -244,82 +271,121 @@ impl DoGitApp {
 
     fn toolbar(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
-            ui.label("Repository:");
-            let edit = ui.add(egui::TextEdit::singleline(&mut self.path_input).desired_width(420.0));
-            let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            // Don't switch or reload repositories while git is talking to a remote.
-            let idle = !self.remote.is_running();
-            if ui.add_enabled(idle, egui::Button::new("Open")).clicked() || (enter && idle) {
-                self.open(PathBuf::from(self.path_input.trim()));
+            let idle = self.can_switch();
+
+            // Repository button: folder name, full path on hover.
+            let (repo_text, repo_tip) = match &self.current_path {
+                Some(path) => (format!("📁 {}", repos::display_name(path)), format!("{}\nSwitch repository (Ctrl+O)", path.display())),
+                None => ("📁 Open a repository".to_string(), "Ctrl+O".to_string()),
+            };
+            if crate::picker::dropdown_button(ui, idle, &repo_text).on_hover_text(repo_tip).clicked() {
+                self.open_repo_picker();
             }
-            let can_reload = idle && matches!(self.state, State::Ready(_));
-            if ui.add_enabled(can_reload, egui::Button::new("Reload")).clicked() {
-                self.open(PathBuf::from(self.path_input.trim()));
-            }
-            ui.separator();
-            match &self.state {
-                State::Empty => {
-                    ui.label("Enter a path to a Git repository.");
-                }
-                State::Loading { path, .. } => {
-                    ui.spinner();
-                    ui.label(format!("Loading {}", path.display()));
-                }
-                State::Ready(loaded) => {
-                    let branch = loaded.repo.head_branch.as_deref().unwrap_or("detached HEAD");
-                    ui.label(format!(
-                        "{branch} · {} commits · loaded in {} ms",
-                        loaded.repo.commits.len(),
-                        loaded.took.as_millis()
-                    ));
-                }
-                State::Failed(err) => {
-                    ui.colored_label(ui.visuals().error_fg_color, err);
+
+            if let State::Ready(loaded) = &self.state {
+                let branch = match (&loaded.repo.head_branch, loaded.repo.head_id) {
+                    (Some(name), _) => name.clone(),
+                    (None, Some(id)) => format!("detached at {}", id.to_hex_with_len(8)),
+                    (None, None) => "no commits yet".to_string(),
+                };
+                if crate::picker::dropdown_button(ui, idle, &format!("🔀 {branch}")).on_hover_text("Switch branch (Ctrl+B)").clicked() {
+                    self.open_branch_picker();
                 }
             }
+
+            let can_reload = idle && self.current_path.is_some() && !matches!(self.state, State::Loading { .. });
+            if ui.add_enabled(can_reload, egui::Button::new("🔄")).on_hover_text("Reload (F5)").clicked() {
+                self.reload();
+            }
+
             if matches!(self.state, State::Ready(_))
                 && let Some(path) = self.worktree.repo_path().map(Path::to_path_buf)
             {
                 ui.separator();
                 self.remote.controls(ui, &path, self.worktree.status());
             }
+
+            ui.separator();
+            match &self.state {
+                State::Empty => {
+                    ui.weak("No repository open.");
+                }
+                State::Loading { path, .. } => {
+                    ui.spinner();
+                    ui.label(format!("Loading {}", path.display()));
+                }
+                State::Ready(loaded) => {
+                    ui.weak(format!("{} commits · loaded in {} ms", loaded.repo.commits.len(), loaded.took.as_millis()));
+                }
+                State::Failed(err) => {
+                    ui.colored_label(ui.visuals().error_fg_color, err);
+                }
+            }
         });
     }
 
-    fn sidebar(&mut self, ui: &mut egui::Ui) {
-        let State::Ready(loaded) = &self.state else {
+    fn open_repo_picker(&mut self) {
+        if self.can_switch() {
+            let current = self.current_path.clone();
+            self.repo_picker.open(current.as_deref());
+        }
+    }
+
+    fn open_branch_picker(&mut self) {
+        if let State::Ready(loaded) = &self.state
+            && self.can_switch()
+        {
+            self.branch_picker.open(&loaded.repo);
+        }
+    }
+
+    /// Ctrl+O, Ctrl+B and F5, when no window is open.
+    fn shortcuts(&mut self, ctx: &egui::Context) {
+        if self.repo_picker.is_open() || self.branch_picker.is_open() {
             return;
-        };
-        let repo = &loaded.repo;
-        let mut clicked = None;
-        ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-            let sections = [
-                ("Branches", &repo.local_branches),
-                ("Remotes", &repo.remote_branches),
-                ("Tags", &repo.tags),
-            ];
-            for (title, refs) in sections {
-                egui::CollapsingHeader::new(format!("{title} ({})", refs.len()))
-                    .default_open(title != "Tags")
-                    .show(ui, |ui| {
-                        for r in refs {
-                            let is_head = title == "Branches" && repo.head_branch.as_deref() == Some(r.name.as_str());
-                            let is_selected = r.target.is_some() && r.target == self.selected;
-                            let text = if is_head {
-                                egui::RichText::new(&r.name).strong()
-                            } else {
-                                egui::RichText::new(&r.name)
-                            };
-                            if ui.selectable_label(is_selected, text).clicked() {
-                                clicked = r.target;
-                            }
-                        }
-                    });
+        }
+        let (repo, branch, reload) = ctx.input_mut(|i| {
+            (
+                i.consume_key(egui::Modifiers::COMMAND, egui::Key::O),
+                i.consume_key(egui::Modifiers::COMMAND, egui::Key::B),
+                i.consume_key(egui::Modifiers::NONE, egui::Key::F5),
+            )
+        });
+        if repo {
+            self.open_repo_picker();
+        } else if branch {
+            self.open_branch_picker();
+        } else if reload && self.can_switch() {
+            self.reload();
+        }
+    }
+
+    /// Show the branch and repository windows and act on what they return.
+    fn pickers(&mut self, ctx: &egui::Context) {
+        match self.branch_picker.show(ctx) {
+            Some(BranchEvent::CheckedOut) => {
+                self.show_worktree = false;
+                self.reload();
+            }
+            Some(BranchEvent::Show(id)) => self.select(id),
+            None => {}
+        }
+        let current = self.current_path.clone();
+        if let Some(RepoEvent::Open(path)) = self.repo_picker.show(ctx, current.as_deref()) {
+            self.open(path);
+        }
+    }
+
+    /// The main area when no repository is loaded.
+    fn empty_state(&mut self, ui: &mut egui::Ui) {
+        ui.vertical_centered(|ui| {
+            ui.add_space(ui.available_height() * 0.35);
+            ui.heading("No repository open");
+            ui.add_space(8.0);
+            if ui.button("Open a repository (Ctrl+O)").clicked() {
+                self.open_repo_picker();
             }
         });
-        if let Some(id) = clicked {
-            self.select(id);
-        }
     }
 
     fn history(&mut self, ui: &mut egui::Ui) {
@@ -599,19 +665,21 @@ impl eframe::App for DoGitApp {
             self.worktree.refresh();
         }
         self.was_focused = focused;
+        self.shortcuts(&ctx);
 
         Panel::top("toolbar").show(ui, |ui| {
             ui.add_space(4.0);
             self.toolbar(ui);
             ui.add_space(4.0);
         });
+        if matches!(self.state, State::Empty | State::Failed(_)) {
+            egui::CentralPanel::default_margins().show(ui, |ui| self.empty_state(ui));
+            self.pickers(&ctx);
+            return;
+        }
         // egui stores a resizable panel's size from the area its content used,
         // so each panel claims its full area first. Otherwise short content
         // (a spinner while loading) would shrink the panel the user resized.
-        Panel::left("refs").resizable(true).default_size(220.0).show(ui, |ui| {
-            fill_panel(ui);
-            self.sidebar(ui);
-        });
         Panel::right("details").resizable(true).default_size(360.0).show(ui, |ui| {
             fill_panel(ui);
             if self.show_worktree {
@@ -636,6 +704,7 @@ impl eframe::App for DoGitApp {
             }
             self.history(ui);
         });
+        self.pickers(&ctx);
     }
 }
 
