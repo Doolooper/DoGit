@@ -5,13 +5,28 @@ edition = "2024"
 
 [dependencies]
 anyhow = "1.0.105"
-eframe = "0.38.0"
-gix = "0.91.0"
+# Read-only use: open, refs, revwalk, objects, tree and blob diffs.
+# Status and all writes go through the `git` CLI.
+gix = { version = "0.91.0", default-features = false, features = ["sha1", "revision", "blob-diff", "max-performance"] }
 rfd = "0.18.0"
+
+# OpenGL (glow) instead of wgpu: several MB smaller and far less memory.
+[dependencies.eframe]
+version = "0.38.0"
+default-features = false
+features = ["glow", "default_fonts", "system_fonts", "clipboard", "links", "accesskit"]
+
+# Linux needs a windowing backend; Windows and macOS do not use these.
+[target.'cfg(target_os = "linux")'.dependencies.eframe]
+version = "0.38.0"
+default-features = false
+features = ["x11", "wayland"]
 
 # Small, fast release binary.
 [profile.release]
-opt-level = 3
+# "s": 2 MB smaller than 3 for ~5% slower history load and diffs;
+# "z" saves 0.6 MB more but is ~25% slower (measured on 252k commits).
+opt-level = "s"
 lto = true
 codegen-units = 1
 strip = true

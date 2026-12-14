@@ -9,12 +9,12 @@ we switch later.
 
 | Layer | Choice | Why |
 |---|---|---|
-| UI | `eframe` / `egui` 0.38 | Immediate mode, small binary, instant start, easy custom painting |
+| UI | `eframe` / `egui` 0.38, glow (OpenGL) renderer | Immediate mode, small binary, instant start, easy custom painting |
 | Git reads | `gix` (gitoxide) 0.91 | Pure Rust, fast history, refs and status |
 | Git writes and status | `git` CLI | Uses the user's own config, credentials, SSH keys and hooks |
 | Errors | `anyhow` | Simple error chains shown in the toolbar |
 
-Release builds are size-optimized (`lto`, `codegen-units = 1`, `strip`,
+Release builds are size-optimized (`opt-level = "s"`, `lto`, `codegen-units = 1`, `strip`,
 `panic = "abort"`) in `Cargo.toml`.
 
 ## Architecture rule: keep the UI thin
@@ -140,49 +140,48 @@ Status: ✅ done · 🔄 in progress · ⬜ not started
    - Branch window extras: new branch from here, delete, rename.
    - Commit details extras: +/− line counts per file, a filter box for
      commits with hundreds of files.
-7. ⬜ **Size pass: binary and memory.**
-   Now: the release binary is **14.3 MB** (11.4 MB for the first release
-   build, 13.0 MB after diffs, about +1 MB for `rfd`). Memory is about
-   **275 MB** even for a tiny repository.
+7. 🔄 **Size pass: binary and memory.**
+   Was: release binary **14.3 MB**; memory on DoGit's own repository
+   **136 MB** private working set (232 MB total).
+   Now: binary **6.8 MB**; memory **37 MB** private (91 MB total) on the
+   same repository, but **1.29 GB** private on the 252k-commit repository.
 
-   Where the size comes from (from `cargo tree -e features`):
-   - `eframe` defaults: the **wgpu** renderer, `accesskit`, `wayland`,
-     `x11`, `web_screen_reader`, `default_fonts` and `system_fonts`.
-   - `gix` defaults: almost everything, including `blame`, `gix-archive`,
-     `gix-worktree`, `gix-status`, `dirwalk`, `credentials`, `mailmap`,
-     `attributes`, the extra text encodings and `max-performance`.
-     DoGit only reads (open, refs, revwalk, objects, tree and blob diffs);
-     status and all writes go through the `git` CLI.
-   - About 1,040 crates in the dependency tree.
+   Done, measured after each change on Windows:
 
-   Plan, measuring after each change:
-   1. Run `cargo bloat --release --crates` to see which crates use the
-      most space before changing anything.
-   2. Switch eframe from wgpu to **glow** (OpenGL):
-      `default-features = false` with `glow`, `default_fonts`,
-      `system_fonts`, `clipboard`, `links`, `accesskit`, plus `x11` and
-      `wayland` on Linux only. Usually several MB smaller and much less
-      memory, because wgpu reserves large GPU buffers. Check on all three
-      platforms that it still renders well.
-   3. Cut `gix` to `default-features = false` plus what we use, probably
-      `revision`, `blob-diff`, `index` and `max-performance-safe`. Add
-      features back until it builds and the tests pass.
-   4. Try `opt-level = "s"` (and `"z"`) in the release profile and compare
-      size against load and diff speed; keep `3` if the slowdown shows.
-   5. Memory in the app itself, on the 251k-commit repository: each commit
+   | Change | Binary | Notes |
+   |---|---|---|
+   | Before | 14.3 MB | `cargo bloat`: the wgpu stack (`naga`, `wgpu_core`, `wgpu_hal`, `wgpu`, `egui_wgpu`) was ~2.6 MB |
+   | eframe on **glow** (OpenGL), `default-features = false` with `glow`, `default_fonts`, `system_fonts`, `clipboard`, `links`, `accesskit`; `x11` and `wayland` on Linux only | 9.9 MB | Memory 136 → 38 MB private |
+   | `gix` with `default-features = false` and only `sha1`, `revision`, `blob-diff`, `max-performance` | 8.9 MB | All tests pass |
+   | `opt-level = "s"` | 6.8 MB | ~5% slower load and diffs (below) |
+
+   Speed by `opt-level` on the 252k-commit repository (warm cache):
+   `3` load 1.53 s, graph 0.57 s, slowest diff 0.89 s; `"s"` 1.64 s,
+   0.59 s, 0.92 s; `"z"` (6.2 MB) 1.90 s, 0.69 s, 1.13 s. We keep `"s"`.
+
+   Still to do:
+   - Check on Linux and macOS that glow renders well.
+   - Memory in the app itself (below).
+
+   Plan for the rest:
+   5. Memory in the app itself, on the 252k-commit repository (1.29 GB
+      private now; find out how much is commits, graph and gix caches
+      before changing anything): each commit
       keeps its full message, author email and `String`s; the graph keeps
       line segments for every row (244 lanes at most). Options: keep only
       the summary and load the full message on selection, share author
       names (interning), store graph segments more compactly or compute
       visible rows only.
-   Targets: under 10 MB binary, under 100 MB memory for a small
-   repository. Measure memory in Task Manager (private working set) after
-   opening the same repository each time.
+   Targets: under 10 MB binary ✅, under 100 MB memory for a small
+   repository ✅; for the 252k-commit repository, under 500 MB. Measure
+   memory in Task Manager (private working set) after opening the same
+   repository each time.
 8. ⬜ **Speed pass for very large repositories.**
    Now, on a 251k-commit repository (472 remote branches, 244 graph lanes):
    history load **2.2 s**, graph layout **0.55 s**, working-copy status
    ~170 ms, the slowest of the newest 50 commits lists and diffs its files
-   in ~80 ms. Nothing shows until the whole history is loaded.
+   in ~80 ms (now 0.9 s: a 2,580-file commit is among the newest 50).
+   Nothing shows until the whole history is loaded.
 
    Plan:
    1. **Show the first screen at once:** load commits in batches (say the
