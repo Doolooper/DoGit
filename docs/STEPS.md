@@ -126,6 +126,8 @@ Status: ✅ done · 🔄 in progress · ⬜ not started
    History and Changes modes replace the "Uncommitted changes" row; Changes
    shows the file lists and commit box beside a full-height diff.
    The file lists are folder trees; a folder's button stages or unstages it all.
+   Commit details: compact header, body-only message with Show more, files
+   as a folder tree that scrolls on its own.
 7. ⬜ **Size pass.** Trim `gix` and `eframe` default features to what we use,
    then measure the release binary again. First release build: 11.4 MB;
    13.0 MB after adding diffs. Memory use is also high (about 275 MB for a

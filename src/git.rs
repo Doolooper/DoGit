@@ -224,6 +224,15 @@ fn collect_refs(iter: gix::reference::iter::Iter<'_, '_>) -> Vec<RefInfo> {
     refs
 }
 
+/// A commit message without its summary line: the lines after the first,
+/// minus the blank lines that separate them, trimmed at the end.
+pub fn message_body(message: &str) -> &str {
+    match message.split_once('\n') {
+        Some((_, rest)) => rest.trim_start_matches(['\n', '\r']).trim_end(),
+        None => "",
+    }
+}
+
 /// Format a Git time as `YYYY-MM-DD HH:MM` in the author's own time zone.
 pub fn format_time(seconds: i64, offset: i32) -> String {
     let local = seconds + i64::from(offset);
@@ -249,7 +258,15 @@ fn civil_from_days(days: i64) -> (i64, u32, u32) {
 
 #[cfg(test)]
 mod tests {
-    use super::format_time;
+    use super::{format_time, message_body};
+
+    #[test]
+    fn message_body_drops_the_summary() {
+        assert_eq!(message_body("Summary only"), "");
+        assert_eq!(message_body("Summary only\n"), "");
+        assert_eq!(message_body("Summary\n\nBody line 1\nBody line 2\n\n"), "Body line 1\nBody line 2");
+        assert_eq!(message_body("Summary\r\n\r\nBody\r\n"), "Body");
+    }
 
     /// Load a real repository and report timings:
     /// `$env:DOGIT_TEST_REPO = "D:\some\repo"; cargo test --release load_real_repo -- --ignored --nocapture`

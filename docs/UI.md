@@ -435,7 +435,48 @@ commit diff at the bottom, as before.
   history" from the branch window switches to History.
 - Switching to Changes refreshes the status.
 
-## 9. GPUI notes
+## 9. Commit details
+
+The panel on the right in History mode.
+
+```
+Pull request #15089: Fix main build              ← summary, bold, wraps
+Mahdi Harati · 2 d ago                           ← hover: email and full date
+185a721c · parents cd84153f, 7abc4a19            ← click the hash to copy it
+
+Fixes the nightly build that broke after the     ← body only
+SonarQube change. Also bumps the scanner…
+Show more
+──────────────────────────────────────────
+Files 12 · vs first parent
+ v 📁 KAT/DAL/DataBaseMigrator/Scripts   3
+     M  UpdateAmbiance…Value.sql
+ v 📁 src/app                            2
+     M  app.rs
+ M  Cargo.toml
+```
+
+- **Header:** the Commit / Author / Date / Parents grid is gone. The
+  summary is a bold wrapping title. Author and relative date share a line
+  (`branches::relative_age`); hovering shows the email and the full date.
+  The short hash and the parent links share a dimmed line; clicking the
+  hash copies the full hash.
+- **Message:** only the body (the lines after the summary and its blank
+  line), since the summary is already the title. Nothing when there is no
+  body. More than 4 lines are cut with a **Show more** link; expanded, the
+  body scrolls on its own if it is taller than a third of the panel.
+- **Files:** the folder tree of section 8 (`file_tree.rs`): folders first,
+  merged single-subfolder chains, folders can be closed, a count per
+  folder. Renames show as `name ← old/path`, the full path on hover. The
+  title is `Files N`, plus `· vs first parent` on merges (explained on
+  hover).
+- **Scrolling:** the header and message stay; only the file tree scrolls.
+- Closed folders and Show more are reset when another commit is selected.
+
+Later, if wanted: +/− line counts per file, and a filter box for commits
+with hundreds of files.
+
+## 10. GPUI notes
 
 | egui | GPUI |
 |---|---|
@@ -446,11 +487,10 @@ commit diff at the bottom, as before.
 | `with_icon` + `winresource` | Window icon is set by the platform bundle; keep `build.rs` for the Windows .exe icon |
 | Painted badges (`rect_stroke`, `convex_polygon`) | A `div()` per badge with border, background and an `svg()` icon for the dot, tag and cloud |
 | Mode switch and per-mode layout | A segmented `ButtonGroup` and a `match` on the mode in `render` |
+| Commit details: fixed header, scrolling file tree | A flex column: header `div`s, then a `uniform_list` with `flex_grow` |
 
-## 10. Later
+## 11. Later
 
 Further decluttering, to discuss after this lands:
 
-- Commit details panel: compact header, collapsible message, the file list
-  as the main content.
 - Branch window extras: new branch from here, delete, rename.

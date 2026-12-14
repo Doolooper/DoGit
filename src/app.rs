@@ -1,7 +1,7 @@
 //! The egui front end: toolbar, commit history with graph, and
 //! commit details.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, channel};
@@ -15,7 +15,9 @@ use gix::ObjectId;
 use crate::badge_view;
 use crate::badges::{BadgeRules, RowBadges};
 use crate::branch_picker::{BranchEvent, BranchPicker};
+use crate::branches;
 use crate::diff::{self, ChangeKind, FileChange, FileDiff, LineKind};
+use crate::file_tree::{self, TreeRow};
 use crate::git::{self, RepoData};
 use crate::graph::{self, GraphRow, Y};
 use crate::remote_view::RemoteView;
@@ -177,6 +179,12 @@ pub struct DoGitApp {
     head_only: bool,
     /// Building the HEAD-only view for the loaded history, keyed by the HEAD commit.
     head_view_job: Option<Job<Option<ObjectId>, Option<HeadView>>>,
+    /// Commit the details panel last showed; its folders and Show more reset on change.
+    details_for: Option<ObjectId>,
+    /// Closed folders in the commit's file tree.
+    details_collapsed: HashSet<String>,
+    /// Whole message body instead of its first lines.
+    show_full_message: bool,
     /// The branch window (Ctrl+B).
     branch_picker: BranchPicker,
     /// The repository window (Ctrl+O) and the pinned/recent list.
@@ -203,6 +211,9 @@ impl DoGitApp {
             reselect_after_load: None,
             head_only: false,
             head_view_job: None,
+            details_for: None,
+            details_collapsed: HashSet::new(),
+            show_full_message: false,
             branch_picker: BranchPicker::default(),
             repo_picker: RepoPicker::new(list),
         };
@@ -680,75 +691,140 @@ impl DoGitApp {
         let Some(&row) = loaded.repo.index_of.get(&id) else {
             return;
         };
+        // Closed folders and "Show more" belong to one commit.
+        if self.details_for != Some(id) {
+            self.details_for = Some(id);
+            self.details_collapsed.clear();
+            self.show_full_message = false;
+        }
         let commit = &loaded.repo.commits[row];
         let mut clicked_parent = None;
         let mut clicked_file = None;
-        ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-            ui.heading(&commit.summary);
-            ui.add_space(6.0);
-            egui::Grid::new("commit_meta").num_columns(2).spacing([8.0, 4.0]).show(ui, |ui| {
-                ui.weak("Commit");
-                ui.monospace(commit.id.to_string());
-                ui.end_row();
-                ui.weak("Author");
-                ui.label(format!("{} <{}>", commit.author_name, commit.author_email));
-                ui.end_row();
-                ui.weak("Date");
-                ui.label(git::format_time(commit.time_seconds, commit.time_offset));
-                ui.end_row();
-                ui.weak("Parents");
-                ui.vertical(|ui| {
-                    for parent in &commit.parents {
-                        if ui.link(parent.to_hex_with_len(8).to_string()).clicked() {
-                            clicked_parent = Some(*parent);
-                        }
-                    }
-                });
-                ui.end_row();
-            });
-            ui.separator();
-            ui.label(commit.message.trim_end());
-            ui.add_space(8.0);
-            ui.separator();
+        let mut flip_folder = None;
 
-            match self.changes.as_ref().map(|job| &job.state) {
-                None | Some(JobState::Running(_)) => {
-                    ui.horizontal(|ui| {
-                        ui.spinner();
-                        ui.weak("Finding changed files…");
-                    });
-                }
-                Some(JobState::Failed(err)) => {
-                    ui.colored_label(ui.visuals().error_fg_color, err);
-                }
-                Some(JobState::Done(files)) => {
-                    let mut title = format!("Changed files ({})", files.len());
-                    if commit.parents.len() > 1 {
-                        title.push_str(" · compared with first parent");
+        // Header: summary, author and age, hash and parents.
+        ui.add(egui::Label::new(egui::RichText::new(&commit.summary).strong().size(15.0)).wrap());
+        ui.add_space(2.0);
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            ui.label(&commit.author_name).on_hover_text(&commit.author_email);
+            ui.weak("·");
+            ui.weak(format!("{} ago", branches::relative_age(now, commit.time_seconds)))
+                .on_hover_text(git::format_time(commit.time_seconds, commit.time_offset));
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            let hash = egui::RichText::new(commit.id.to_hex_with_len(8).to_string()).monospace().weak();
+            let hash = ui.add(egui::Label::new(hash).sense(Sense::click())).on_hover_text(format!("{}\nClick to copy", commit.id));
+            if hash.clicked() {
+                ui.ctx().copy_text(commit.id.to_string());
+            }
+            if !commit.parents.is_empty() {
+                ui.weak(if commit.parents.len() == 1 { "· parent" } else { "· parents" });
+                for (i, parent) in commit.parents.iter().enumerate() {
+                    if i > 0 {
+                        ui.weak(",");
                     }
-                    ui.strong(title);
-                    if files.is_empty() {
-                        ui.weak("No file changes.");
-                    }
-                    for (i, file) in files.iter().enumerate() {
-                        let selected = self.selected_file == Some(i);
-                        let response = ui
-                            .horizontal(|ui| {
-                                ui.colored_label(change_color(file.kind), egui::RichText::new(file.kind.letter()).monospace());
-                                let name = match &file.old_path {
-                                    Some(old) => format!("{old} → {}", file.path),
-                                    None => file.path.clone(),
-                                };
-                                ui.selectable_label(selected, name)
-                            })
-                            .inner;
-                        if response.clicked() {
-                            clicked_file = Some(i);
-                        }
+                    let link = ui.link(egui::RichText::new(parent.to_hex_with_len(8).to_string()).monospace());
+                    if link.clicked() {
+                        clicked_parent = Some(*parent);
                     }
                 }
             }
         });
+
+        // Message body: the summary is already the title.
+        let body = git::message_body(&commit.message);
+        if !body.is_empty() {
+            ui.add_space(6.0);
+            const SHORT_LINES: usize = 4;
+            let long = body.lines().count() > SHORT_LINES;
+            if long && !self.show_full_message {
+                let short: Vec<&str> = body.lines().take(SHORT_LINES).collect();
+                ui.add(egui::Label::new(format!("{}…", short.join("\n"))).wrap());
+                if ui.link("Show more").clicked() {
+                    self.show_full_message = true;
+                }
+            } else {
+                ScrollArea::vertical()
+                    .id_salt("commit_body")
+                    .max_height(ui.available_height() / 3.0)
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| {
+                        ui.add(egui::Label::new(body).wrap());
+                    });
+                if long && ui.link("Show less").clicked() {
+                    self.show_full_message = false;
+                }
+            }
+        }
+        ui.add_space(4.0);
+        ui.separator();
+
+        // Changed files as a folder tree; the only part that scrolls.
+        match self.changes.as_ref().map(|job| &job.state) {
+            None | Some(JobState::Running(_)) => {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.weak("Finding changed files…");
+                });
+            }
+            Some(JobState::Failed(err)) => {
+                ui.colored_label(ui.visuals().error_fg_color, err);
+            }
+            Some(JobState::Done(files)) => {
+                ui.horizontal(|ui| {
+                    ui.strong("Files");
+                    ui.weak(files.len().to_string());
+                    if commit.parents.len() > 1 {
+                        ui.weak("· vs first parent")
+                            .on_hover_text("A merge commit: its changes are shown against its first parent, the branch it was merged into.");
+                    }
+                });
+                if files.is_empty() {
+                    ui.weak("No file changes.");
+                }
+                let paths: Vec<&str> = files.iter().map(|f| f.path.as_str()).collect();
+                let rows = file_tree::rows(&paths, &self.details_collapsed);
+                let row_height = ui.spacing().interact_size.y;
+                let indent = 14.0;
+                ScrollArea::vertical().id_salt("commit_files").auto_shrink(false).show_rows(ui, row_height, rows.len(), |ui, range| {
+                    for row in &rows[range] {
+                        ui.horizontal(|ui| match row {
+                            TreeRow::Folder { key, name, depth, files: below, expanded } => {
+                                ui.add_space(*depth as f32 * indent);
+                                let (rect, arrow) = ui.allocate_exact_size(Vec2::new(12.0, row_height), Sense::click());
+                                crate::picker::paint_arrow(ui.painter(), rect.center(), 8.0, *expanded, ui.visuals().weak_text_color());
+                                let label = ui.add(egui::Label::new(format!("📁 {name}")).sense(Sense::click()));
+                                ui.weak(below.len().to_string());
+                                if arrow.clicked() || label.clicked() {
+                                    flip_folder = Some(key.clone());
+                                }
+                            }
+                            TreeRow::File { index, depth, name } => {
+                                let file = &files[*index];
+                                ui.add_space(*depth as f32 * indent + 12.0);
+                                ui.colored_label(change_color(file.kind), egui::RichText::new(file.kind.letter()).monospace());
+                                let label = match &file.old_path {
+                                    Some(old) => format!("{name} ← {old}"),
+                                    None => name.clone(),
+                                };
+                                let response = ui.selectable_label(self.selected_file == Some(*index), label).on_hover_text(&file.path);
+                                if response.clicked() {
+                                    clicked_file = Some(*index);
+                                }
+                            }
+                        });
+                    }
+                });
+            }
+        }
+        if let Some(key) = flip_folder
+            && !self.details_collapsed.remove(&key)
+        {
+            self.details_collapsed.insert(key);
+        }
         if let Some(parent) = clicked_parent {
             self.select(parent);
         }
@@ -756,6 +832,7 @@ impl DoGitApp {
             self.selected_file = Some(i);
         }
     }
+
 
     fn diff_view(&mut self, ui: &mut egui::Ui) {
         let files = self.changes.as_ref().and_then(Job::done);
