@@ -11,7 +11,7 @@ we switch later.
 |---|---|---|
 | UI | `eframe` / `egui` 0.38 | Immediate mode, small binary, instant start, easy custom painting |
 | Git reads | `gix` (gitoxide) 0.91 | Pure Rust, fast history, refs and status |
-| Git writes | `git` CLI (planned) | Uses the user's own config, credentials, SSH keys and hooks |
+| Git writes and status | `git` CLI | Uses the user's own config, credentials, SSH keys and hooks |
 | Errors | `anyhow` | Simple error chains shown in the toolbar |
 
 Release builds are size-optimized (`lto`, `codegen-units = 1`, `strip`,
@@ -109,34 +109,105 @@ Status: ✅ done · 🔄 in progress · ⬜ not started
    remote/branch, fetch a single remote, auto-fetch on a timer, SSH
    passphrase prompts (needs an askpass helper), and showing pull conflicts
    in the working-copy view.
-6. 🔄 **Declutter and polish.** Design in [UI.md](UI.md): the sidebar and
-   path box go away; a branch window (Ctrl+B: tree by `/`, fuzzy search,
-   checkout, show in history) and a repository window (Ctrl+O: pinned and
-   recent repositories, native folder picker) open from the toolbar; the
-   last repository reopens on start. Afterwards: search/filter in history,
-   keyboard navigation in the history, settings. App icon: see UI.md section 6.
-   Done: everything in UI.md sections 1–6 (sidebar and path box removed,
-   branch and repository windows, start-up order, app icon). Release
-   binary: 14.1 MB (`rfd` adds about 1 MB).
-   Done: quieter history badges (UI.md section 7): local branch and its
-   upstream merged into one badge, only upstreams and default branches
-   among remotes, at most 3 badges then a `+N` chip (click opens the
-   branch window there), dim prefixes and names cut from the front.
-   A "Current branch only" toggle shows HEAD's first-parent line as a single lane.
-   History and Changes modes replace the "Uncommitted changes" row; Changes
-   shows the file lists and commit box beside a full-height diff.
-   The file lists are folder trees; a folder's button stages or unstages it all.
-   Commit details: compact header, body-only message with Show more, files
-   as a folder tree that scrolls on its own.
-7. ⬜ **Size pass.** Trim `gix` and `eframe` default features to what we use,
-   then measure the release binary again. First release build: 11.4 MB;
-   13.0 MB after adding diffs. Memory use is also high (about 275 MB for a
-   tiny repo), probably the graphics backend; check that too.
-8. ⬜ **Speed pass for very large repos.** Measured on a 251k-commit repo
-   (472 remote branches, 244 graph lanes): history load 2.2 s, graph layout
-   0.55 s. Ideas: stream commits to the UI in batches, decode only the summary
-   up front and the full message on selection, use the commit-graph file,
-   and replace the linear lane scans in `graph.rs` with an id-to-lane map.
+6. 🔄 **Declutter and polish (partly done).** Design in [UI.md](UI.md).
+   Done:
+   - Sidebar and path box removed (UI.md section 1).
+   - Branch window, Ctrl+B: tree by `/`, fuzzy search, keyboard
+     navigation, checkout, "Show in history" (section 2).
+   - Repository window, Ctrl+O: pinned and recent repositories, each with
+     its current branch, native folder picker (`rfd`), paste a path
+     (section 3). The last repository reopens on start (section 4).
+   - App icon, in the window and embedded in the Windows .exe (section 6).
+   - Quieter history badges: a local branch and its upstream share one
+     badge, only upstreams and default branches among remotes, at most 3
+     badges then a `+N` chip that opens the branch window there, dim
+     prefixes, names cut from the front (section 7).
+   - "Current branch only": HEAD's first-parent line as a single lane.
+   - History and Changes modes (Ctrl+1 / Ctrl+2) instead of the
+     "Uncommitted changes" row; Changes puts the file lists and commit box
+     beside a full-height diff; the file lists are folder trees with
+     folder-wide stage/unstage (section 8).
+   - Commit details: compact header, body-only message with Show more,
+     files as a folder tree that scrolls on its own (section 9).
+
+   Left for later:
+   - Search and filter in the history (summary, author, hash, path).
+   - Keyboard navigation in the history (up/down, Page Up/Down, Home/End,
+     Enter) and in the file trees.
+   - Settings: a place for the remote-badge choice (Important / All, UI.md
+     section 7), theme, font size and the "Current branch only" default,
+     saved next to `repos.txt`.
+   - Branch window extras: new branch from here, delete, rename.
+   - Commit details extras: +/− line counts per file, a filter box for
+     commits with hundreds of files.
+7. ⬜ **Size pass: binary and memory.**
+   Now: the release binary is **14.3 MB** (11.4 MB for the first release
+   build, 13.0 MB after diffs, about +1 MB for `rfd`). Memory is about
+   **275 MB** even for a tiny repository.
+
+   Where the size comes from (from `cargo tree -e features`):
+   - `eframe` defaults: the **wgpu** renderer, `accesskit`, `wayland`,
+     `x11`, `web_screen_reader`, `default_fonts` and `system_fonts`.
+   - `gix` defaults: almost everything, including `blame`, `gix-archive`,
+     `gix-worktree`, `gix-status`, `dirwalk`, `credentials`, `mailmap`,
+     `attributes`, the extra text encodings and `max-performance`.
+     DoGit only reads (open, refs, revwalk, objects, tree and blob diffs);
+     status and all writes go through the `git` CLI.
+   - About 1,040 crates in the dependency tree.
+
+   Plan, measuring after each change:
+   1. Run `cargo bloat --release --crates` to see which crates use the
+      most space before changing anything.
+   2. Switch eframe from wgpu to **glow** (OpenGL):
+      `default-features = false` with `glow`, `default_fonts`,
+      `system_fonts`, `clipboard`, `links`, `accesskit`, plus `x11` and
+      `wayland` on Linux only. Usually several MB smaller and much less
+      memory, because wgpu reserves large GPU buffers. Check on all three
+      platforms that it still renders well.
+   3. Cut `gix` to `default-features = false` plus what we use, probably
+      `revision`, `blob-diff`, `index` and `max-performance-safe`. Add
+      features back until it builds and the tests pass.
+   4. Try `opt-level = "s"` (and `"z"`) in the release profile and compare
+      size against load and diff speed; keep `3` if the slowdown shows.
+   5. Memory in the app itself, on the 251k-commit repository: each commit
+      keeps its full message, author email and `String`s; the graph keeps
+      line segments for every row (244 lanes at most). Options: keep only
+      the summary and load the full message on selection, share author
+      names (interning), store graph segments more compactly or compute
+      visible rows only.
+   Targets: under 10 MB binary, under 100 MB memory for a small
+   repository. Measure memory in Task Manager (private working set) after
+   opening the same repository each time.
+8. ⬜ **Speed pass for very large repositories.**
+   Now, on a 251k-commit repository (472 remote branches, 244 graph lanes):
+   history load **2.2 s**, graph layout **0.55 s**, working-copy status
+   ~170 ms, the slowest of the newest 50 commits lists and diffs its files
+   in ~80 ms. Nothing shows until the whole history is loaded.
+
+   Plan:
+   1. **Show the first screen at once:** load commits in batches (say the
+      first 2,000, then the rest) and stream them to the UI, so the history
+      appears in well under a second while the rest keeps loading. The
+      graph must lay out each batch incrementally, keeping the open lanes
+      between batches.
+   2. **Read less per commit:** decode only id, parents, time, author name
+      and summary up front; read the full message and email when a commit
+      is selected. Fewer allocations helps step 7 too.
+   3. **Use the commit-graph file** (`.git/objects/info/commit-graph`) for
+      parents and dates when it exists, which avoids decoding every commit
+      object; suggest `git commit-graph write` if it is missing.
+   4. **Faster graph layout:** replace the linear scans over lanes in
+      `graph.rs` with a map from commit id to lane, and reuse vectors
+      between rows.
+   5. **Reload only what changed:** after a commit, fetch, pull or
+      checkout, add the new commits on top instead of reloading the whole
+      history (also listed under step 4).
+   6. **Cache "Current branch only"** and the badges per HEAD, so toggling
+      and reloading do not redo the work.
+   Targets on the same repository: first rows on screen within 300 ms, full
+   history and graph within 1 s. Measure with the ignored `load_real_repo`
+   test below.
+
 
 Check timings on any repo with:
 
