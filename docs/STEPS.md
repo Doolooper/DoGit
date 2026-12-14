@@ -48,6 +48,7 @@ UI-free modules:
 | `src/repo_picker.rs` | The repository window (Ctrl+O), folder picker | Yes (egui only) |
 | `src/main.rs` | Window setup and icon, command-line argument | Yes (eframe only) |
 | `build.rs` | Embeds `assets/icon/dogit.ico` in the Windows .exe | No |
+| `tools/make-icons` | Separate tool (not part of the app): renders `assets/icon/*.svg` into the PNGs and `dogit.ico` | No |
 
 New features should follow the same split: put the Git work and any layout
 math in a UI-free module with tests, and keep `app.rs` to drawing and input.
@@ -56,7 +57,7 @@ math in a UI-free module with tests, and keep `app.rs` to drawing and input.
 
 Status: ✅ done · 🔄 in progress · ⬜ not started
 
-Ideas not yet scheduled as a step (tray, start with Windows, single
+Ideas not yet scheduled as a step (start with Windows, single
 instance and more) are in [LATER.md](LATER.md).
 
 1. ✅ **Open a repository; show branches, remotes and tags in a sidebar.**
@@ -369,6 +370,45 @@ instance and more) are in [LATER.md](LATER.md).
     could not send ⌘= to the window, and the test repo had no remote);
     check on Windows and Linux; a settings window instead of editing the
     file, if wanted.
+12. 🔄 **Tray icon, close to tray** (from LATER.md).
+    Done: a new app icon to go with it. Was a dark red "G" on white,
+    which could be any Git tool and does not work as a menu bar icon.
+    Now a sprout (a commit at the root of a branch with two leaves) on a
+    green tile, drawn in `assets/icon/dogit.svg`, plus `tray.svg` for the
+    tray: black on transparent, a template image on macOS that the menu
+    bar tints for light and dark. `*-small.svg` draw the same shape with
+    solid leaves and thicker lines for the app icon at 16 px and the tray
+    at 16 and 32 px, where outlines blur. `tools/make-icons` (its own
+    Cargo project with `resvg`, so nothing reaches the app) renders the
+    window PNGs, `dogit.ico` (6 sizes, PNG entries) and `tray-{16,32,64}.png`:
+    `cargo run --release --manifest-path tools/make-icons/Cargo.toml`.
+    macOS gets its own window icon, `icon-mac-512.png` from
+    `dogit-mac.svg`: Apple's grid (an 824 px tile centred in 1024 px, with
+    a soft shadow), because the full-size tile looked bigger than every
+    other app in the Dock. Other systems keep the full-size 256 px tile.
+    Binary unchanged at 6,070,176 bytes on macOS (the 512 px macOS PNG,
+    13.7 KB, fits in segment padding).
+    Plan for the tray itself:
+    On the systems that support it: Windows and macOS first; Linux only if it
+    is easy (see the last point), otherwise skipped there and the window
+    closes as usual.
+
+    - A tray icon (the `tray-icon` crate; menu bar icon on macOS) with a
+      menu: Show DoGit, recent repositories, Fetch all, Quit.
+    - Closing the window hides it instead of quitting
+      (`ViewportCommand::CancelClose` + `ViewportCommand::Visible(false)`);
+      Quit from the tray or Ctrl+Q really exits. A setting turns this off.
+    - First time the window closes to the tray, say so once (a small notice),
+      so people don't think it quit.
+    - Pairs well with auto-fetch on a timer (step 5) and a badge or tooltip
+      for "N new commits upstream".
+    - Check memory while hidden: egui should not repaint; drop large caches
+      (diffs) when hidden for a while.
+    - Linux: `tray-icon` needs GTK and libappindicator, and not every desktop
+      shows tray icons (GNOME needs an extension). Skip it there unless it
+      stays small and simple: build the tray only for `cfg(windows)` and
+      `cfg(target_os = "macos")`, and on Linux leave closing the window as
+      quitting.
 
 Check timings on any repo with:
 

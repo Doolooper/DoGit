@@ -1,0 +1,14 @@
+# Renders assets/icon/*.svg into the PNG and .ico files the app embeds.
+# A separate tool, not part of the app: its dependencies never reach dogit.
+# Run from the repository root:
+#   cargo run --release --manifest-path tools/make-icons/Cargo.toml
+[package]
+name = "make-icons"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+resvg = "0.51.0"

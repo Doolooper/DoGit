@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+  <!-- dogit.svg on Apple's macOS icon grid: an 824 px tile centred in a
+       1024 px canvas with a soft shadow below, so the Dock shows DoGit at
+       the same size as other apps. Used only on macOS. -->
+  <defs>
+    <filter id="shadow" x="-10%" y="-10%" width="120%" height="125%">
+      <feDropShadow dx="0" dy="10" stdDeviation="10" flood-color="#000000" flood-opacity="0.3"/>
+    </filter>
+  </defs>
+  <rect x="100" y="100" width="824" height="824" rx="185" fill="#3B6D11" filter="url(#shadow)"/>
+  <g transform="translate(238.4 238.4) scale(22.8)" fill="none" stroke="#FFFFFF" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M12 19V10"/>
+    <path d="M12 14.5C12 11 9.5 8.8 5.5 8.8C5.5 12.5 8 14.5 12 14.5Z"/>
+    <path d="M12 10.5C12 6.5 14.8 4 19 4C19 8.2 16.2 10.5 12 10.5Z"/>
+    <circle cx="12" cy="20" r="2.1" fill="#FFFFFF" stroke="none"/>
+  </g>
+</svg>

@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <!-- DoGit app icon: a sprouting branch (a commit at the root, two leaves) on a green tile. -->
+  <rect width="256" height="256" rx="56" fill="#3B6D11"/>
+  <g transform="translate(43 43) scale(7.0833)" fill="none" stroke="#FFFFFF" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M12 19V10"/>
+    <path d="M12 14.5C12 11 9.5 8.8 5.5 8.8C5.5 12.5 8 14.5 12 14.5Z"/>
+    <path d="M12 10.5C12 6.5 14.8 4 19 4C19 8.2 16.2 10.5 12 10.5Z"/>
+    <circle cx="12" cy="20" r="2.1" fill="#FFFFFF" stroke="none"/>
+  </g>
+</svg>
