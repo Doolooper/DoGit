@@ -3,7 +3,7 @@
 //! This module knows nothing about the UI. It turns a repository into plain
 //! data (`RepoData`) that any front end (egui today, maybe GPUI later) can show.
 
-use std::collections::HashMap;
+use std::collections::{BinaryHeap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
@@ -62,6 +62,7 @@ pub struct RefLabel {
 
 /// What the history list shows of a commit. The full message and the author's
 /// email are read when a commit is selected (`commit_text`), to save memory.
+#[derive(Clone)]
 pub struct CommitInfo {
     pub id: ObjectId,
     pub parents: Vec<ObjectId>,
@@ -89,6 +90,20 @@ pub fn commit_text(repo: &gix::Repository, id: ObjectId) -> Result<CommitText> {
 
 /// Open the repository at or above `path` and read its refs and full history.
 pub fn load(path: &Path) -> Result<RepoData> {
+    load_from(path, None)
+}
+
+/// Read the repository of `prev` again, reusing its commits: only commits that
+/// are new since then are read, and commits no branch, tag or HEAD reaches any
+/// more are dropped. Falls back to a full load when there are very many new commits.
+pub fn reload(prev: &RepoData) -> Result<RepoData> {
+    load_from(&prev.path, Some(prev))
+}
+
+/// More new commits than this and a full load is quicker than adding them one by one.
+const MAX_NEW_COMMITS: usize = 20_000;
+
+fn load_from(path: &Path, prev: Option<&RepoData>) -> Result<RepoData> {
     let repo = gix::discover(path).with_context(|| format!("no Git repository at {}", path.display()))?;
     let repo_path = repo.workdir().unwrap_or_else(|| repo.git_dir()).to_path_buf();
 
@@ -137,28 +152,15 @@ pub fn load(path: &Path) -> Result<RepoData> {
     tips.sort();
     tips.dedup();
 
-    // Ids and parents come from the commit-graph file when there is one, which
-    // is fast; summaries and authors need each commit object, read on all cores.
     let handle = repo.clone().into_sync();
-    let mut commits: Vec<CommitInfo> = Vec::new();
-    if !tips.is_empty() {
-        let walk = repo
-            .rev_walk(tips)
-            .sorting(gix::revision::walk::Sorting::DateOrder)
-            .all()?;
-        for info in walk {
-            let info = info?;
-            commits.push(CommitInfo {
-                id: info.id,
-                parents: info.parent_ids.iter().copied().collect(),
-                summary: String::new(),
-                author_name: String::new(),
-                time_seconds: 0,
-                time_offset: 0,
-            });
-        }
-    }
-    read_summaries(&handle, &mut commits)?;
+    let incremental = match prev {
+        Some(prev) => incremental_commits(&repo, &tips, prev)?,
+        None => None,
+    };
+    let commits = match incremental {
+        Some(commits) => commits,
+        None => full_history(&repo, &handle, tips)?,
+    };
 
     let index_of: HashMap<ObjectId, usize> = commits.iter().enumerate().map(|(i, c)| (c.id, i)).collect();
     let mut remote_branches = remote_branches;
@@ -183,6 +185,150 @@ pub fn load(path: &Path) -> Result<RepoData> {
     })
 }
 
+/// Every commit reachable from `tips`, newest first and children before parents.
+/// Ids and parents come from the commit-graph file when there is one, which is
+/// fast; summaries and authors need each commit object, read on all cores.
+fn full_history(repo: &gix::Repository, handle: &gix::ThreadSafeRepository, tips: Vec<ObjectId>) -> Result<Vec<CommitInfo>> {
+    let mut commits = Vec::new();
+    if !tips.is_empty() {
+        let walk = repo
+            .rev_walk(tips)
+            .sorting(gix::revision::walk::Sorting::DateOrder)
+            .all()?;
+        for info in walk {
+            let info = info?;
+            commits.push(CommitInfo {
+                id: info.id,
+                parents: info.parent_ids.iter().copied().collect(),
+                summary: String::new(),
+                author_name: String::new(),
+                time_seconds: 0,
+                time_offset: 0,
+            });
+        }
+    }
+    read_summaries(handle, &mut commits)?;
+    Ok(commits)
+}
+
+/// The history for `tips`, built from `prev`'s commits plus the new ones, in the
+/// order a full load gives as far as dates allow. `None` when a full load is better.
+fn incremental_commits(repo: &gix::Repository, tips: &[ObjectId], prev: &RepoData) -> Result<Option<Vec<CommitInfo>>> {
+    use gix::objs::FindExt;
+    let old = &prev.commits;
+
+    // New commits: everything reachable from the tips, stopping at loaded commits.
+    let mut new: Vec<CommitInfo> = Vec::new();
+    let mut seen: HashSet<ObjectId> = HashSet::new();
+    let mut stack: Vec<ObjectId> = tips.iter().copied().filter(|t| !prev.index_of.contains_key(t)).collect();
+    let mut buf = Vec::new();
+    while let Some(id) = stack.pop() {
+        if !seen.insert(id) {
+            continue;
+        }
+        if new.len() >= MAX_NEW_COMMITS {
+            return Ok(None);
+        }
+        // Not a commit, or missing (a shallow clone's boundary): left out, as the full walk does.
+        let Ok(commit) = repo.objects.find_commit(&id, &mut buf) else {
+            continue;
+        };
+        let parents: Vec<ObjectId> = commit.parents().collect();
+        stack.extend(parents.iter().filter(|p| !prev.index_of.contains_key(*p) && !seen.contains(*p)));
+        let mut info = CommitInfo {
+            id,
+            parents,
+            summary: String::new(),
+            author_name: String::new(),
+            time_seconds: 0,
+            time_offset: 0,
+        };
+        fill_summary(&mut info, &commit)?;
+        new.push(info);
+    }
+    let new = sort_newest_first(new);
+
+    // Old commits stay when a tip or a new commit still reaches them. Rows are in
+    // child-before-parent order, so one pass from the top marks all of them.
+    let mut keep = vec![false; old.len()];
+    for id in tips.iter().chain(new.iter().flat_map(|c| &c.parents)) {
+        if let Some(&row) = prev.index_of.get(id) {
+            keep[row] = true;
+        }
+    }
+    for row in 0..old.len() {
+        if keep[row] {
+            for p in &old[row].parents {
+                if let Some(&parent) = prev.index_of.get(p) {
+                    keep[parent] = true;
+                }
+            }
+        }
+    }
+
+    // Merge both lists by date. An old commit never has a new one as parent, so a
+    // new commit may always go first; it must go before the old commits it builds on.
+    let mut last_child: HashMap<usize, usize> = HashMap::new();
+    for (i, c) in new.iter().enumerate() {
+        for p in &c.parents {
+            if let Some(&row) = prev.index_of.get(p) {
+                last_child.insert(row, i);
+            }
+        }
+    }
+    let mut commits = Vec::with_capacity(new.len() + old.len());
+    let mut new = new.into_iter().enumerate().peekable();
+    for (row, commit) in old.iter().enumerate().filter(|(row, _)| keep[*row]) {
+        let must = last_child.get(&row).copied();
+        while let Some((_, c)) = new.next_if(|(i, c)| must.is_some_and(|m| *i <= m) || c.time_seconds > commit.time_seconds) {
+            commits.push(c);
+        }
+        commits.push(commit.clone());
+    }
+    commits.extend(new.map(|(_, c)| c));
+    Ok(Some(commits))
+}
+
+/// Order commits children before parents, newest first among those whose children are placed.
+fn sort_newest_first(commits: Vec<CommitInfo>) -> Vec<CommitInfo> {
+    let pos: HashMap<ObjectId, usize> = commits.iter().enumerate().map(|(i, c)| (c.id, i)).collect();
+    let mut children = vec![0u32; commits.len()];
+    for c in &commits {
+        for p in &c.parents {
+            if let Some(&j) = pos.get(p) {
+                children[j] += 1;
+            }
+        }
+    }
+    let mut ready: BinaryHeap<(i64, usize)> =
+        (0..commits.len()).filter(|&i| children[i] == 0).map(|i| (commits[i].time_seconds, i)).collect();
+    let mut order = Vec::with_capacity(commits.len());
+    while let Some((_, i)) = ready.pop() {
+        order.push(i);
+        for p in &commits[i].parents {
+            if let Some(&j) = pos.get(p) {
+                children[j] -= 1;
+                if children[j] == 0 {
+                    ready.push((commits[j].time_seconds, j));
+                }
+            }
+        }
+    }
+    let mut slots: Vec<Option<CommitInfo>> = commits.into_iter().map(Some).collect();
+    order.into_iter().map(|i| slots[i].take().expect("each commit placed once")).collect()
+}
+
+/// Summary, author name and author time from a decoded commit.
+fn fill_summary(c: &mut CommitInfo, commit: &gix::objs::CommitRef<'_>) -> Result<()> {
+    c.summary = commit.message_summary().to_str_lossy().into_owned();
+    let author = commit.author()?;
+    c.author_name = author.name.to_str_lossy().into_owned();
+    let time = author.time().unwrap_or_default();
+    c.time_seconds = time.seconds;
+    c.time_offset = time.offset;
+    Ok(())
+}
+
 /// Fill in summary, author name and author time of every commit, splitting the
 /// list across threads.
 fn read_summaries(handle: &gix::ThreadSafeRepository, commits: &mut [CommitInfo]) -> Result<()> {
@@ -198,12 +344,7 @@ fn read_summaries(handle: &gix::ThreadSafeRepository, commits: &mut [CommitInfo]
                     let mut buf = Vec::new();
                     for c in part {
                         let commit = repo.objects.find_commit(&c.id, &mut buf)?;
-                        c.summary = commit.message_summary().to_str_lossy().into_owned();
-                        let author = commit.author()?;
-                        c.author_name = author.name.to_str_lossy().into_owned();
-                        let time = author.time().unwrap_or_default();
-                        c.time_seconds = time.seconds;
-                        c.time_offset = time.offset;
+                        fill_summary(c, &commit)?;
                     }
                     Ok(())
                 })
@@ -356,6 +497,78 @@ mod tests {
             }
         }
         println!("  slowest full diff of the newest 50 commits: {:?} for {}", slowest.0, slowest.1);
+
+        let start = std::time::Instant::now();
+        let again = super::reload(&repo).unwrap();
+        let reloaded = start.elapsed();
+        let graph = crate::graph::layout(&again.commits);
+        println!("  reload with nothing new: {:?}, graph {:?}", reloaded, start.elapsed() - reloaded);
+        assert_eq!(again.commits.len(), repo.commits.len());
+        drop(graph);
+    }
+
+    #[test]
+    fn reload_matches_a_full_load() {
+        use crate::worktree::tests_support::{git, temp_repo};
+        let (_tmp, repo) = temp_repo();
+        // Commit with fixed author and committer dates, so the order is known.
+        let commit_at = |message: &str, time: u32, extra: &[&str]| {
+            let date = format!("@{time} +0000");
+            let out = std::process::Command::new("git")
+                .current_dir(&repo)
+                .env("GIT_AUTHOR_DATE", &date)
+                .env("GIT_COMMITTER_DATE", &date)
+                .args(["commit", "-q", "--allow-empty", "-m", message])
+                .args(extra)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        };
+        let ids = |data: &super::RepoData| data.commits.iter().map(|c| (c.id, c.summary.clone(), c.time_seconds)).collect::<Vec<_>>();
+        let check = |prev: &super::RepoData, what: &str| {
+            let reloaded = super::reload(prev).unwrap();
+            let full = super::load(&repo).unwrap();
+            assert_eq!(ids(&reloaded), ids(&full), "after {what}");
+            assert_eq!(reloaded.index_of, full.index_of, "after {what}");
+            assert_eq!(reloaded.head_id, full.head_id, "after {what}");
+            reloaded
+        };
+
+        commit_at("c1", 1_000, &[]);
+        commit_at("c2", 2_000, &[]);
+        git(&repo, &["switch", "-q", "-c", "feature"]);
+        commit_at("f1", 2_500, &[]);
+        git(&repo, &["switch", "-q", "main"]);
+        commit_at("c3", 3_000, &[]);
+        let data = super::load(&repo).unwrap();
+        assert_eq!(data.commits.len(), 4);
+
+        let data = check(&data, "no change");
+        commit_at("c4", 4_000, &[]);
+        let data = check(&data, "a new commit");
+        git(&repo, &["branch", "old", "main~3"]);
+        git(&repo, &["switch", "-q", "old"]);
+        commit_at("o1", 1_500, &[]);
+        commit_at("o2", 3_500, &[]);
+        git(&repo, &["switch", "-q", "main"]);
+        let data = check(&data, "a branch with older commits");
+        git(&repo, &["branch", "-q", "-D", "feature"]);
+        let data = check(&data, "deleting a branch");
+        commit_at("c4 amended", 4_100, &["--amend"]);
+        let data = check(&data, "an amend");
+        let out = std::process::Command::new("git")
+            .current_dir(&repo)
+            .env("GIT_AUTHOR_DATE", "@5000 +0000")
+            .env("GIT_COMMITTER_DATE", "@5000 +0000")
+            .args(["merge", "-q", "--no-ff", "-m", "merge old", "old"])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        let data = check(&data, "a merge");
+        git(&repo, &["tag", "v1", "main~1"]);
+        git(&repo, &["switch", "-q", "--detach", "main~2"]);
+        let data = check(&data, "a tag and a detached HEAD");
+        assert!(data.commits.iter().all(|c| c.summary != "f1" && c.summary != "c4"));
     }
 
     #[test]

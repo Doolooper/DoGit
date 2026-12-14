@@ -85,6 +85,14 @@ impl HeadView {
 }
 
 impl Loaded {
+    /// The graph, HEAD view and badges for freshly read history.
+    fn build(repo: RepoData, head_only: bool, start: Instant) -> Self {
+        let graph = graph::layout(&repo.commits);
+        let head_view = if head_only { HeadView::build(&repo) } else { None };
+        let badges = BadgeRules::new(&repo).all(&repo.labels);
+        Loaded { repo: Arc::new(repo), graph, head_view, badges, took: start.elapsed() }
+    }
+
     /// Rows the history shows: the HEAD view when requested and ready, else everything.
     fn view(&self, head_only: bool) -> (Option<&HeadView>, &Graph, usize) {
         match (&self.head_view, head_only) {
@@ -175,6 +183,8 @@ pub struct DoGitApp {
     remote: RemoteView,
     /// Commit to select once a reload finishes, instead of HEAD.
     reselect_after_load: Option<ObjectId>,
+    /// An incremental reload running while the current history stays on screen.
+    reloading: Option<Receiver<anyhow::Result<Loaded>>>,
     /// "Current branch only": show just the first-parent line of HEAD.
     head_only: bool,
     /// Building the HEAD-only view for the loaded history, keyed by the HEAD commit.
@@ -211,6 +221,7 @@ impl DoGitApp {
             was_focused: true,
             remote: RemoteView::default(),
             reselect_after_load: None,
+            reloading: None,
             head_only: false,
             head_view_job: None,
             details_for: None,
@@ -227,10 +238,30 @@ impl DoGitApp {
         app
     }
 
+    /// Read everything again (F5): the way out if anything ever looks stale.
     fn reload(&mut self) {
         if let Some(path) = self.current_path.clone() {
             self.open(path);
         }
+    }
+
+    /// Bring the history up to date after a commit, fetch, pull, push or checkout:
+    /// only new commits are read, and the current history stays on screen meanwhile.
+    /// Keeps the selected commit when `keep_selection` and it still exists, else selects HEAD.
+    fn refresh_history(&mut self, keep_selection: bool) {
+        let State::Ready(loaded) = &self.state else {
+            self.reload();
+            return;
+        };
+        let prev = Arc::clone(&loaded.repo);
+        let head_only = self.head_only;
+        let (tx, rx) = channel();
+        std::thread::spawn(move || {
+            let start = Instant::now();
+            let _ = tx.send(git::reload(&prev).map(|repo| Loaded::build(repo, head_only, start)));
+        });
+        self.reloading = Some(rx);
+        self.reselect_after_load = if keep_selection { self.selected } else { None };
     }
 
     fn can_switch(&self) -> bool {
@@ -245,18 +276,14 @@ impl DoGitApp {
         let head_only = self.head_only;
         std::thread::spawn(move || {
             let start = Instant::now();
-            let result = git::load(&thread_path).map(|repo| {
-                let graph = graph::layout(&repo.commits);
-                let head_view = if head_only { HeadView::build(&repo) } else { None };
-                let badges = BadgeRules::new(&repo).all(&repo.labels);
-                Loaded { repo: Arc::new(repo), graph, head_view, badges, took: start.elapsed() }
-            });
+            let result = git::load(&thread_path).map(|repo| Loaded::build(repo, head_only, start));
             // The receiver is gone if another repository was opened meanwhile.
             let _ = tx.send(result);
         });
         self.current_path = Some(repos::normalize(&path));
         self.head_view_job = None;
         self.state = State::Loading { path, rx };
+        self.reloading = None;
         self.selected = None;
         self.reselect_after_load = None;
         self.scroll_to_row = None;
@@ -308,26 +335,51 @@ impl DoGitApp {
         }
     }
 
+    /// Show a loaded or reloaded history.
+    fn finish_load(&mut self, loaded: Loaded) {
+        // Keep the working-copy view (and its messages) when reloading the same repository.
+        let workdir = loaded.repo.handle.to_thread_local().workdir().map(Path::to_path_buf);
+        if workdir.is_some() && self.worktree.repo_path() == workdir.as_deref() {
+            self.worktree.refresh();
+        } else {
+            self.worktree.open(workdir);
+        }
+        let root = repos::normalize(&loaded.repo.path);
+        self.repo_picker.list.record_open(&root);
+        self.current_path = Some(root);
+        // After a fetch, keep the commit the user was looking at if it still exists.
+        let keep = self.reselect_after_load.take().filter(|id| loaded.repo.index_of.contains_key(id));
+        self.selected = keep.or(loaded.repo.head_id);
+        self.scroll_to_row = Some(keep.and_then(|id| loaded.row_of(self.head_only, id)).unwrap_or(0));
+        // The HEAD view job belongs to the old history.
+        self.head_view_job = None;
+        self.state = State::Ready(Box::new(loaded));
+    }
+
+    fn poll_reloading(&mut self, ctx: &egui::Context) {
+        let Some(rx) = &self.reloading else {
+            return;
+        };
+        match rx.try_recv() {
+            Ok(result) => {
+                self.reloading = None;
+                match result {
+                    Ok(loaded) => self.finish_load(loaded),
+                    Err(err) => self.state = State::Failed(format!("{err:#}")),
+                }
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => ctx.request_repaint_after(Duration::from_millis(50)),
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                self.reloading = None;
+                self.state = State::Failed("reloading stopped unexpectedly".into());
+            }
+        }
+    }
+
     fn poll_loading(&mut self, ctx: &egui::Context) {
         if let State::Loading { rx, .. } = &self.state {
             match rx.try_recv() {
-                Ok(Ok(loaded)) => {
-                    // Keep the working-copy view (and its messages) when reloading the same repository.
-                    let workdir = loaded.repo.handle.to_thread_local().workdir().map(Path::to_path_buf);
-                    if workdir.is_some() && self.worktree.repo_path() == workdir.as_deref() {
-                        self.worktree.refresh();
-                    } else {
-                        self.worktree.open(workdir);
-                    }
-                    let root = repos::normalize(&loaded.repo.path);
-                    self.repo_picker.list.record_open(&root);
-                    self.current_path = Some(root);
-                    // After a fetch, keep the commit the user was looking at if it still exists.
-                    let keep = self.reselect_after_load.take().filter(|id| loaded.repo.index_of.contains_key(id));
-                    self.selected = keep.or(loaded.repo.head_id);
-                    self.scroll_to_row = Some(keep.and_then(|id| loaded.row_of(self.head_only, id)).unwrap_or(0));
-                    self.state = State::Ready(Box::new(loaded));
-                }
+                Ok(Ok(loaded)) => self.finish_load(loaded),
                 Ok(Err(err)) => self.state = State::Failed(format!("{err:#}")),
                 Err(std::sync::mpsc::TryRecvError::Empty) => {
                     ctx.request_repaint_after(Duration::from_millis(50));
@@ -371,7 +423,8 @@ impl DoGitApp {
                 }
             }
 
-            let can_reload = idle && self.current_path.is_some() && !matches!(self.state, State::Loading { .. });
+            let can_reload =
+                idle && self.current_path.is_some() && !matches!(self.state, State::Loading { .. }) && self.reloading.is_none();
             if ui.add_enabled(can_reload, egui::Button::new("🔄")).on_hover_text("Reload (F5)").clicked() {
                 self.reload();
             }
@@ -401,7 +454,12 @@ impl DoGitApp {
                     let (_, _, shown) = loaded.view(self.head_only);
                     let total = loaded.repo.commits.len();
                     let count = if shown == total { format!("{total} commits") } else { format!("{shown} of {total} commits") };
-                    ui.weak(format!("{count} · loaded in {} ms", loaded.took.as_millis()));
+                    if self.reloading.is_some() {
+                        ui.spinner();
+                        ui.weak(format!("{count} · updating…"));
+                    } else {
+                        ui.weak(format!("{count} · loaded in {} ms", loaded.took.as_millis()));
+                    }
                 }
                 State::Failed(err) => {
                     ui.colored_label(ui.visuals().error_fg_color, err);
@@ -458,7 +516,7 @@ impl DoGitApp {
     /// Show the branch and repository windows and act on what they return.
     fn pickers(&mut self, ctx: &egui::Context) {
         match self.branch_picker.show(ctx) {
-            Some(BranchEvent::CheckedOut) => self.reload(),
+            Some(BranchEvent::CheckedOut) => self.refresh_history(false),
             Some(BranchEvent::Show(id)) => self.select(id),
             None => {}
         }
@@ -868,27 +926,22 @@ impl eframe::App for DoGitApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.poll_loading(&ctx);
+        self.poll_reloading(&ctx);
         self.sync_changes(&ctx);
         self.poll_head_view(&ctx);
 
         if let State::Ready(loaded) = &self.state
             && let Some(Event::Committed) = self.worktree.poll(&ctx, &loaded.repo.handle)
         {
-            // Reload the history, which selects the new commit; stay in Changes.
-            let path = loaded.repo.path.clone();
-            self.open(path);
+            // Add the new commit to the history and select it; stay in Changes.
+            self.refresh_history(false);
         }
 
         // After fetch, pull or push: branches and the working copy may have changed.
         if let Some(finished) = self.remote.poll(&ctx) {
             self.worktree.refresh();
-            if finished.ok
-                && let State::Ready(loaded) = &self.state
-            {
-                let path = loaded.repo.path.clone();
-                let keep = self.selected;
-                self.open(path);
-                self.reselect_after_load = keep;
+            if finished.ok && matches!(self.state, State::Ready(_)) {
+                self.refresh_history(true);
             }
         }
 

@@ -88,8 +88,8 @@ Status: ✅ done · 🔄 in progress · ⬜ not started
    We chose the CLI over `gix` status so results match `git status` exactly
    (config, ignore rules, autocrlf, submodules). Status on a large repo: ~170 ms.
    Still to do: discard changes (with confirmation), amend, stage single
-   hunks or lines, a commit-message summary-length hint, and reloading only
-   the new commits instead of the whole history after a commit.
+   hunks or lines, a commit-message summary-length hint. (Reloading only
+   the new commits after a commit is done in step 8.)
 5. 🔄 **Fetch, pull, push.**
    Done: Fetch, Pull and Push buttons in the toolbar. Pull shows `↓N` and Push
    `↑N` from the last known ahead/behind counts; a branch without an upstream
@@ -208,6 +208,22 @@ Status: ✅ done · 🔄 in progress · ⬜ not started
      add. Suggesting `git commit-graph write` when it is missing is left.
    - **Faster graph layout** (plan item 4): 0.57 s → 85 ms with the
      compact graph in step 7, so the lane-map change is no longer needed.
+   - **Reload only what changed** (plan item 5): after a commit, a
+     successful fetch, pull or push, and a checkout, `git::reload` reuses
+     the loaded commits. It rereads the refs, reads only commits that no
+     loaded commit covers (walking from the tips until it meets loaded
+     ones), drops old commits that nothing reaches any more (deleted
+     branch, amend, force push: one pass over the rows, which are in
+     child-before-parent order), and merges the new commits in by date,
+     each before the commits it builds on. More than 20,000 new commits
+     falls back to a full load. The old history stays on screen with
+     "updating…" meanwhile, and the selected commit and its diff stay when
+     it still exists. On the 252k-commit repository a reload with nothing
+     new takes ~90 ms plus ~90 ms of graph layout, instead of ~0.68 s. A
+     test compares it with a full load after a commit, a branch with older
+     dates, deleting a branch, an amend, a merge, a tag and a detached
+     HEAD. Reload (F5) still reads everything, as a way out if the
+     history ever looks stale.
 
    Plan for the rest:
    1. **Show the first screen sooner:** the full load is now under a
@@ -215,12 +231,9 @@ Status: ✅ done · 🔄 in progress · ⬜ not started
       not waiting for the `DateOrder` sort: for example a quick
       commit-time walk of the first screen, shown without the graph, then
       replaced by the full history. Only worth it if 0.7 s feels slow.
-   2. **Reload only what changed:** after a commit, fetch, pull or
-      checkout, add the new commits on top instead of reloading the whole
-      history (also listed under step 4).
-   3. **Cache "Current branch only"** and the badges per HEAD, so toggling
+   2. **Cache "Current branch only"** and the badges per HEAD, so toggling
       and reloading do not redo the work.
-   4. Suggest `git commit-graph write` when a large repository has no
+   3. Suggest `git commit-graph write` when a large repository has no
       commit-graph file.
    Targets on the same repository: first rows on screen within 300 ms, full
    history and graph within 1 s ✅ (0.68 s). Measure with the ignored `load_real_repo`
