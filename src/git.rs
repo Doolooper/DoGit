@@ -278,7 +278,7 @@ mod tests {
         let repo = super::load(std::path::Path::new(&path)).unwrap();
         let loaded = start.elapsed();
         let rows = crate::graph::layout(&repo.commits);
-        let max_lanes = rows.iter().map(|r| r.width).max().unwrap_or(0);
+        let max_lanes = rows.max_width();
         println!(
             "{}: {} commits, {} branches, {} remotes, {} tags, head {:?}; load {:?}, graph {:?}, max lanes {}",
             repo.path.display(),
@@ -290,6 +290,22 @@ mod tests {
             loaded,
             start.elapsed() - loaded,
             max_lanes
+        );
+        // Rough heap use of the loaded data, to see where memory goes.
+        let mb = |bytes: usize| bytes as f64 / 1_048_576.0;
+        let text: usize = repo
+            .commits
+            .iter()
+            .map(|c| c.summary.capacity() + c.message.capacity() + c.author_name.capacity() + c.author_email.capacity())
+            .sum();
+        let parents: usize = repo.commits.iter().map(|c| c.parents.capacity() * 20).sum();
+        println!(
+            "  memory: commit structs {:.0} MB, text {:.0} MB, parents {:.0} MB, index_of ~{:.0} MB, graph {:.1} MB",
+            mb(repo.commits.capacity() * std::mem::size_of::<super::CommitInfo>()),
+            mb(text),
+            mb(parents),
+            mb(repo.index_of.capacity() * 32),
+            mb(rows.heap_bytes()),
         );
         for c in repo.commits.iter().take(3) {
             println!("  {} {} | {} | {}", c.id.to_hex_with_len(8), format_time(c.time_seconds, c.time_offset), c.author_name, c.summary);

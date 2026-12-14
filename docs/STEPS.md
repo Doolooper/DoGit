@@ -25,7 +25,7 @@ UI-free modules:
 | File | Contains | Depends on UI? |
 |---|---|---|
 | `src/git.rs` | Opening a repo, reading refs and history into plain structs (`RepoData`, `CommitInfo`, `RefInfo`), time formatting | No |
-| `src/graph.rs` | Commit graph lane layout: per-row lane and line segments (`GraphRow`, `Segment`) | No |
+| `src/graph.rs` | Commit graph lane layout (`Graph`), stored compactly as per-row lines plus pass-through spans; `Graph::row` gives a row's `Segment`s | No |
 | `src/diff.rs` | Changed files of a commit (`FileChange`) and line diffs with context (`FileDiff`, `DiffLine`) | No |
 | `src/worktree.rs` | Working-copy status (porcelain v2 parser), stage/unstage/commit via the `git` CLI, local-change diffs | No |
 | `src/remote.rs` | Fetch/pull/push/publish via the `git` CLI with streamed progress lines and cancellation | No |
@@ -140,13 +140,14 @@ Status: ✅ done · 🔄 in progress · ⬜ not started
    - Branch window extras: new branch from here, delete, rename.
    - Commit details extras: +/− line counts per file, a filter box for
      commits with hundreds of files.
-7. 🔄 **Size pass: binary and memory.**
-   Was: release binary **14.3 MB**; memory on DoGit's own repository
-   **136 MB** private working set (232 MB total).
-   Now: binary **6.8 MB**; memory **37 MB** private (91 MB total) on the
-   same repository, but **1.29 GB** private on the 252k-commit repository.
+7. ✅ **Size pass: binary and memory.**
+   Was: release binary **14.3 MB**; memory **136 MB** private working set
+   (232 MB total) on DoGit's own repository and **1.29 GB** on the
+   252k-commit repository.
+   Now: binary **6.8 MB**; memory **37 MB** private (92 MB total) and
+   **197 MB** private (343 MB total) on the same two repositories.
 
-   Done, measured after each change on Windows:
+   Measured after each change on Windows:
 
    | Change | Binary | Notes |
    |---|---|---|
@@ -154,31 +155,31 @@ Status: ✅ done · 🔄 in progress · ⬜ not started
    | eframe on **glow** (OpenGL), `default-features = false` with `glow`, `default_fonts`, `system_fonts`, `clipboard`, `links`, `accesskit`; `x11` and `wayland` on Linux only | 9.9 MB | Memory 136 → 38 MB private |
    | `gix` with `default-features = false` and only `sha1`, `revision`, `blob-diff`, `max-performance` | 8.9 MB | All tests pass |
    | `opt-level = "s"` | 6.8 MB | ~5% slower load and diffs (below) |
+   | Compact graph (`Graph` in `graph.rs`) | 6.8 MB | 252k commits: 1.29 GB → 197 MB private |
 
    Speed by `opt-level` on the 252k-commit repository (warm cache):
    `3` load 1.53 s, graph 0.57 s, slowest diff 0.89 s; `"s"` 1.64 s,
    0.59 s, 0.92 s; `"z"` (6.2 MB) 1.90 s, 0.69 s, 1.13 s. We keep `"s"`.
 
-   Still to do:
-   - Check on Linux and macOS that glow renders well.
-   - Memory in the app itself (below).
+   Where the 1.29 GB went (the `load_real_repo` test prints this
+   breakdown): the graph stored a line segment for every open lane in
+   every row, 35.5 million segments or **1,084 MB**. Now each row keeps
+   only the lines that start or end at its dot, a lane that passes through
+   rows is a single span, and a per-64-row index finds the spans crossing
+   a row; `Graph::row` builds a row's segments when it is drawn. The graph
+   takes **12.5 MB** and lays out in **85 ms** instead of 0.57 s. A test
+   checks it row by row against the old layout on a 3,000-commit history.
+   The rest on that repository: commit structs 38 MB, commit text 57 MB
+   (full messages and emails), `index_of` ~14 MB, parents 6 MB.
 
-   Plan for the rest:
-   5. Memory in the app itself, on the 252k-commit repository (1.29 GB
-      private now; find out how much is commits, graph and gix caches
-      before changing anything): each commit
-      keeps its full message, author email and `String`s; the graph keeps
-      line segments for every row (244 lanes at most). Options: keep only
-      the summary and load the full message on selection, share author
-      names (interning), store graph segments more compactly or compute
-      visible rows only.
-   Targets: under 10 MB binary ✅, under 100 MB memory for a small
-   repository ✅; for the 252k-commit repository, under 500 MB. Measure
-   memory in Task Manager (private working set) after opening the same
-   repository each time.
+   Left for later:
+   - Check on Linux and macOS that glow renders well.
+   - Keep only the summary per commit and read the full message and email
+     on selection (~50 MB on the 252k-commit repository; step 8 item 2).
 8. ⬜ **Speed pass for very large repositories.**
    Now, on a 251k-commit repository (472 remote branches, 244 graph lanes):
-   history load **2.2 s**, graph layout **0.55 s**, working-copy status
+   history load **2.2 s**, graph layout **0.55 s** (85 ms since the
+   compact graph in step 7), working-copy status
    ~170 ms, the slowest of the newest 50 commits lists and diffs its files
    in ~80 ms (now 0.9 s: a 2,580-file commit is among the newest 50).
    Nothing shows until the whole history is loaded.

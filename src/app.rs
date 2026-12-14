@@ -19,7 +19,7 @@ use crate::branches;
 use crate::diff::{self, ChangeKind, FileChange, FileDiff, LineKind};
 use crate::file_tree::{self, TreeRow};
 use crate::git::{self, RepoData};
-use crate::graph::{self, GraphRow, Y};
+use crate::graph::{self, Graph, GraphRow, Y};
 use crate::remote_view::RemoteView;
 use crate::repo_picker::{RepoEvent, RepoPicker};
 use crate::repos::{self, RepoList};
@@ -48,7 +48,7 @@ fn lane_color(lane: usize) -> Color32 {
 struct Loaded {
     repo: Arc<RepoData>,
     /// Graph of the full history.
-    graph: Vec<GraphRow>,
+    graph: Graph,
     /// The first-parent line of HEAD, for "Current branch only"; built on demand.
     head_view: Option<HeadView>,
     /// Badges for every commit that has refs, decided once per load.
@@ -69,7 +69,7 @@ enum Mode {
 struct HeadView {
     /// Indices into `repo.commits`, in history order.
     rows: Vec<usize>,
-    graph: Vec<GraphRow>,
+    graph: Graph,
     /// Row in this view of each commit in it.
     row_of: HashMap<ObjectId, usize>,
 }
@@ -86,7 +86,7 @@ impl HeadView {
 
 impl Loaded {
     /// Rows the history shows: the HEAD view when requested and ready, else everything.
-    fn view(&self, head_only: bool) -> (Option<&HeadView>, &[GraphRow], usize) {
+    fn view(&self, head_only: bool) -> (Option<&HeadView>, &Graph, usize) {
         match (&self.head_view, head_only) {
             (Some(v), true) => (Some(v), &v.graph, v.rows.len()),
             _ => (None, &self.graph, self.repo.commits.len()),
@@ -483,7 +483,7 @@ impl DoGitApp {
         };
         let repo = &loaded.repo;
         let (head_view, graph, row_count) = loaded.view(self.head_only);
-        let graph_lanes = graph.iter().map(|r| r.width).max().unwrap_or(1).min(MAX_GRAPH_LANES);
+        let graph_lanes = graph.max_width().clamp(1, MAX_GRAPH_LANES);
         let graph_width = graph_lanes as f32 * LANE_WIDTH + LANE_WIDTH / 2.0;
 
         let mut scroll = ScrollArea::vertical().auto_shrink(false);
@@ -518,7 +518,7 @@ impl DoGitApp {
                     painter.rect_filled(rect, CornerRadius::ZERO, hover);
                 }
 
-                paint_graph_row(&painter, rect, &graph[i]);
+                paint_graph_row(&painter, rect, &graph.row(i));
 
                 // Right-hand columns: author, date, short hash.
                 let hash_w = 64.0;
@@ -952,7 +952,7 @@ pub(crate) fn change_color(kind: ChangeKind) -> Color32 {
 }
 
 fn paint_graph_row(painter: &egui::Painter, rect: Rect, row: &GraphRow) {
-    let x = |lane: usize| rect.left() + LANE_WIDTH / 2.0 + lane.min(MAX_GRAPH_LANES) as f32 * LANE_WIDTH;
+    let x = |lane: u16| rect.left() + LANE_WIDTH / 2.0 + usize::from(lane).min(MAX_GRAPH_LANES) as f32 * LANE_WIDTH;
     let y = |y: Y| match y {
         Y::Top => rect.top(),
         Y::Center => rect.center().y,
@@ -961,10 +961,10 @@ fn paint_graph_row(painter: &egui::Painter, rect: Rect, row: &GraphRow) {
     for s in &row.segments {
         painter.line_segment(
             [Pos2::new(x(s.from_lane), y(s.from_y)), Pos2::new(x(s.to_lane), y(s.to_y))],
-            Stroke::new(1.5, lane_color(s.color_lane)),
+            Stroke::new(1.5, lane_color(s.color_lane.into())),
         );
     }
-    let center = Pos2::new(x(row.lane), rect.center().y);
+    let center = Pos2::new(x(row.lane as u16), rect.center().y);
     painter.circle_filled(center, DOT_RADIUS, lane_color(row.lane));
 }
 
