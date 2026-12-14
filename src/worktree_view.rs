@@ -245,7 +245,7 @@ impl WorktreeView {
             if ui.add_enabled(can_commit, button).clicked() || (can_commit && ctrl_enter) {
                 commit_now = true;
             }
-            ui.weak("Ctrl+Enter");
+            ui.weak(crate::shortcuts::cmd("Enter"));
             if busy {
                 ui.spinner();
                 ui.weak("Running git…");
@@ -315,7 +315,7 @@ impl WorktreeView {
                             let (rect, arrow) = ui.allocate_exact_size(Vec2::new(12.0, row_height), Sense::click());
                             let color = ui.visuals().weak_text_color();
                             crate::picker::paint_arrow(ui.painter(), rect.center(), 8.0, *expanded, color);
-                            let label = ui.add(egui::Label::new(format!("📁 {name}")).sense(Sense::click()));
+                            let label = ui.add(egui::Label::new(format!("{} {name}", crate::icons::FOLDER)).sense(Sense::click()));
                             ui.weak(files.len().to_string());
                             if arrow.clicked() || label.clicked() {
                                 flip_folder = Some(key.clone());

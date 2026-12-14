@@ -12,6 +12,7 @@ use crate::app::{Job, JobState};
 use crate::branches::{self, Catalog, Checkout, Row};
 use crate::git::RepoData;
 use crate::picker::{self, ROW_HEIGHT};
+use crate::shortcuts::cmd;
 
 pub enum BranchEvent {
     /// A checkout finished: reload history and status.
@@ -158,13 +159,13 @@ impl BranchPicker {
             ui.horizontal(|ui| {
                 ui.heading("Switch branch");
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.weak("Ctrl+B");
+                    ui.weak(cmd("B"));
                 });
             });
             ui.add_space(4.0);
             let search = ui.add_enabled(
                 !busy,
-                egui::TextEdit::singleline(&mut self.query).hint_text("🔍 Search branches and tags").desired_width(f32::INFINITY),
+                egui::TextEdit::singleline(&mut self.query).hint_text(format!("{} Search branches and tags", crate::icons::SEARCH)).desired_width(f32::INFINITY),
             );
             if !busy {
                 search.request_focus();
@@ -405,7 +406,7 @@ impl BranchPicker {
                             if ui.put(checkout, egui::Button::new("Checkout").small()).on_hover_text("Enter").clicked() && !r.is_head {
                                 button = Some((i, false));
                             }
-                            if ui.put(show, egui::Button::new("Show").small()).on_hover_text("Show in history (Ctrl+Enter)").clicked() {
+                            if ui.put(show, egui::Button::new("Show").small()).on_hover_text(format!("Show in history ({})", cmd("Enter"))).clicked() {
                                 button = Some((i, true));
                             }
                         } else {
@@ -460,7 +461,7 @@ impl BranchPicker {
                 "This checks out a detached HEAD (no branch). Press Enter again to confirm.",
             );
         } else {
-            ui.weak("Enter checkout · Ctrl+Enter show in history · ←/→ fold · Esc close");
+            ui.weak(format!("Enter checkout · {} show in history · ←/→ fold · Esc close", cmd("Enter")));
         }
     }
 }

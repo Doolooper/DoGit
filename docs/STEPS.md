@@ -39,6 +39,8 @@ UI-free modules:
 | `src/remote_view.rs` | egui toolbar controls for fetch/pull/push: progress bar, Cancel, last result | Yes (egui only) |
 | `src/picker.rs` | Shared window pieces: key handling, selection movement, highlighted text, scrolling | Yes (egui only) |
 | `src/badge_view.rs` | Painting history badges, marks and the `+N` chip | Yes (egui only) |
+| `src/icons.rs` | Monochrome icons: the Phosphor glyphs we use, subset at compile time and added as a text-font fallback | Yes (egui fonts only) |
+| `src/shortcuts.rs` | How shortcut keys are written in hints: `⌘B` on macOS, `Ctrl+B` elsewhere | No |
 | `src/branch_picker.rs` | The branch window (Ctrl+B) | Yes (egui only) |
 | `src/repo_picker.rs` | The repository window (Ctrl+O), folder picker | Yes (egui only) |
 | `src/main.rs` | Window setup and icon, command-line argument | Yes (eframe only) |
@@ -51,8 +53,8 @@ math in a UI-free module with tests, and keep `app.rs` to drawing and input.
 
 Status: ✅ done · 🔄 in progress · ⬜ not started
 
-Ideas not yet scheduled as a step (monochrome icons, themes, keyboard,
-tray, start with Windows and more) are in [LATER.md](LATER.md).
+Ideas not yet scheduled as a step (themes, keyboard, tray, start with
+Windows and more) are in [LATER.md](LATER.md).
 
 1. ✅ **Open a repository; show branches, remotes and tags in a sidebar.**
    Path box plus Open and Reload buttons, `dogit <path>` on the command line,
@@ -242,6 +244,34 @@ tray, start with Windows and more) are in [LATER.md](LATER.md).
    history and graph within 1 s ✅ (0.68 s). Measure with the ignored `load_real_repo`
    test below.
 
+9. ✅ **Monochrome icons** (from LATER.md).
+   Was: emoji in the toolbar and lists (`📁`, `🔀`, `🔄`, `📌`, `✓`, `🔍`,
+   `↑`/`↓`), drawn in colour from the system emoji font and different on
+   each OS.
+   Now: Phosphor icons (regular weight) through `egui-phosphor` 0.15 with
+   its `subset` feature: `src/icons.rs` names the 9 glyphs we use (folder,
+   branch, reload, pin, check, search, arrow up/down, command) and only
+   those are cut from the font at compile time. The font is added after
+   egui's text font, so icons go into any label as characters and take the
+   text colour (works for the light theme later). Every emoji in
+   `app.rs`, `worktree_view.rs`, `branch_picker.rs`, `repo_picker.rs` and
+   `remote_view.rs` is replaced; the icon-only buttons (Reload, pin) keep
+   their tooltips.
+   Shortcut hints now match the keys: egui's `Modifiers::COMMAND` is Cmd on
+   macOS, but the hints said "Ctrl+B". `shortcuts::cmd` writes `⌘B` on
+   macOS and `Ctrl+B` elsewhere; the ⌘ is the icon font's glyph, because
+   egui's built-in fonts have no ⌘ (nor arrows: `←`/`→` in hints come from
+   the system font fallback).
+   Tests: every icon and the ⌘ have a glyph in the installed fonts; the
+   subset stays under 20 KB.
+   Measured on macOS (arm64, release): embedded icon font **3,092 bytes**;
+   code and data sections +6.4 KB, absorbed by segment padding, so the
+   binary went from 5,987,248 to 5,987,296 bytes (**+48 bytes**). Not yet
+   measured on Windows (expect about +6 KB on 6.8 MB).
+   Checked in the app on macOS: toolbar, history and Changes file trees,
+   branch window, repository window (pinned and unpinned).
+   Left for later: check the icons on Windows and Linux; measure the
+   Windows binary.
 
 Check timings on any repo with:
 

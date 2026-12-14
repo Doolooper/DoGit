@@ -9,6 +9,9 @@ anyhow = "1.0.105"
 # Status and all writes go through the `git` CLI.
 gix = { version = "0.91.0", default-features = false, features = ["sha1", "revision", "blob-diff", "max-performance"] }
 rfd = "0.18.0"
+# Monochrome icons. `subset` embeds only the glyphs named in `src/icons.rs`,
+# cut from the full fonts at compile time; the full fonts stay out of the binary.
+egui-phosphor = { version = "0.15.0", default-features = false, features = ["subset"] }
 
 # OpenGL (glow) instead of wgpu: several MB smaller and far less memory.
 [dependencies.eframe]

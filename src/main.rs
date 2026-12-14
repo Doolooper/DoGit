@@ -11,11 +11,13 @@ mod file_tree;
 mod fuzzy;
 mod git;
 mod graph;
+mod icons;
 mod picker;
 mod remote;
 mod remote_view;
 mod repo_picker;
 mod repos;
+mod shortcuts;
 mod worktree;
 mod worktree_view;
 
@@ -39,5 +41,8 @@ fn main() -> eframe::Result {
             )),
         ..Default::default()
     };
-    eframe::run_native("DoGit", options, Box::new(|_cc| Ok(Box::new(app::DoGitApp::new(initial)))))
+    eframe::run_native("DoGit", options, Box::new(|cc| {
+        icons::install(&cc.egui_ctx);
+        Ok(Box::new(app::DoGitApp::new(initial)))
+    }))
 }

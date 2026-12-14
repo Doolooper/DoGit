@@ -20,9 +20,11 @@ use crate::diff::{self, ChangeKind, FileChange, FileDiff, LineKind};
 use crate::file_tree::{self, TreeRow};
 use crate::git::{self, RepoData};
 use crate::graph::{self, Graph, GraphRow, Y};
+use crate::icons;
 use crate::remote_view::RemoteView;
 use crate::repo_picker::{RepoEvent, RepoPicker};
 use crate::repos::{self, RepoList};
+use crate::shortcuts::cmd;
 use crate::worktree_view::{Event, WorktreeView};
 
 const ROW_HEIGHT: f32 = 22.0;
@@ -405,8 +407,8 @@ impl DoGitApp {
 
             // Repository button: folder name, full path on hover.
             let (repo_text, repo_tip) = match &self.current_path {
-                Some(path) => (format!("📁 {}", repos::display_name(path)), format!("{}\nSwitch repository (Ctrl+O)", path.display())),
-                None => ("📁 Open a repository".to_string(), "Ctrl+O".to_string()),
+                Some(path) => (format!("{} {}", icons::FOLDER, repos::display_name(path)), format!("{}\nSwitch repository ({})", path.display(), cmd("O"))),
+                None => (format!("{} Open a repository", icons::FOLDER), cmd("O")),
             };
             if crate::picker::dropdown_button(ui, idle, &repo_text).on_hover_text(repo_tip).clicked() {
                 self.open_repo_picker();
@@ -418,14 +420,14 @@ impl DoGitApp {
                     (None, Some(id)) => format!("detached at {}", id.to_hex_with_len(8)),
                     (None, None) => "no commits yet".to_string(),
                 };
-                if crate::picker::dropdown_button(ui, idle, &format!("🔀 {branch}")).on_hover_text("Switch branch (Ctrl+B)").clicked() {
+                if crate::picker::dropdown_button(ui, idle, &format!("{} {branch}", icons::BRANCH)).on_hover_text(format!("Switch branch ({})", cmd("B"))).clicked() {
                     self.open_branch_picker();
                 }
             }
 
             let can_reload =
                 idle && self.current_path.is_some() && !matches!(self.state, State::Loading { .. }) && self.reloading.is_none();
-            if ui.add_enabled(can_reload, egui::Button::new("🔄")).on_hover_text("Reload (F5)").clicked() {
+            if ui.add_enabled(can_reload, egui::Button::new(icons::RELOAD)).on_hover_text("Reload (F5)").clicked() {
                 self.reload();
             }
 
@@ -532,7 +534,7 @@ impl DoGitApp {
             ui.add_space(ui.available_height() * 0.35);
             ui.heading("No repository open");
             ui.add_space(8.0);
-            if ui.button("Open a repository (Ctrl+O)").clicked() {
+            if ui.button(format!("Open a repository ({})", cmd("O"))).clicked() {
                 self.open_repo_picker();
             }
         });
@@ -700,10 +702,14 @@ impl DoGitApp {
         let mut picked = None;
         ui.scope(|ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
-            if ui.add(egui::Button::selectable(self.mode == Mode::History, "History")).on_hover_text("Ctrl+1").clicked() {
+            if ui.add(egui::Button::selectable(self.mode == Mode::History, "History")).on_hover_text(cmd("1")).clicked() {
                 picked = Some(Mode::History);
             }
-            let tip = if changed == 0 { "Working copy clean (Ctrl+2)".to_string() } else { format!("{changed} changed file{} (Ctrl+2)", if changed == 1 { "" } else { "s" }) };
+            let tip = if changed == 0 {
+                format!("Working copy clean ({})", cmd("2"))
+            } else {
+                format!("{changed} changed file{} ({})", if changed == 1 { "" } else { "s" }, cmd("2"))
+            };
             if ui.add(egui::Button::selectable(self.mode == Mode::Changes, changes)).on_hover_text(tip).clicked() {
                 picked = Some(Mode::Changes);
             }
@@ -862,7 +868,7 @@ impl DoGitApp {
                                 ui.add_space(*depth as f32 * indent);
                                 let (rect, arrow) = ui.allocate_exact_size(Vec2::new(12.0, row_height), Sense::click());
                                 crate::picker::paint_arrow(ui.painter(), rect.center(), 8.0, *expanded, ui.visuals().weak_text_color());
-                                let label = ui.add(egui::Label::new(format!("📁 {name}")).sense(Sense::click()));
+                                let label = ui.add(egui::Label::new(format!("{} {name}", icons::FOLDER)).sense(Sense::click()));
                                 ui.weak(below.len().to_string());
                                 if arrow.clicked() || label.clicked() {
                                     flip_folder = Some(key.clone());

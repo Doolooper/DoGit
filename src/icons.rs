@@ -1,0 +1,59 @@
+//! Monochrome icons: a compile-time subset of the Phosphor icon font (regular
+//! weight). Each icon is a character that takes the text colour, so it can go
+//! straight into any label or button: `format!("{FOLDER} {name}")`.
+//!
+//! To use another icon, add it to the `use` line below (names as in
+//! `egui_phosphor::regular`, browsable at <https://phosphoricons.com>).
+
+egui_phosphor::subset! {
+    /// The only Phosphor glyphs embedded in the binary.
+    pub mod phosphor {
+        use regular::{ARROW_DOWN, ARROW_UP, ARROWS_CLOCKWISE, CHECK, COMMAND, FOLDER_SIMPLE, GIT_BRANCH, MAGNIFYING_GLASS, PUSH_PIN};
+    }
+}
+
+pub use phosphor::regular::{
+    ARROW_DOWN, ARROW_UP, ARROWS_CLOCKWISE as RELOAD, CHECK, COMMAND, FOLDER_SIMPLE as FOLDER, GIT_BRANCH as BRANCH, MAGNIFYING_GLASS as SEARCH,
+    PUSH_PIN as PIN,
+};
+
+/// Make the icons available as a fallback of the normal text font.
+pub fn install(ctx: &eframe::egui::Context) {
+    let mut fonts = eframe::egui::FontDefinitions::default();
+    phosphor::regular::add_to_fonts(&mut fonts);
+    ctx.set_fonts(fonts);
+}
+
+#[cfg(test)]
+mod tests {
+    use eframe::egui::{Context, FontId, RawInput};
+
+    #[test]
+    fn icons_and_shortcut_signs_have_glyphs() {
+        let ctx = Context::default();
+        super::install(&ctx);
+        let _ = ctx.run_ui(RawInput::default(), |_| {});
+        let all = [
+            super::ARROW_DOWN,
+            super::ARROW_UP,
+            super::RELOAD,
+            super::CHECK,
+            super::COMMAND,
+            super::FOLDER,
+            super::BRANCH,
+            super::SEARCH,
+            super::PIN,
+        ];
+        ctx.fonts_mut(|fonts| {
+            for icon in all {
+                assert!(fonts.has_glyphs(&FontId::proportional(14.0), icon), "no glyph for {:?}", icon.chars().next());
+            }
+        });
+    }
+
+    #[test]
+    fn subset_is_small() {
+        let len = super::phosphor::regular::FONT.len();
+        assert!(len < 20_000, "the icon subset grew to {len} bytes");
+    }
+}

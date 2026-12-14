@@ -7,22 +7,7 @@ step's "Still to do" / "Left for later" list in STEPS.md.
 
 ## Requested
 
-### 1. Monochrome icons
-
-Now: emoji in the toolbar and lists (`📁`, `🔀`, `🔄`, `📌`, `✓`, `↑`/`↓`).
-They render in colour, look different on each OS and depend on the system
-emoji font.
-
-- Use one monochrome icon set that takes the text colour, so it works in
-  both themes: an icon font loaded into egui (for example Phosphor or
-  Lucide, through `egui-phosphor` or the font file added to
-  `FontDefinitions`), or a few icons painted as shapes.
-- Load only the glyphs we use if the font is large; check the binary size
-  (step 7 keeps it near 7 MB).
-- Replace every emoji in `app.rs`, `repo_picker.rs`, `branch_picker.rs`,
-  `remote_view.rs`; keep a tooltip on every icon-only button.
-
-### 2. Light and dark theme
+### 1. Light and dark theme
 
 Now: egui's dark theme only, with 18 hard-coded colours (lane colours,
 change letters A/M/D/R, diff backgrounds, badges) in `app.rs` and
@@ -35,7 +20,7 @@ change letters A/M/D/R, diff backgrounds, badges) in `app.rs` and
   backgrounds and badges on a white background.
 - Part of the Settings item in step 6 (theme, font size, defaults).
 
-### 3. Keyboard support
+### 2. Keyboard support
 
 Now: Ctrl+O, Ctrl+B, F5, Ctrl+1/2, Ctrl+Enter, and full keyboard use in
 the branch and repository windows. The history, file trees and diff need
@@ -52,9 +37,12 @@ the mouse.
   names that do not clash with egui text editing).
 - A shortcut overview (F1 or `?`) generated from one table of shortcuts,
   so menus, tooltips and the overview never disagree.
+  `src/shortcuts.rs` (step 9) already writes the command key per platform
+  (`⌘B` on macOS, `Ctrl+B` elsewhere); grow it into that table.
+- macOS: ⌘R as well as F5 for Reload (F5 needs the Fn key on Mac keyboards).
 - Zoom: Ctrl+= / Ctrl+- / Ctrl+0 (egui zoom factor), saved in settings.
 
-### 4. Tray icon, close to tray
+### 3. Tray icon, close to tray
 
 On the systems that support it: Windows and macOS first; Linux only if it
 is easy (see the last point), otherwise skipped there and the window
@@ -77,7 +65,7 @@ closes as usual.
   `cfg(target_os = "macos")`, and on Linux leave closing the window as
   quitting.
 
-### 5. Start with Windows
+### 4. Start with Windows
 
 - A setting "Start DoGit when I sign in", writing or removing a value
   under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` (or the
@@ -85,18 +73,18 @@ closes as usual.
   autostart files).
 - Started this way, DoGit starts hidden in the tray (a `--minimized`
   argument in the Run value) rather than opening a window.
-- Depends on item 4.
+- Depends on item 3.
 
 ## Recommended
 
-### 6. Single instance
+### 5. Single instance
 
 With a tray icon, a second launch (or `dogit <path>` from a terminal or
 Explorer) should bring the running window forward and open that
 repository, not start a second copy. A named mutex or a local socket/pipe
 to pass the path.
 
-### 7. Watch the repository for changes
+### 6. Watch the repository for changes
 
 Commits, checkouts and fetches made in a terminal or IDE show up only on
 focus or F5. Watch `.git` (refs, `HEAD`, `index`, `packed-refs`) with the
@@ -104,44 +92,44 @@ focus or F5. Watch `.git` (refs, `HEAD`, `index`, `packed-refs`) with the
 commits) and the status refresh, debounced. Also makes the tray item
 useful while the window is hidden.
 
-### 8. Commit context menu
+### 7. Commit context menu
 
 Right-click on a commit: copy hash / message, checkout (detached), new
 branch here, new tag here, cherry-pick, revert, reset (soft / mixed /
 hard, with confirmation). Through the `git` CLI, like the other writes.
 
-### 9. Stash
+### 8. Stash
 
 Stash all / stash staged, a stash list (in the branch window or the
 Changes mode), apply, pop, drop with confirmation.
 
-### 10. Conflicts
+### 9. Conflicts
 
 After a pull, merge or cherry-pick with conflicts: list conflicted files,
 open them in the user's merge tool or editor, mark resolved, continue or
 abort. Already noted under step 5.
 
-### 11. File history and blame
+### 10. File history and blame
 
 History of one file (`git log --follow`) and blame for a file in the diff
 view. Through the `git` CLI (`git blame --porcelain`) to keep `gix`'s
 `blame` feature, and its size, out of the binary.
 
-### 12. CI on all three platforms
+### 11. CI on all three platforms
 
 A GitHub Actions (or other) workflow that builds and tests on Windows,
 Linux and macOS, runs clippy and reports the release binary size. Covers
 the open "check glow renders on Linux and macOS" item from step 7 for
 building, and catches size regressions.
 
-### 13. Packaging and updates
+### 12. Packaging and updates
 
 A Windows installer (MSI or an `winget` manifest) with Start menu entry
 and file association for "Open folder in DoGit", a signed `.exe` so
 SmartScreen does not warn, the version shown in an About box, and an
 optional "new version available" check.
 
-### 14. Error log
+### 13. Error log
 
 Write errors (failed git commands, load failures, panics) with
 timestamps to a log file next to `repos.txt`, with "Open log folder" in

@@ -98,7 +98,7 @@ impl RemoteView {
             self.start(repo_path, RemoteOp::Fetch);
         }
 
-        let pull_label = if behind > 0 { format!("Pull ↓{behind}") } else { "Pull".into() };
+        let pull_label = if behind > 0 { format!("Pull {}{behind}", crate::icons::ARROW_DOWN) } else { "Pull".into() };
         let pull = ui.add_enabled(branch.is_some() && upstream.is_some(), egui::Button::new(pull_label));
         let pull = match upstream {
             Some(up) => pull.on_hover_text(format!("git pull from {up}")),
@@ -109,7 +109,7 @@ impl RemoteView {
         }
 
         let (push_label, op) = match upstream {
-            Some(_) if ahead > 0 => (format!("Push ↑{ahead}"), RemoteOp::Push),
+            Some(_) if ahead > 0 => (format!("Push {}{ahead}", crate::icons::ARROW_UP), RemoteOp::Push),
             Some(_) => ("Push".to_string(), RemoteOp::Push),
             None => ("Publish".to_string(), RemoteOp::Publish),
         };
@@ -125,7 +125,7 @@ impl RemoteView {
 
         match &self.last {
             Some((name, Ok(summary))) => {
-                let response = ui.weak(format!("✓ {name} done"));
+                let response = ui.weak(format!("{} {name} done", crate::icons::CHECK));
                 if !summary.is_empty() {
                     response.on_hover_text(summary);
                 }

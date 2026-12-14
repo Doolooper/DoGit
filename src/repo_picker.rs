@@ -11,6 +11,7 @@ use crate::app::Job;
 use crate::fuzzy::fuzzy_match;
 use crate::picker::{self, ROW_HEIGHT};
 use crate::repos::{self, RepoList};
+use crate::shortcuts::cmd;
 
 pub enum RepoEvent {
     Open(PathBuf),
@@ -174,14 +175,14 @@ impl RepoPicker {
                             Err(err) => self.error = Some(err),
                         }
                     }
-                    ui.weak("Ctrl+O");
+                    ui.weak(cmd("O"));
                 });
             });
             ui.add_space(4.0);
             let before = self.query.clone();
             let search = ui.add(
                 egui::TextEdit::singleline(&mut self.query)
-                    .hint_text("🔍 Search, or paste a folder path")
+                    .hint_text(format!("{} Search, or paste a folder path", crate::icons::SEARCH))
                     .desired_width(f32::INFINITY),
             );
             search.request_focus();
@@ -200,7 +201,7 @@ impl RepoPicker {
             if let Some(err) = &self.error {
                 ui.colored_label(ui.visuals().error_fg_color, err);
             } else {
-                ui.weak("Enter open · Ctrl+P pin · Del remove from list · Esc close");
+                ui.weak(format!("Enter open · {} pin · Del remove from list · Esc close", cmd("P")));
             }
         });
         if modal.backdrop_response.clicked() {
@@ -322,8 +323,8 @@ impl RepoPicker {
                         let is_current = current.is_some_and(|c| repos::same_path(c, path));
                         if *pinned || hovered {
                             let pin = Rect::from_center_size(Pos2::new(rect.left() + 14.0, cy), Vec2::splat(20.0));
-                            let tip = if *pinned { "Unpin (Ctrl+P)" } else { "Pin (Ctrl+P)" };
-                            let label = egui::Button::new(egui::RichText::new("📌").size(12.0).color(if *pinned { visuals.strong_text_color() } else { visuals.weak_text_color() })).frame(false);
+                            let tip = format!("{} ({})", if *pinned { "Unpin" } else { "Pin" }, cmd("P"));
+                            let label = egui::Button::new(egui::RichText::new(crate::icons::PIN).size(12.0).color(if *pinned { visuals.strong_text_color() } else { visuals.weak_text_color() })).frame(false);
                             if ui.put(pin, label).on_hover_text(tip).clicked() {
                                 toggle_pin = Some(path.clone());
                             }
