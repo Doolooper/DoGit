@@ -51,6 +51,9 @@ math in a UI-free module with tests, and keep `app.rs` to drawing and input.
 
 Status: ✅ done · 🔄 in progress · ⬜ not started
 
+Ideas not yet scheduled as a step (monochrome icons, themes, keyboard,
+tray, start with Windows and more) are in [LATER.md](LATER.md).
+
 1. ✅ **Open a repository; show branches, remotes and tags in a sidebar.**
    Path box plus Open and Reload buttons, `dogit <path>` on the command line,
    or the current folder. Loading runs on a background thread.

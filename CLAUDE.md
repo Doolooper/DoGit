@@ -8,6 +8,8 @@ reads, the `git` CLI for status and writes).
   before starting a step, and update it with the work (status, what was
   done, new measurements, what is left) in the same commit.
 - `docs/UI.md` is the UI design that step 6 follows.
+- `docs/LATER.md` holds unscheduled work; when an item is picked up, move
+  it into `docs/STEPS.md` and remove it from `LATER.md`.
 
 ## Rules
 
