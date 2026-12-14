@@ -1,0 +1,376 @@
+//! The egui front end: toolbar, refs sidebar, commit history with graph, and
+//! commit details.
+
+use std::path::PathBuf;
+use std::sync::mpsc::{Receiver, channel};
+use std::time::{Duration, Instant};
+
+use eframe::egui::{
+    self, Align2, Color32, CornerRadius, FontId, Panel, Pos2, Rect, ScrollArea, Sense, Stroke, Vec2,
+};
+use gix::ObjectId;
+
+use crate::git::{self, RefKind, RepoData};
+use crate::graph::{self, GraphRow, Y};
+
+const ROW_HEIGHT: f32 = 22.0;
+const LANE_WIDTH: f32 = 14.0;
+const MAX_GRAPH_LANES: usize = 24;
+const DOT_RADIUS: f32 = 4.0;
+
+const LANE_COLORS: [Color32; 8] = [
+    Color32::from_rgb(0x4c, 0x9a, 0xff),
+    Color32::from_rgb(0x3f, 0xb9, 0x50),
+    Color32::from_rgb(0xf0, 0x88, 0x3e),
+    Color32::from_rgb(0xbc, 0x8c, 0xff),
+    Color32::from_rgb(0xff, 0x7b, 0x72),
+    Color32::from_rgb(0x39, 0xc5, 0xcf),
+    Color32::from_rgb(0xd2, 0x99, 0x22),
+    Color32::from_rgb(0xf7, 0x78, 0xba),
+];
+
+fn lane_color(lane: usize) -> Color32 {
+    LANE_COLORS[lane % LANE_COLORS.len()]
+}
+
+struct Loaded {
+    repo: RepoData,
+    graph: Vec<GraphRow>,
+    took: Duration,
+}
+
+enum State {
+    Empty,
+    Loading { path: PathBuf, rx: Receiver<anyhow::Result<Loaded>> },
+    Ready(Box<Loaded>),
+    Failed(String),
+}
+
+pub struct DoGitApp {
+    path_input: String,
+    state: State,
+    selected: Option<ObjectId>,
+    /// Row to bring into view on the next frame.
+    scroll_to_row: Option<usize>,
+}
+
+impl DoGitApp {
+    pub fn new(initial_path: Option<PathBuf>) -> Self {
+        let mut app = Self {
+            path_input: String::new(),
+            state: State::Empty,
+            selected: None,
+            scroll_to_row: None,
+        };
+        if let Some(path) = initial_path {
+            app.path_input = path.display().to_string();
+            app.open(path);
+        }
+        app
+    }
+
+    /// Load a repository on a background thread so the window stays responsive.
+    fn open(&mut self, path: PathBuf) {
+        let (tx, rx) = channel();
+        let thread_path = path.clone();
+        std::thread::spawn(move || {
+            let start = Instant::now();
+            let result = git::load(&thread_path).map(|repo| {
+                let graph = graph::layout(&repo.commits);
+                Loaded { repo, graph, took: start.elapsed() }
+            });
+            // The receiver is gone if another repository was opened meanwhile.
+            let _ = tx.send(result);
+        });
+        self.state = State::Loading { path, rx };
+        self.selected = None;
+        self.scroll_to_row = None;
+    }
+
+    fn poll_loading(&mut self, ctx: &egui::Context) {
+        if let State::Loading { rx, .. } = &self.state {
+            match rx.try_recv() {
+                Ok(Ok(loaded)) => {
+                    self.path_input = loaded.repo.path.display().to_string();
+                    self.selected = loaded.repo.head_id;
+                    self.scroll_to_row = Some(0);
+                    self.state = State::Ready(Box::new(loaded));
+                }
+                Ok(Err(err)) => self.state = State::Failed(format!("{err:#}")),
+                Err(std::sync::mpsc::TryRecvError::Empty) => {
+                    ctx.request_repaint_after(Duration::from_millis(50));
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.state = State::Failed("loading stopped unexpectedly".into());
+                }
+            }
+        }
+    }
+
+    fn select(&mut self, id: ObjectId) {
+        self.selected = Some(id);
+        if let State::Ready(loaded) = &self.state {
+            self.scroll_to_row = loaded.repo.index_of.get(&id).copied();
+        }
+    }
+
+    fn toolbar(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            ui.label("Repository:");
+            let edit = ui.add(egui::TextEdit::singleline(&mut self.path_input).desired_width(420.0));
+            let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            if ui.button("Open").clicked() || enter {
+                self.open(PathBuf::from(self.path_input.trim()));
+            }
+            let can_reload = matches!(self.state, State::Ready(_));
+            if ui.add_enabled(can_reload, egui::Button::new("Reload")).clicked() {
+                self.open(PathBuf::from(self.path_input.trim()));
+            }
+            ui.separator();
+            match &self.state {
+                State::Empty => {
+                    ui.label("Enter a path to a Git repository.");
+                }
+                State::Loading { path, .. } => {
+                    ui.spinner();
+                    ui.label(format!("Loading {}", path.display()));
+                }
+                State::Ready(loaded) => {
+                    let branch = loaded.repo.head_branch.as_deref().unwrap_or("detached HEAD");
+                    ui.label(format!(
+                        "{branch} · {} commits · loaded in {} ms",
+                        loaded.repo.commits.len(),
+                        loaded.took.as_millis()
+                    ));
+                }
+                State::Failed(err) => {
+                    ui.colored_label(ui.visuals().error_fg_color, err);
+                }
+            }
+        });
+    }
+
+    fn sidebar(&mut self, ui: &mut egui::Ui) {
+        let State::Ready(loaded) = &self.state else {
+            return;
+        };
+        let repo = &loaded.repo;
+        let mut clicked = None;
+        ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+            let sections = [
+                ("Branches", &repo.local_branches),
+                ("Remotes", &repo.remote_branches),
+                ("Tags", &repo.tags),
+            ];
+            for (title, refs) in sections {
+                egui::CollapsingHeader::new(format!("{title} ({})", refs.len()))
+                    .default_open(title != "Tags")
+                    .show(ui, |ui| {
+                        for r in refs {
+                            let is_head = title == "Branches" && repo.head_branch.as_deref() == Some(r.name.as_str());
+                            let is_selected = r.target.is_some() && r.target == self.selected;
+                            let text = if is_head {
+                                egui::RichText::new(&r.name).strong()
+                            } else {
+                                egui::RichText::new(&r.name)
+                            };
+                            if ui.selectable_label(is_selected, text).clicked() {
+                                clicked = r.target;
+                            }
+                        }
+                    });
+            }
+        });
+        if let Some(id) = clicked {
+            self.select(id);
+        }
+    }
+
+    fn history(&mut self, ui: &mut egui::Ui) {
+        let State::Ready(loaded) = &self.state else {
+            return;
+        };
+        let repo = &loaded.repo;
+        let graph_lanes = loaded.graph.iter().map(|r| r.width).max().unwrap_or(1).min(MAX_GRAPH_LANES);
+        let graph_width = graph_lanes as f32 * LANE_WIDTH + LANE_WIDTH / 2.0;
+
+        let mut scroll = ScrollArea::vertical().auto_shrink(false);
+        if let Some(row) = self.scroll_to_row.take() {
+            // Keep the row a few lines below the top edge so its context is visible.
+            let offset = (row.saturating_sub(3)) as f32 * ROW_HEIGHT;
+            scroll = scroll.vertical_scroll_offset(offset);
+        }
+
+        ui.spacing_mut().item_spacing.y = 0.0;
+        let mut clicked = None;
+        let font = FontId::proportional(13.0);
+        let mono = FontId::monospace(12.0);
+        let text_color = ui.visuals().text_color();
+        let weak_color = ui.visuals().weak_text_color();
+        let selection = ui.visuals().selection.bg_fill;
+        let hover = ui.visuals().widgets.hovered.weak_bg_fill;
+
+        scroll.show_rows(ui, ROW_HEIGHT, repo.commits.len(), |ui, range| {
+            for i in range {
+                let commit = &repo.commits[i];
+                let (rect, response) =
+                    ui.allocate_exact_size(Vec2::new(ui.available_width(), ROW_HEIGHT), Sense::click());
+                if response.clicked() {
+                    clicked = Some(commit.id);
+                }
+                let painter = ui.painter_at(rect);
+                if self.selected == Some(commit.id) {
+                    painter.rect_filled(rect, CornerRadius::ZERO, selection);
+                } else if response.hovered() {
+                    painter.rect_filled(rect, CornerRadius::ZERO, hover);
+                }
+
+                paint_graph_row(&painter, rect, &loaded.graph[i]);
+
+                // Right-hand columns: author, date, short hash.
+                let hash_w = 64.0;
+                let date_w = 120.0;
+                let author_w = 150.0;
+                let right = rect.right() - 8.0;
+                let hash_x = right - hash_w;
+                let date_x = hash_x - date_w;
+                let author_x = date_x - author_w;
+                let cy = rect.center().y;
+
+                painter.text(
+                    Pos2::new(hash_x, cy),
+                    Align2::LEFT_CENTER,
+                    commit.id.to_hex_with_len(8).to_string(),
+                    mono.clone(),
+                    weak_color,
+                );
+                painter.text(
+                    Pos2::new(date_x, cy),
+                    Align2::LEFT_CENTER,
+                    git::format_time(commit.time_seconds, commit.time_offset),
+                    font.clone(),
+                    weak_color,
+                );
+                let author_rect = Rect::from_x_y_ranges(author_x..=date_x - 8.0, rect.y_range());
+                painter.with_clip_rect(author_rect).text(
+                    Pos2::new(author_x, cy),
+                    Align2::LEFT_CENTER,
+                    &commit.author_name,
+                    font.clone(),
+                    text_color,
+                );
+
+                // Summary, preceded by branch and tag badges.
+                let summary_rect = Rect::from_x_y_ranges(rect.left() + graph_width..=author_x - 12.0, rect.y_range());
+                let summary_painter = painter.with_clip_rect(summary_rect);
+                let mut x = summary_rect.left();
+                if let Some(labels) = repo.labels.get(&commit.id) {
+                    for label in labels {
+                        x = paint_badge(&summary_painter, Pos2::new(x, cy), &label.name, label.kind, repo, &font) + 4.0;
+                    }
+                }
+                summary_painter.text(Pos2::new(x, cy), Align2::LEFT_CENTER, &commit.summary, font.clone(), text_color);
+            }
+        });
+
+        if let Some(id) = clicked {
+            self.selected = Some(id);
+        }
+    }
+
+    fn details(&mut self, ui: &mut egui::Ui) {
+        let State::Ready(loaded) = &self.state else {
+            return;
+        };
+        let Some(id) = self.selected else {
+            ui.weak("Select a commit.");
+            return;
+        };
+        let Some(&row) = loaded.repo.index_of.get(&id) else {
+            return;
+        };
+        let commit = &loaded.repo.commits[row];
+        let mut clicked_parent = None;
+        ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+            ui.heading(&commit.summary);
+            ui.add_space(6.0);
+            egui::Grid::new("commit_meta").num_columns(2).spacing([8.0, 4.0]).show(ui, |ui| {
+                ui.weak("Commit");
+                ui.monospace(commit.id.to_string());
+                ui.end_row();
+                ui.weak("Author");
+                ui.label(format!("{} <{}>", commit.author_name, commit.author_email));
+                ui.end_row();
+                ui.weak("Date");
+                ui.label(git::format_time(commit.time_seconds, commit.time_offset));
+                ui.end_row();
+                ui.weak("Parents");
+                ui.vertical(|ui| {
+                    for parent in &commit.parents {
+                        if ui.link(parent.to_hex_with_len(8).to_string()).clicked() {
+                            clicked_parent = Some(*parent);
+                        }
+                    }
+                });
+                ui.end_row();
+            });
+            ui.separator();
+            ui.label(commit.message.trim_end());
+            ui.add_space(8.0);
+            ui.weak("Changed files and diff come next (step 3).");
+        });
+        if let Some(parent) = clicked_parent {
+            self.select(parent);
+        }
+    }
+}
+
+impl eframe::App for DoGitApp {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.poll_loading(ui.ctx());
+
+        Panel::top("toolbar").show(ui, |ui| {
+            ui.add_space(4.0);
+            self.toolbar(ui);
+            ui.add_space(4.0);
+        });
+        Panel::left("refs").resizable(true).default_size(220.0).show(ui, |ui| self.sidebar(ui));
+        Panel::right("details").resizable(true).default_size(360.0).show(ui, |ui| self.details(ui));
+        egui::CentralPanel::default_margins().show(ui, |ui| self.history(ui));
+    }
+}
+
+fn paint_graph_row(painter: &egui::Painter, rect: Rect, row: &GraphRow) {
+    let x = |lane: usize| rect.left() + LANE_WIDTH / 2.0 + lane.min(MAX_GRAPH_LANES) as f32 * LANE_WIDTH;
+    let y = |y: Y| match y {
+        Y::Top => rect.top(),
+        Y::Center => rect.center().y,
+        Y::Bottom => rect.bottom(),
+    };
+    for s in &row.segments {
+        painter.line_segment(
+            [Pos2::new(x(s.from_lane), y(s.from_y)), Pos2::new(x(s.to_lane), y(s.to_y))],
+            Stroke::new(1.5, lane_color(s.color_lane)),
+        );
+    }
+    let center = Pos2::new(x(row.lane), rect.center().y);
+    painter.circle_filled(center, DOT_RADIUS, lane_color(row.lane));
+}
+
+/// Draw a ref badge starting at `pos` and return its right edge.
+fn paint_badge(painter: &egui::Painter, pos: Pos2, name: &str, kind: RefKind, repo: &RepoData, font: &FontId) -> f32 {
+    let is_head = kind == RefKind::Head || (kind == RefKind::Local && repo.head_branch.as_deref() == Some(name));
+    let (fill, text) = match kind {
+        RefKind::Head | RefKind::Local => (Color32::from_rgb(0x23, 0x6c, 0x3a), Color32::WHITE),
+        RefKind::Remote => (Color32::from_rgb(0x2a, 0x4d, 0x8a), Color32::WHITE),
+        RefKind::Tag => (Color32::from_rgb(0x8a, 0x6a, 0x1c), Color32::WHITE),
+    };
+    let label = if is_head && kind == RefKind::Local { format!("● {name}") } else { name.to_string() };
+    let galley = painter.layout_no_wrap(label, font.clone(), text);
+    let padding = Vec2::new(5.0, 2.0);
+    let size = galley.size() + padding * 2.0;
+    let rect = Rect::from_min_size(Pos2::new(pos.x, pos.y - size.y / 2.0), size);
+    painter.rect_filled(rect, CornerRadius::same(4), fill);
+    painter.galley(rect.min + padding, galley, text);
+    rect.right()
+}

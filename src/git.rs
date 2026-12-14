@@ -1,0 +1,237 @@
+//! Reading a repository with gitoxide (`gix`).
+//!
+//! This module knows nothing about the UI. It turns a repository into plain
+//! data (`RepoData`) that any front end (egui today, maybe GPUI later) can show.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result};
+use gix::ObjectId;
+use gix::bstr::ByteSlice;
+
+/// Everything the UI needs to show one repository.
+pub struct RepoData {
+    /// The working tree (or the `.git` folder for a bare repository).
+    pub path: PathBuf,
+    /// Short name of the checked-out branch, or `None` when HEAD is detached.
+    pub head_branch: Option<String>,
+    pub head_id: Option<ObjectId>,
+    pub local_branches: Vec<RefInfo>,
+    pub remote_branches: Vec<RefInfo>,
+    pub tags: Vec<RefInfo>,
+    /// Commits newest first, children always before their parents.
+    pub commits: Vec<CommitInfo>,
+    /// Labels (branch and tag names) to show next to a commit.
+    pub labels: HashMap<ObjectId, Vec<RefLabel>>,
+    /// Row index in `commits` for every commit id.
+    pub index_of: HashMap<ObjectId, usize>,
+}
+
+pub struct RefInfo {
+    /// Short name, e.g. `main`, `origin/main`, `v1.0`.
+    pub name: String,
+    /// The commit the reference points at, after peeling tags.
+    pub target: Option<ObjectId>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum RefKind {
+    Head,
+    Local,
+    Remote,
+    Tag,
+}
+
+#[derive(Clone)]
+pub struct RefLabel {
+    pub name: String,
+    pub kind: RefKind,
+}
+
+pub struct CommitInfo {
+    pub id: ObjectId,
+    pub parents: Vec<ObjectId>,
+    pub summary: String,
+    pub message: String,
+    pub author_name: String,
+    pub author_email: String,
+    /// Author time, seconds since the Unix epoch.
+    pub time_seconds: i64,
+    /// Author's UTC offset in seconds.
+    pub time_offset: i32,
+}
+
+/// Open the repository at or above `path` and read its refs and full history.
+pub fn load(path: &Path) -> Result<RepoData> {
+    let repo = gix::discover(path).with_context(|| format!("no Git repository at {}", path.display()))?;
+    let repo_path = repo.workdir().unwrap_or_else(|| repo.git_dir()).to_path_buf();
+
+    let head_branch = repo
+        .head_name()
+        .ok()
+        .flatten()
+        .map(|name| name.shorten().to_str_lossy().into_owned());
+    let head_id = repo.head_id().ok().map(|id| id.detach());
+
+    let platform = repo.references()?;
+    let local_branches = collect_refs(platform.local_branches()?);
+    let remote_branches = collect_refs(platform.remote_branches()?)
+        .into_iter()
+        .filter(|r| !r.name.ends_with("/HEAD"))
+        .collect::<Vec<_>>();
+    let tags = collect_refs(platform.tags()?);
+
+    let mut labels: HashMap<ObjectId, Vec<RefLabel>> = HashMap::new();
+    if let (Some(id), None) = (head_id, &head_branch) {
+        labels.entry(id).or_default().push(RefLabel { name: "HEAD".into(), kind: RefKind::Head });
+    }
+    for (list, kind) in [(&local_branches, RefKind::Local), (&remote_branches, RefKind::Remote), (&tags, RefKind::Tag)] {
+        for r in list {
+            if let Some(target) = r.target {
+                labels.entry(target).or_default().push(RefLabel { name: r.name.clone(), kind });
+            }
+        }
+    }
+
+    // Walk from every branch, tag and HEAD so the whole graph is visible.
+    let mut tips: Vec<ObjectId> = local_branches
+        .iter()
+        .chain(&remote_branches)
+        .chain(&tags)
+        .filter_map(|r| r.target)
+        .chain(head_id)
+        .collect();
+    tips.sort();
+    tips.dedup();
+
+    let mut commits = Vec::new();
+    if !tips.is_empty() {
+        let walk = repo
+            .rev_walk(tips)
+            .sorting(gix::revision::walk::Sorting::DateOrder)
+            .all()?;
+        for info in walk {
+            let info = info?;
+            let commit = info.object()?;
+            let message = commit.message_raw_sloppy().to_str_lossy().into_owned();
+            let summary = commit
+                .message()
+                .map(|m| m.summary().to_str_lossy().into_owned())
+                .unwrap_or_default();
+            let (author_name, author_email, time_seconds, time_offset) = match commit.author() {
+                Ok(author) => {
+                    let time = author.time().unwrap_or_default();
+                    (
+                        author.name.to_str_lossy().into_owned(),
+                        author.email.to_str_lossy().into_owned(),
+                        time.seconds,
+                        time.offset,
+                    )
+                }
+                Err(_) => (String::new(), String::new(), 0, 0),
+            };
+            commits.push(CommitInfo {
+                id: info.id,
+                parents: info.parent_ids.iter().copied().collect(),
+                summary,
+                message,
+                author_name,
+                author_email,
+                time_seconds,
+                time_offset,
+            });
+        }
+    }
+
+    let index_of = commits.iter().enumerate().map(|(i, c)| (c.id, i)).collect();
+
+    Ok(RepoData {
+        path: repo_path,
+        head_branch,
+        head_id,
+        local_branches,
+        remote_branches,
+        tags,
+        commits,
+        labels,
+        index_of,
+    })
+}
+
+fn collect_refs(iter: gix::reference::iter::Iter<'_, '_>) -> Vec<RefInfo> {
+    let mut refs: Vec<RefInfo> = iter
+        .filter_map(Result::ok)
+        .map(|mut r| {
+            let name = r.name().shorten().to_str_lossy().into_owned();
+            let target = r.peel_to_id().ok().map(|id| id.detach());
+            RefInfo { name, target }
+        })
+        .collect();
+    refs.sort_by_key(|r| r.name.to_lowercase());
+    refs
+}
+
+/// Format a Git time as `YYYY-MM-DD HH:MM` in the author's own time zone.
+pub fn format_time(seconds: i64, offset: i32) -> String {
+    let local = seconds + i64::from(offset);
+    let days = local.div_euclid(86_400);
+    let secs_of_day = local.rem_euclid(86_400);
+    let (y, m, d) = civil_from_days(days);
+    format!("{y:04}-{m:02}-{d:02} {:02}:{:02}", secs_of_day / 3600, (secs_of_day % 3600) / 60)
+}
+
+/// Days since 1970-01-01 to a (year, month, day) date. Howard Hinnant's algorithm.
+fn civil_from_days(days: i64) -> (i64, u32, u32) {
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    (y, m, d)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::format_time;
+
+    /// Load a real repository and report timings:
+    /// `$env:DOGIT_TEST_REPO = "D:\some\repo"; cargo test --release load_real_repo -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn load_real_repo() {
+        let path = std::env::var("DOGIT_TEST_REPO").expect("set DOGIT_TEST_REPO");
+        let start = std::time::Instant::now();
+        let repo = super::load(std::path::Path::new(&path)).unwrap();
+        let loaded = start.elapsed();
+        let rows = crate::graph::layout(&repo.commits);
+        let max_lanes = rows.iter().map(|r| r.width).max().unwrap_or(0);
+        println!(
+            "{}: {} commits, {} branches, {} remotes, {} tags, head {:?}; load {:?}, graph {:?}, max lanes {}",
+            repo.path.display(),
+            repo.commits.len(),
+            repo.local_branches.len(),
+            repo.remote_branches.len(),
+            repo.tags.len(),
+            repo.head_branch,
+            loaded,
+            start.elapsed() - loaded,
+            max_lanes
+        );
+        for c in repo.commits.iter().take(3) {
+            println!("  {} {} | {} | {}", c.id.to_hex_with_len(8), format_time(c.time_seconds, c.time_offset), c.author_name, c.summary);
+        }
+        assert!(!repo.commits.is_empty());
+    }
+
+    #[test]
+    fn formats_utc_and_offset() {
+        assert_eq!(format_time(0, 0), "1970-01-01 00:00");
+        // 2024-02-29 12:34 UTC, shown at +02:00.
+        assert_eq!(format_time(1_709_210_040, 7200), "2024-02-29 14:34");
+    }
+}

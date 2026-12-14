@@ -1,0 +1,115 @@
+# DoGit: build steps and GPUI notes
+
+DoGit is a small, fast desktop Git GUI for Windows, Linux and macOS.
+This file tracks what we build, in what order, and how each piece would move
+to [GPUI](https://www.gpui.rs/) (the UI framework behind the Zed editor) if
+we switch later.
+
+## Current stack
+
+| Layer | Choice | Why |
+|---|---|---|
+| UI | `eframe` / `egui` 0.38 | Immediate mode, small binary, instant start, easy custom painting |
+| Git reads | `gix` (gitoxide) 0.91 | Pure Rust, fast history, refs and status |
+| Git writes | `git` CLI (planned) | Uses the user's own config, credentials, SSH keys and hooks |
+| Errors | `anyhow` | Simple error chains shown in the toolbar |
+
+Release builds are size-optimized (`lto`, `codegen-units = 1`, `strip`,
+`panic = "abort"`) in `Cargo.toml`.
+
+## Architecture rule: keep the UI thin
+
+To make a later switch to GPUI cheap, everything that is not drawing lives in
+UI-free modules:
+
+| File | Contains | Depends on UI? |
+|---|---|---|
+| `src/git.rs` | Opening a repo, reading refs and history into plain structs (`RepoData`, `CommitInfo`, `RefInfo`), time formatting | No |
+| `src/graph.rs` | Commit graph lane layout: per-row lane and line segments (`GraphRow`, `Segment`) | No |
+| `src/app.rs` | egui panels, list virtualization, painting the graph and badges | Yes (egui only) |
+| `src/main.rs` | Window setup, command-line argument | Yes (eframe only) |
+
+New features should follow the same split: put the Git work and any layout
+math in a UI-free module with tests, and keep `app.rs` to drawing and input.
+
+## Steps
+
+Status: ✅ done · 🔄 in progress · ⬜ not started
+
+1. ✅ **Open a repository; show branches, remotes and tags in a sidebar.**
+   Path box plus Open and Reload buttons, `dogit <path>` on the command line,
+   or the current folder. Loading runs on a background thread.
+2. ✅ **Commit history as a virtualized list, with a graph.**
+   `ScrollArea::show_rows` draws only the visible rows. The graph layout is
+   computed once per load in `graph.rs`. Branch and tag badges sit before the
+   summary. Clicking a branch or tag jumps to its commit.
+3. ⬜ **Commit details: changed files and diff.**
+   Details panel already shows hash, author, date, parents (clickable) and
+   message. Still to do: file list from `gix` tree diff, a diff view with
+   add/remove colouring, then syntax highlighting (`egui_extras` + `syntect`).
+4. ⬜ **Working copy: status, stage/unstage, commit.**
+   Status via `gix` (`repo.status()`), staging and committing via the `git` CLI.
+5. ⬜ **Fetch, pull, push.**
+   Run `git` in a background thread, stream progress to the UI, show errors.
+6. ⬜ **Polish.** Search/filter in history, keyboard navigation, remember
+   recent repositories, a native folder picker, settings, app icon.
+7. ⬜ **Size pass.** Trim `gix` and `eframe` default features to what we use,
+   then measure the release binary again. First release build: 11.4 MB.
+8. ⬜ **Speed pass for very large repos.** Measured on a 251k-commit repo
+   (472 remote branches, 244 graph lanes): history load 2.2 s, graph layout
+   0.55 s. Ideas: stream commits to the UI in batches, decode only the summary
+   up front and the full message on selection, use the commit-graph file,
+   and replace the linear lane scans in `graph.rs` with an id-to-lane map.
+
+Check timings on any repo with:
+
+```powershell
+$env:DOGIT_TEST_REPO = "D:\path\to\repo"; cargo test --release load_real_repo -- --ignored --nocapture
+```
+
+## Moving to GPUI: what maps to what
+
+GPUI is retained/immediate hybrid, GPU-rendered, and has few built-in widgets
+(`gpui-component` adds many). The UI-free modules move unchanged; only
+`app.rs` and `main.rs` are rewritten. GPUI names below are from its 2025
+API; check them against the version you pin.
+
+| egui (now) | GPUI equivalent |
+|---|---|
+| `eframe::run_native` + `App::ui` | `Application::new().run(...)`, `cx.open_window(...)`, a root view that implements `Render` |
+| `DoGitApp` struct with all state | Split into entities: `RepoView`, `Sidebar`, `HistoryList`, `DetailsPanel`, each an `Entity<T>` |
+| `Panel::top/left/right` + `CentralPanel` | `div().flex()` / `h_flex()` / `v_flex()` layouts with Tailwind-style sizing |
+| Resizable panels | `gpui-component` resizable panels, or own drag handles |
+| `ScrollArea::show_rows` (virtualized history) | `uniform_list(...)`: same idea, renders only visible rows |
+| `scroll_to_row` + `vertical_scroll_offset` | `UniformListScrollHandle::scroll_to_item` |
+| Painting graph lines and dots with `Painter` | `canvas(...)` element per row, painting paths with `window.paint_path` / `PathBuilder` |
+| Badges via `layout_no_wrap` + `rect_filled` | Small `div()` with background, rounded corners and text |
+| Background thread + `mpsc` + `request_repaint_after` | `cx.background_spawn(...)` then update the entity and `cx.notify()` |
+| `TextEdit::singleline` path box | `gpui-component` `Input` (GPUI has no built-in text input) |
+| `CollapsingHeader` sections | `gpui-component` `Accordion`/tree, or own toggle state |
+| Immediate-mode "redraw every frame" | Re-render on `cx.notify()` only; keep state in entities |
+
+Things to check before switching:
+
+- GPUI's API is pre-1.0 and follows Zed's needs, so pin a version (or git
+  revision) and expect breaking changes.
+- Compare binary size and startup time against the egui build. GPUI apps are
+  larger; the size target may need relaxing.
+- Linux and Windows backends are newer than macOS; test all three early.
+
+## Running
+
+```powershell
+cargo run -- D:\path\to\some\repo
+```
+
+```powershell
+cargo build --release
+```
+
+```powershell
+cargo test
+```
+
+Windows needs the Visual Studio "Desktop development with C++" workload (or
+the standalone Build Tools) for the Rust MSVC toolchain.
