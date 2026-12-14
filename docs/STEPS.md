@@ -32,10 +32,12 @@ UI-free modules:
 | `src/fuzzy.rs` | Fuzzy matcher (best alignment, segment and run bonuses, highlight positions) | No |
 | `src/branches.rs` | Branch/tag tree by `/`, flat search, checkout plans and `git switch` | No |
 | `src/repos.rs` | Pinned / recent / last repository list in `repos.txt`, settings folder, current branch from `HEAD` | No |
+| `src/badges.rs` | Which badges a history row shows: upstream merging, important remotes, order, 3-badge limit, `+N` | No |
 | `src/app.rs` | egui panels, list virtualization, painting the graph, badges and diffs, the `Job` background helper | Yes (egui only) |
 | `src/worktree_view.rs` | egui working-copy panel: file lists, commit box, local diff | Yes (egui only) |
 | `src/remote_view.rs` | egui toolbar controls for fetch/pull/push: progress bar, Cancel, last result | Yes (egui only) |
 | `src/picker.rs` | Shared window pieces: key handling, selection movement, highlighted text, scrolling | Yes (egui only) |
+| `src/badge_view.rs` | Painting history badges, marks and the `+N` chip | Yes (egui only) |
 | `src/branch_picker.rs` | The branch window (Ctrl+B) | Yes (egui only) |
 | `src/repo_picker.rs` | The repository window (Ctrl+O), folder picker | Yes (egui only) |
 | `src/main.rs` | Window setup and icon, command-line argument | Yes (eframe only) |
@@ -115,6 +117,11 @@ Status: ✅ done · 🔄 in progress · ⬜ not started
    Done: everything in UI.md sections 1–6 (sidebar and path box removed,
    branch and repository windows, start-up order, app icon). Release
    binary: 14.1 MB (`rfd` adds about 1 MB).
+   Done: quieter history badges (UI.md section 7): local branch and its
+   upstream merged into one badge, only upstreams and default branches
+   among remotes, at most 3 badges then a `+N` chip (click opens the
+   branch window there), dim prefixes and names cut from the front.
+   A "Current branch only" toggle shows HEAD's first-parent line as a single lane.
 7. ⬜ **Size pass.** Trim `gix` and `eframe` default features to what we use,
    then measure the release binary again. First release build: 11.4 MB;
    13.0 MB after adding diffs. Memory use is also high (about 275 MB for a

@@ -1,7 +1,9 @@
 //! The egui front end: toolbar, commit history with graph, and
 //! commit details.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
@@ -10,9 +12,11 @@ use eframe::egui::{
 };
 use gix::ObjectId;
 
+use crate::badge_view;
+use crate::badges::{BadgeRules, RowBadges};
 use crate::branch_picker::{BranchEvent, BranchPicker};
 use crate::diff::{self, ChangeKind, FileChange, FileDiff, LineKind};
-use crate::git::{self, RefKind, RepoData};
+use crate::git::{self, RepoData};
 use crate::graph::{self, GraphRow, Y};
 use crate::remote_view::RemoteView;
 use crate::repo_picker::{RepoEvent, RepoPicker};
@@ -40,9 +44,51 @@ fn lane_color(lane: usize) -> Color32 {
 }
 
 struct Loaded {
-    repo: RepoData,
+    repo: Arc<RepoData>,
+    /// Graph of the full history.
     graph: Vec<GraphRow>,
+    /// The first-parent line of HEAD, for "Current branch only"; built on demand.
+    head_view: Option<HeadView>,
+    /// Badges for every commit that has refs, decided once per load.
+    badges: HashMap<ObjectId, RowBadges>,
     took: Duration,
+}
+
+/// The history limited to the first-parent line of HEAD: a single lane.
+struct HeadView {
+    /// Indices into `repo.commits`, in history order.
+    rows: Vec<usize>,
+    graph: Vec<GraphRow>,
+    /// Row in this view of each commit in it.
+    row_of: HashMap<ObjectId, usize>,
+}
+
+impl HeadView {
+    fn build(repo: &RepoData) -> Option<Self> {
+        let head = repo.head_id?;
+        let rows = graph::first_parent_line(&repo.commits, &repo.index_of, head);
+        let graph = graph::layout_subset(&repo.commits, &rows);
+        let row_of = rows.iter().enumerate().map(|(row, &i)| (repo.commits[i].id, row)).collect();
+        Some(Self { rows, graph, row_of })
+    }
+}
+
+impl Loaded {
+    /// Rows the history shows: the HEAD view when requested and ready, else everything.
+    fn view(&self, head_only: bool) -> (Option<&HeadView>, &[GraphRow], usize) {
+        match (&self.head_view, head_only) {
+            (Some(v), true) => (Some(v), &v.graph, v.rows.len()),
+            _ => (None, &self.graph, self.repo.commits.len()),
+        }
+    }
+
+    /// Row of a commit in the shown history.
+    fn row_of(&self, head_only: bool, id: ObjectId) -> Option<usize> {
+        match self.view(head_only).0 {
+            Some(v) => v.row_of.get(&id).copied(),
+            None => self.repo.index_of.get(&id).copied(),
+        }
+    }
 }
 
 enum State {
@@ -118,6 +164,10 @@ pub struct DoGitApp {
     remote: RemoteView,
     /// Commit to select once a reload finishes, instead of HEAD.
     reselect_after_load: Option<ObjectId>,
+    /// "Current branch only": show just the first-parent line of HEAD.
+    head_only: bool,
+    /// Building the HEAD-only view for the loaded history, keyed by the HEAD commit.
+    head_view_job: Option<Job<Option<ObjectId>, Option<HeadView>>>,
     /// The branch window (Ctrl+B).
     branch_picker: BranchPicker,
     /// The repository window (Ctrl+O) and the pinned/recent list.
@@ -142,6 +192,8 @@ impl DoGitApp {
             was_focused: true,
             remote: RemoteView::default(),
             reselect_after_load: None,
+            head_only: false,
+            head_view_job: None,
             branch_picker: BranchPicker::default(),
             repo_picker: RepoPicker::new(list),
         };
@@ -167,16 +219,20 @@ impl DoGitApp {
     fn open(&mut self, path: PathBuf) {
         let (tx, rx) = channel();
         let thread_path = path.clone();
+        let head_only = self.head_only;
         std::thread::spawn(move || {
             let start = Instant::now();
             let result = git::load(&thread_path).map(|repo| {
                 let graph = graph::layout(&repo.commits);
-                Loaded { repo, graph, took: start.elapsed() }
+                let head_view = if head_only { HeadView::build(&repo) } else { None };
+                let badges = BadgeRules::new(&repo).all(&repo.labels);
+                Loaded { repo: Arc::new(repo), graph, head_view, badges, took: start.elapsed() }
             });
             // The receiver is gone if another repository was opened meanwhile.
             let _ = tx.send(result);
         });
         self.current_path = Some(repos::normalize(&path));
+        self.head_view_job = None;
         self.state = State::Loading { path, rx };
         self.selected = None;
         self.reselect_after_load = None;
@@ -247,7 +303,7 @@ impl DoGitApp {
                     // After a fetch, keep the commit the user was looking at if it still exists.
                     let keep = self.reselect_after_load.take().filter(|id| loaded.repo.index_of.contains_key(id));
                     self.selected = keep.or(loaded.repo.head_id);
-                    self.scroll_to_row = Some(keep.and_then(|id| loaded.repo.index_of.get(&id).copied()).unwrap_or(0));
+                    self.scroll_to_row = Some(keep.and_then(|id| loaded.row_of(self.head_only, id)).unwrap_or(0));
                     self.state = State::Ready(Box::new(loaded));
                 }
                 Ok(Err(err)) => self.state = State::Failed(format!("{err:#}")),
@@ -265,7 +321,7 @@ impl DoGitApp {
         self.selected = Some(id);
         self.show_worktree = false;
         if let State::Ready(loaded) = &self.state {
-            self.scroll_to_row = loaded.repo.index_of.get(&id).copied();
+            self.scroll_to_row = loaded.row_of(self.head_only, id);
         }
     }
 
@@ -315,7 +371,10 @@ impl DoGitApp {
                     ui.label(format!("Loading {}", path.display()));
                 }
                 State::Ready(loaded) => {
-                    ui.weak(format!("{} commits · loaded in {} ms", loaded.repo.commits.len(), loaded.took.as_millis()));
+                    let (_, _, shown) = loaded.view(self.head_only);
+                    let total = loaded.repo.commits.len();
+                    let count = if shown == total { format!("{total} commits") } else { format!("{shown} of {total} commits") };
+                    ui.weak(format!("{count} · loaded in {} ms", loaded.took.as_millis()));
                 }
                 State::Failed(err) => {
                     ui.colored_label(ui.visuals().error_fg_color, err);
@@ -393,7 +452,8 @@ impl DoGitApp {
             return;
         };
         let repo = &loaded.repo;
-        let graph_lanes = loaded.graph.iter().map(|r| r.width).max().unwrap_or(1).min(MAX_GRAPH_LANES);
+        let (head_view, graph, row_count) = loaded.view(self.head_only);
+        let graph_lanes = graph.iter().map(|r| r.width).max().unwrap_or(1).min(MAX_GRAPH_LANES);
         let graph_width = graph_lanes as f32 * LANE_WIDTH + LANE_WIDTH / 2.0;
 
         let mut scroll = ScrollArea::vertical().auto_shrink(false);
@@ -404,6 +464,7 @@ impl DoGitApp {
         }
 
         ui.spacing_mut().item_spacing.y = 0.0;
+        let mut open_folded = None;
         let mut clicked = None;
         let font = FontId::proportional(13.0);
         let mono = FontId::monospace(12.0);
@@ -412,9 +473,9 @@ impl DoGitApp {
         let selection = ui.visuals().selection.bg_fill;
         let hover = ui.visuals().widgets.hovered.weak_bg_fill;
 
-        scroll.show_rows(ui, ROW_HEIGHT, repo.commits.len(), |ui, range| {
+        scroll.show_rows(ui, ROW_HEIGHT, row_count, |ui, range| {
             for i in range {
-                let commit = &repo.commits[i];
+                let commit = &repo.commits[head_view.map_or(i, |v| v.rows[i])];
                 let (rect, response) =
                     ui.allocate_exact_size(Vec2::new(ui.available_width(), ROW_HEIGHT), Sense::click());
                 if response.clicked() {
@@ -427,7 +488,7 @@ impl DoGitApp {
                     painter.rect_filled(rect, CornerRadius::ZERO, hover);
                 }
 
-                paint_graph_row(&painter, rect, &loaded.graph[i]);
+                paint_graph_row(&painter, rect, &graph[i]);
 
                 // Right-hand columns: author, date, short hash.
                 let hash_w = 64.0;
@@ -466,9 +527,11 @@ impl DoGitApp {
                 let summary_rect = Rect::from_x_y_ranges(rect.left() + graph_width..=author_x - 12.0, rect.y_range());
                 let summary_painter = painter.with_clip_rect(summary_rect);
                 let mut x = summary_rect.left();
-                if let Some(labels) = repo.labels.get(&commit.id) {
-                    for label in labels {
-                        x = paint_badge(&summary_painter, Pos2::new(x, cy), &label.name, label.kind, repo, &font) + 4.0;
+                if let Some(row) = loaded.badges.get(&commit.id) {
+                    let (end, folded_click) = badge_view::paint_row(ui, &summary_painter, x, cy, row, i);
+                    x = end;
+                    if folded_click.is_some() {
+                        open_folded = folded_click;
                     }
                 }
                 summary_painter.text(Pos2::new(x, cy), Align2::LEFT_CENTER, &commit.summary, font.clone(), text_color);
@@ -478,6 +541,56 @@ impl DoGitApp {
         if let Some(id) = clicked {
             self.selected = Some(id);
             self.show_worktree = false;
+        }
+        if let Some(name) = open_folded
+            && self.can_switch()
+        {
+            self.branch_picker.open_at(&loaded.repo, &name);
+        }
+    }
+
+    /// Switch between the whole history and the first-parent line of HEAD.
+    fn set_head_only(&mut self, on: bool) {
+        self.head_only = on;
+        let State::Ready(loaded) = &self.state else {
+            return;
+        };
+        if on && loaded.head_view.is_none() {
+            let repo = Arc::clone(&loaded.repo);
+            self.head_view_job = Some(Job::spawn(repo.head_id, move || Ok(HeadView::build(&repo))));
+        }
+        self.scroll_to_selected();
+    }
+
+    /// Bring the selected commit into view, or select HEAD when the view no longer has it.
+    fn scroll_to_selected(&mut self) {
+        let State::Ready(loaded) = &self.state else {
+            return;
+        };
+        match self.selected.and_then(|id| loaded.row_of(self.head_only, id)) {
+            Some(row) => self.scroll_to_row = Some(row),
+            None => {
+                self.selected = loaded.repo.head_id;
+                self.scroll_to_row = Some(0);
+            }
+        }
+    }
+
+    /// Finish building the HEAD-only view in the background.
+    fn poll_head_view(&mut self, ctx: &egui::Context) {
+        let Some(job) = &mut self.head_view_job else {
+            return;
+        };
+        job.poll(ctx);
+        if matches!(job.state, JobState::Running(_)) {
+            return;
+        }
+        let job = self.head_view_job.take().expect("checked above");
+        if let (State::Ready(loaded), JobState::Done(view)) = (&mut self.state, job.state)
+            && loaded.repo.head_id == job.key
+        {
+            loaded.head_view = view;
+            self.scroll_to_selected();
         }
     }
 
@@ -514,7 +627,16 @@ impl DoGitApp {
             FontId::proportional(13.0),
             color,
         );
-        if response.clicked() {
+        // "Current branch only" toggle at the right end of the row.
+        let building = self.head_only && self.head_view_job.is_some();
+        let label = if building { "Current branch only…" } else { "Current branch only" };
+        let toggle_rect = Rect::from_min_max(Pos2::new(rect.right() - 150.0, rect.top() + 1.0), Pos2::new(rect.right() - 4.0, rect.bottom() - 1.0));
+        let toggle = ui
+            .put(toggle_rect, egui::Button::selectable(self.head_only, label))
+            .on_hover_text("Show only the checked-out branch as a single line: its own commits, each merge as one row (git log --first-parent)");
+        if toggle.clicked() {
+            self.set_head_only(!self.head_only);
+        } else         if response.clicked() {
             self.show_worktree = true;
             self.worktree.refresh();
         }
@@ -636,6 +758,7 @@ impl eframe::App for DoGitApp {
         let ctx = ui.ctx().clone();
         self.poll_loading(&ctx);
         self.sync_changes(&ctx);
+        self.poll_head_view(&ctx);
 
         if let State::Ready(loaded) = &self.state
             && let Some(Event::Committed) = self.worktree.poll(&ctx, &loaded.repo.handle)
@@ -738,24 +861,6 @@ fn paint_graph_row(painter: &egui::Painter, rect: Rect, row: &GraphRow) {
     }
     let center = Pos2::new(x(row.lane), rect.center().y);
     painter.circle_filled(center, DOT_RADIUS, lane_color(row.lane));
-}
-
-/// Draw a ref badge starting at `pos` and return its right edge.
-fn paint_badge(painter: &egui::Painter, pos: Pos2, name: &str, kind: RefKind, repo: &RepoData, font: &FontId) -> f32 {
-    let is_head = kind == RefKind::Head || (kind == RefKind::Local && repo.head_branch.as_deref() == Some(name));
-    let (fill, text) = match kind {
-        RefKind::Head | RefKind::Local => (Color32::from_rgb(0x23, 0x6c, 0x3a), Color32::WHITE),
-        RefKind::Remote => (Color32::from_rgb(0x2a, 0x4d, 0x8a), Color32::WHITE),
-        RefKind::Tag => (Color32::from_rgb(0x8a, 0x6a, 0x1c), Color32::WHITE),
-    };
-    let label = if is_head && kind == RefKind::Local { format!("● {name}") } else { name.to_string() };
-    let galley = painter.layout_no_wrap(label, font.clone(), text);
-    let padding = Vec2::new(5.0, 2.0);
-    let size = galley.size() + padding * 2.0;
-    let rect = Rect::from_min_size(Pos2::new(pos.x, pos.y - size.y / 2.0), size);
-    painter.rect_filled(rect, CornerRadius::same(4), fill);
-    painter.galley(rect.min + padding, galley, text);
-    rect.right()
 }
 
 

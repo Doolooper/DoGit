@@ -324,7 +324,7 @@ mod tests {
     use crate::worktree::tests_support::{git, temp_repo};
 
     fn info(name: &str, time: i64) -> RefInfo {
-        RefInfo { name: name.into(), target: None, time: Some(time) }
+        RefInfo { name: name.into(), target: None, time: Some(time), upstream: None }
     }
 
     fn repo_data(local: &[(&str, i64)], remote: &[(&str, i64)], remotes: &[&str], head: Option<&str>) -> RepoData {
@@ -337,6 +337,7 @@ mod tests {
             head_id: None,
             local_branches: local.iter().map(|&(n, t)| info(n, t)).collect(),
             remotes: remotes.iter().map(|s| s.to_string()).collect(),
+            default_remote_branches: Vec::new(),
             remote_branches: remote.iter().map(|&(n, t)| info(n, t)).collect(),
             tags: vec![info("v1.0", 1)],
             commits: Vec::new(),

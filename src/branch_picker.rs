@@ -76,6 +76,26 @@ impl BranchPicker {
         self.open = true;
     }
 
+    /// Open the window with the ref named `full` (as git knows it) selected and its folders expanded.
+    pub fn open_at(&mut self, repo: &RepoData, full: &str) {
+        self.open(repo);
+        let Some(catalog) = &self.catalog else {
+            return;
+        };
+        let found = catalog
+            .sections
+            .iter()
+            .enumerate()
+            .find_map(|(s, section)| section.refs.iter().position(|r| r.full == full).map(|i| (s, i)));
+        if let Some((s, i)) = found {
+            let keys = catalog.ancestor_keys(s, i);
+            self.expanded.entry(self.repo_path.clone()).or_default().extend(keys);
+            self.expanded_version += 1;
+            self.pick = Some(Pick::Ref(s, i));
+            self.reveal = true;
+        }
+    }
+
     pub fn close(&mut self) {
         self.open = false;
         self.catalog = None;

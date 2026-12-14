@@ -2,6 +2,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
+mod badge_view;
+mod badges;
 mod branch_picker;
 mod branches;
 mod diff;

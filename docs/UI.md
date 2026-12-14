@@ -281,7 +281,111 @@ Source: the red "G" set in `D:\Codes\Mine\IconGenerator\output\DoGit`
 - **macOS:** the Dock shows the window icon while running. A proper `.app`
   bundle icon (`.icns`) comes with packaging, not this step.
 
-## 7. GPUI notes
+## 7. History badges
+
+Goal: the commit summary is the main thing on a history row. Badges must
+not push it off the row, and only refs that matter get one.
+
+Before:
+
+```
+[origin/bugfix/KAT1-58123] [origin/release/ambiance/master-2…] KAT1-…
+```
+
+After:
+
+```
+● main ☁   v2.1   +4    Merge pull request #15095: Unit test coverage…
+```
+
+### Which refs get a badge
+
+For each commit, in this order:
+
+1. The current branch (or `HEAD` when detached).
+2. Other local branches.
+3. Tags.
+4. Remote branches, but only the "important" ones (below).
+
+**A local branch and its upstream on the same commit merge into one
+badge**: `feature/x` followed by a small painted cloud mark ("on remote,
+in sync"). The remote branch then gets no badge of its own.
+
+**An important remote branch** gets its own badge when it is not merged
+like that:
+
+- the upstream of a local branch (so ahead/behind is visible: the local
+  badge on one commit, the upstream badge on another), or
+- the remote's default branch: what `refs/remotes/<remote>/HEAD` points
+  at, or `<remote>/main`, then `<remote>/master`, when that is missing.
+
+Its badge shows the full name (`origin/main`).
+
+**Everything else folds** into a `+N` chip after the badges: all other
+remote branches, plus anything beyond the **3 badges** a row shows.
+
+### Names
+
+- The last `/` segment is shown in full; the prefix before it is dimmer:
+  <span style="opacity:.6">bugfix/</span>KAT1-58123.
+- A badge is at most 180 px wide. A longer name is cut from the front,
+  keeping the end: `…/KAT1-58123` (the end usually holds the ticket number).
+- Hovering a badge shows the full ref name, and for a merged badge also
+  its upstream (`feature/x · in sync with origin/feature/x`).
+
+### Look
+
+| Badge | Style |
+|---|---|
+| Current branch | The only filled badge: accent fill, white text, painted dot before the name |
+| Other local branch | Green outline, normal text |
+| Important remote branch | Gray outline, dim text |
+| Tag | Brown outline, small painted tag shape before the name |
+| `+N` | Gray text, no box. Hover lists every folded ref. Click opens the branch window with the first folded ref selected (its folders expanded) |
+| Cloud mark | Small painted cloud after a merged badge's name |
+
+All marks (dot, tag shape, cloud) are painted, not font characters.
+
+### Current branch only
+
+A **Current branch only** toggle at the right end of the "Uncommitted
+changes" row shows the checked-out branch as a single line: HEAD, its
+first parent, that one's first parent, and so on (like
+`git log --first-parent`). Each merge is one row; the merged branches'
+own commits and all other branches are hidden. (A first version showed
+everything reachable from HEAD, but merged pull-request branches still
+filled the graph with lanes.) The graph is laid out again for that
+subset (`graph::first_parent_line` and `graph::layout_subset`); for a large
+repository this runs in the background, and the full history stays
+visible until it is ready. The status shows `N of M commits`. The toggle
+stays on across reloads and checkouts while the app runs. If the selected
+commit is not in the subset, HEAD is selected.
+
+### Settings (later)
+
+When settings arrive (step 6 "afterwards"), add **Remote badges:
+Important / All**. "All" gives every remote branch its own badge, still
+subject to the 3-badge limit and the `+N` chip. Not in the toolbar.
+
+### Code
+
+| File | Change | UI? |
+|---|---|---|
+| `src/git.rs` | Local branches get `upstream: Option<String>` (from `branch.<name>.remote` / `.merge`, as a short remote-tracking name like `origin/feature/x`). `RepoData` gets `default_remote_branches: Vec<String>` (per remote, from `<remote>/HEAD` or the main/master fallback). `RefLabel` keeps the kind and name | No |
+| `src/badges.rs` (new) | `row_badges(labels, repo) -> RowBadges { badges: Vec<Badge>, folded: Vec<String> }`. A `Badge` has the kind, the full name, the dimmed prefix and the shown name, and `synced: bool`. Applies merging, the important-remote rule, ordering and the 3-badge limit | No |
+| `src/app.rs` | Paints `RowBadges` (fill or outline, truncation from the front, painted marks, `+N`), hover text, `+N` click → branch window | egui |
+| `src/branch_picker.rs` | `open_at(repo, full_name)`: open with a given ref selected | egui |
+
+Badge lists are computed once per load for every commit that has labels
+(a few hundred at most), not every frame.
+
+Tests in `badges.rs`: local + upstream on the same commit merge; on
+different commits both show; an unrelated remote branch folds; the default
+branch shows (via `HEAD`, and via the main fallback); detached `HEAD`
+first; ordering; more than 3 badges fold into `+N`; prefix/name split.
+Truncation width is measured in `app.rs`, so it is checked by eye.
+
+## 8. GPUI notes
 
 | egui | GPUI |
 |---|---|
@@ -290,13 +394,12 @@ Source: the red "G" set in `D:\Codes\Mine\IconGenerator\output\DoGit`
 | Virtualized tree rows | `uniform_list` over the flattened visible rows |
 | `rfd` folder picker | `cx.prompt_for_paths(PathPromptOptions { directories: true, .. })`, built into GPUI |
 | `with_icon` + `winresource` | Window icon is set by the platform bundle; keep `build.rs` for the Windows .exe icon |
+| Painted badges (`rect_stroke`, `convex_polygon`) | A `div()` per badge with border, background and an `svg()` icon for the dot, tag and cloud |
 
-## 8. Later (not in this step)
+## 9. Later
 
 Further decluttering, to discuss after this lands:
 
-- History badges: show local branches and HEAD only; fold remotes into a
-  small "+3" marker.
 - Commit details panel: compact header, collapsible message, the file list
   as the main content.
 - Branch window extras: new branch from here, delete, rename.

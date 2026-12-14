@@ -22,6 +22,9 @@ pub struct RepoData {
     pub local_branches: Vec<RefInfo>,
     /// Configured remote names, e.g. `origin`.
     pub remotes: Vec<String>,
+    /// Each remote's default branch, e.g. `origin/main`: what `<remote>/HEAD` points at,
+    /// else `<remote>/main`, else `<remote>/master`, when that exists.
+    pub default_remote_branches: Vec<String>,
     pub remote_branches: Vec<RefInfo>,
     pub tags: Vec<RefInfo>,
     /// Commits newest first, children always before their parents.
@@ -39,6 +42,8 @@ pub struct RefInfo {
     pub target: Option<ObjectId>,
     /// Author time of the target commit, seconds since the Unix epoch, when it is in the loaded history.
     pub time: Option<i64>,
+    /// Local branches only: the remote-tracking branch it follows, e.g. `origin/feature/x`.
+    pub upstream: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -81,7 +86,10 @@ pub fn load(path: &Path) -> Result<RepoData> {
     let head_id = repo.head_id().ok().map(|id| id.detach());
 
     let platform = repo.references()?;
-    let local_branches = collect_refs(platform.local_branches()?);
+    let mut local_branches = collect_refs(platform.local_branches()?);
+    for r in &mut local_branches {
+        r.upstream = upstream_of(&repo, &r.name);
+    }
     let remote_branches = collect_refs(platform.remote_branches()?)
         .into_iter()
         .filter(|r| !r.name.ends_with("/HEAD"))
@@ -90,6 +98,7 @@ pub fn load(path: &Path) -> Result<RepoData> {
     let mut remotes: Vec<String> = repo.remote_names().iter().map(|n| n.to_str_lossy().into_owned()).collect();
     // Longest first, so `origin/x` is not taken for remote `origin` when `origin/x` is also a remote.
     remotes.sort_by_key(|r| std::cmp::Reverse(r.len()));
+    let default_remote_branches = default_branches(&repo, &remotes, &remote_branches);
 
     let mut labels: HashMap<ObjectId, Vec<RefLabel>> = HashMap::new();
     if let (Some(id), None) = (head_id, &head_branch) {
@@ -154,7 +163,6 @@ pub fn load(path: &Path) -> Result<RepoData> {
     }
 
     let index_of: HashMap<ObjectId, usize> = commits.iter().enumerate().map(|(i, c)| (c.id, i)).collect();
-    let mut local_branches = local_branches;
     let mut remote_branches = remote_branches;
     let mut tags = tags;
     for r in local_branches.iter_mut().chain(&mut remote_branches).chain(&mut tags) {
@@ -169,11 +177,38 @@ pub fn load(path: &Path) -> Result<RepoData> {
         local_branches,
         remotes,
         remote_branches,
+        default_remote_branches,
         tags,
         commits,
         labels,
         index_of,
     })
+}
+
+/// The remote-tracking branch a local branch follows (`branch.<name>.remote` and `.merge`), short form.
+fn upstream_of(repo: &gix::Repository, branch: &str) -> Option<String> {
+    let full: gix::refs::FullName = format!("refs/heads/{branch}").try_into().ok()?;
+    let tracking = repo.branch_remote_tracking_ref_name(full.as_ref(), gix::remote::Direction::Fetch)?.ok()?;
+    Some(tracking.as_ref().shorten().to_str_lossy().into_owned())
+}
+
+fn default_branches(repo: &gix::Repository, remotes: &[String], remote_branches: &[RefInfo]) -> Vec<String> {
+    let exists = |name: &str| remote_branches.iter().any(|r| r.name == name);
+    remotes
+        .iter()
+        .filter_map(|remote| {
+            let from_head = repo
+                .find_reference(format!("refs/remotes/{remote}/HEAD").as_str())
+                .ok()
+                .and_then(|r| match r.target() {
+                    gix::refs::TargetRef::Symbolic(name) => Some(name.shorten().to_str_lossy().into_owned()),
+                    gix::refs::TargetRef::Object(_) => None,
+                });
+            from_head
+                .filter(|name| exists(name))
+                .or_else(|| [format!("{remote}/main"), format!("{remote}/master")].into_iter().find(|n| exists(n)))
+        })
+        .collect()
 }
 
 fn collect_refs(iter: gix::reference::iter::Iter<'_, '_>) -> Vec<RefInfo> {
@@ -182,7 +217,7 @@ fn collect_refs(iter: gix::reference::iter::Iter<'_, '_>) -> Vec<RefInfo> {
         .map(|mut r| {
             let name = r.name().shorten().to_str_lossy().into_owned();
             let target = r.peel_to_id().ok().map(|id| id.detach());
-            RefInfo { name, target, time: None }
+            RefInfo { name, target, time: None, upstream: None }
         })
         .collect();
     refs.sort_by_key(|r| r.name.to_lowercase());
@@ -260,6 +295,31 @@ mod tests {
             }
         }
         println!("  slowest full diff of the newest 50 commits: {:?} for {}", slowest.0, slowest.1);
+    }
+
+    #[test]
+    fn reads_upstreams_and_default_branches() {
+        use crate::worktree::tests_support::{git, temp_repo};
+        let (_tmp, repo) = temp_repo();
+        git(&repo, &["commit", "-q", "--allow-empty", "-m", "one"]);
+        git(&repo, &["branch", "feature/x"]);
+        git(&repo, &["remote", "add", "origin", "https://example.invalid/r.git"]);
+        for name in ["main", "feature/x", "develop"] {
+            git(&repo, &["update-ref", &format!("refs/remotes/origin/{name}"), "HEAD"]);
+        }
+        git(&repo, &["config", "branch.feature/x.remote", "origin"]);
+        git(&repo, &["config", "branch.feature/x.merge", "refs/heads/feature/x"]);
+        git(&repo, &["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/develop"]);
+
+        let data = super::load(&repo).unwrap();
+        let upstream = |name: &str| data.local_branches.iter().find(|r| r.name == name).unwrap().upstream.clone();
+        assert_eq!(upstream("feature/x").as_deref(), Some("origin/feature/x"));
+        assert_eq!(upstream("main"), None);
+        assert_eq!(data.default_remote_branches, ["origin/develop"]);
+
+        // Without origin/HEAD, main is the default.
+        git(&repo, &["update-ref", "-d", "--no-deref", "refs/remotes/origin/HEAD"]);
+        assert_eq!(super::load(&repo).unwrap().default_remote_branches, ["origin/main"]);
     }
 
     #[test]
