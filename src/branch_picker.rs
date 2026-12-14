@@ -104,7 +104,8 @@ impl BranchPicker {
         self.rows_for = None;
     }
 
-    pub fn show(&mut self, ctx: &egui::Context) -> Option<BranchEvent> {
+    /// `shortcut` is the key that opens this window, shown in its corner.
+    pub fn show(&mut self, ctx: &egui::Context, shortcut: Option<String>) -> Option<BranchEvent> {
         if !self.open {
             return None;
         }
@@ -159,7 +160,9 @@ impl BranchPicker {
             ui.horizontal(|ui| {
                 ui.heading("Switch branch");
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.weak(cmd("B"));
+                    if let Some(key) = &shortcut {
+                        ui.weak(key);
+                    }
                 });
             });
             ui.add_space(4.0);
@@ -331,7 +334,7 @@ impl BranchPicker {
         let mut scroll = ScrollArea::vertical().auto_shrink([false, false]).min_scrolled_height(height).max_height(height);
         if self.reveal {
             self.reveal = false;
-            if let Some(offset) = selected.and_then(|i| picker::scroll_into_view(i, self.scroll_offset, height)) {
+            if let Some(offset) = selected.and_then(|i| crate::nav::scroll_into_view(i, ROW_HEIGHT, self.scroll_offset, height)) {
                 scroll = scroll.vertical_scroll_offset(offset);
             }
         }

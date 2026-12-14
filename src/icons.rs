@@ -8,13 +8,16 @@
 egui_phosphor::subset! {
     /// The only Phosphor glyphs embedded in the binary.
     pub mod phosphor {
-        use regular::{ARROW_DOWN, ARROW_UP, ARROWS_CLOCKWISE, CHECK, COMMAND, FOLDER_SIMPLE, GEAR_SIX, GIT_BRANCH, MAGNIFYING_GLASS, PUSH_PIN};
+        use regular::{
+            ARROW_DOWN, ARROW_FAT_UP, ARROW_UP, ARROWS_CLOCKWISE, CHECK, COMMAND, CONTROL, FOLDER_SIMPLE, GEAR_SIX, GIT_BRANCH, KEYBOARD,
+            MAGNIFYING_GLASS, OPTION, PUSH_PIN,
+        };
     }
 }
 
 pub use phosphor::regular::{
-    ARROW_DOWN, ARROW_UP, ARROWS_CLOCKWISE as RELOAD, CHECK, COMMAND, FOLDER_SIMPLE as FOLDER, GEAR_SIX as SETTINGS, GIT_BRANCH as BRANCH,
-    MAGNIFYING_GLASS as SEARCH, PUSH_PIN as PIN,
+    ARROW_DOWN, ARROW_FAT_UP as SHIFT, ARROW_UP, ARROWS_CLOCKWISE as RELOAD, CHECK, COMMAND, CONTROL, FOLDER_SIMPLE as FOLDER,
+    GEAR_SIX as SETTINGS, GIT_BRANCH as BRANCH, KEYBOARD, MAGNIFYING_GLASS as SEARCH, OPTION, PUSH_PIN as PIN,
 };
 
 /// Make the icons available as a fallback of the normal text font.
@@ -44,6 +47,10 @@ mod tests {
             super::SEARCH,
             super::PIN,
             super::SETTINGS,
+            super::SHIFT,
+            super::CONTROL,
+            super::OPTION,
+            super::KEYBOARD,
         ];
         ctx.fonts_mut(|fonts| {
             for icon in all {

@@ -10,6 +10,7 @@ use eframe::egui;
 
 use crate::app::{Job, JobState};
 use crate::remote::{self, RemoteOp};
+use crate::shortcuts::{Action, Keymap};
 use crate::worktree::WorkingStatus;
 
 /// A remote operation ended; refs and the working copy may have changed.
@@ -54,6 +55,29 @@ impl RemoteView {
         self.running = Some(Running { op, job, progress: rx, cancel, line: String::new(), percent: None });
     }
 
+    /// What the Pull and Push buttons would do now: `None` when disabled.
+    fn ops(status: Option<&WorkingStatus>) -> (Option<RemoteOp>, Option<RemoteOp>) {
+        let branch = status.and_then(|s| s.branch.as_ref());
+        let upstream = status.and_then(|s| s.upstream.as_ref());
+        let pull = (branch.is_some() && upstream.is_some()).then_some(RemoteOp::Pull);
+        let push = branch.map(|_| if upstream.is_some() { RemoteOp::Push } else { RemoteOp::Publish });
+        (pull, push)
+    }
+
+    /// Fetch, pull or push from a keyboard shortcut, when its button is enabled.
+    pub fn shortcut(&mut self, repo_path: &Path, status: Option<&WorkingStatus>, action: Action) {
+        let (pull, push) = Self::ops(status);
+        let op = match action {
+            Action::Fetch => Some(RemoteOp::Fetch),
+            Action::Pull => pull,
+            Action::Push => push,
+            _ => None,
+        };
+        if let Some(op) = op {
+            self.start(repo_path, op);
+        }
+    }
+
     /// Advance a running operation. Returns `Some` once it has ended.
     pub fn poll(&mut self, ctx: &egui::Context) -> Option<Finished> {
         let running = self.running.as_mut()?;
@@ -74,7 +98,7 @@ impl RemoteView {
     }
 
     /// Fetch / Pull / Push buttons, or progress and Cancel while one runs.
-    pub fn controls(&mut self, ui: &mut egui::Ui, repo_path: &Path, status: Option<&WorkingStatus>) {
+    pub fn controls(&mut self, ui: &mut egui::Ui, repo_path: &Path, status: Option<&WorkingStatus>, keymap: &Keymap) {
         if let Some(running) = &self.running {
             ui.spinner();
             let text = if running.line.is_empty() { format!("{}…", running.op.name()) } else { running.line.clone() };
@@ -94,14 +118,14 @@ impl RemoteView {
         let upstream = status.and_then(|s| s.upstream.as_ref());
         let (ahead, behind) = status.map_or((0, 0), |s| (s.ahead, s.behind));
 
-        if ui.button("Fetch").on_hover_text("git fetch --all --prune").clicked() {
+        if ui.button("Fetch").on_hover_text(keymap.tip("git fetch --all --prune", Action::Fetch)).clicked() {
             self.start(repo_path, RemoteOp::Fetch);
         }
 
         let pull_label = if behind > 0 { format!("Pull {}{behind}", crate::icons::ARROW_DOWN) } else { "Pull".into() };
         let pull = ui.add_enabled(branch.is_some() && upstream.is_some(), egui::Button::new(pull_label));
         let pull = match upstream {
-            Some(up) => pull.on_hover_text(format!("git pull from {up}")),
+            Some(up) => pull.on_hover_text(keymap.tip(&format!("git pull from {up}"), Action::Pull)),
             None => pull.on_disabled_hover_text("The current branch has no upstream to pull from."),
         };
         if pull.clicked() {
@@ -115,8 +139,8 @@ impl RemoteView {
         };
         let push = ui.add_enabled(branch.is_some(), egui::Button::new(push_label));
         let push = match (upstream, branch) {
-            (Some(up), _) => push.on_hover_text(format!("git push to {up}")),
-            (None, Some(b)) => push.on_hover_text(format!("Push {b} to origin and track it")),
+            (Some(up), _) => push.on_hover_text(keymap.tip(&format!("git push to {up}"), Action::Push)),
+            (None, Some(b)) => push.on_hover_text(keymap.tip(&format!("Push {b} to origin and track it"), Action::Push)),
             (None, None) => push.on_disabled_hover_text("Detached HEAD: check out a branch to push."),
         };
         if push.clicked() {

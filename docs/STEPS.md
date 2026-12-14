@@ -40,9 +40,10 @@ UI-free modules:
 | `src/picker.rs` | Shared window pieces: key handling, selection movement, highlighted text, scrolling | Yes (egui only) |
 | `src/badge_view.rs` | Painting history badges, marks and the `+N` chip | Yes (egui only) |
 | `src/palette.rs` | The app's own colours per theme (graph lanes, change letters, diff rows, badges), with contrast tests | No (egui colour type only) |
-| `src/settings.rs` | User settings in `settings.txt` next to `repos.txt`: the theme (System / Light / Dark) | No |
+| `src/config.rs` | The config file `~/.config/DoGit/config.toml`: created with defaults, a small TOML reader, theme, zoom and `[keys]`, rewriting one line on change, reload when it changes | No |
 | `src/icons.rs` | Monochrome icons: the Phosphor glyphs we use, subset at compile time and added as a text-font fallback | Yes (egui fonts only) |
-| `src/shortcuts.rs` | How shortcut keys are written in hints: `⌘B` on macOS, `Ctrl+B` elsewhere | No |
+| `src/shortcuts.rs` | The configurable actions and their default keys, parsing `Cmd+Shift+F`, conflicts, exact matching, labels (`⇧⌘F` on macOS, `Ctrl+Shift+F` elsewhere) | No (egui key types only) |
+| `src/nav.rs` | The fixed list keys (arrows, Page Up/Down, Home/End, Tab): list and folder-tree moves, panes, scrolling a row into view | No (egui key types only) |
 | `src/branch_picker.rs` | The branch window (Ctrl+B) | Yes (egui only) |
 | `src/repo_picker.rs` | The repository window (Ctrl+O), folder picker | Yes (egui only) |
 | `src/main.rs` | Window setup and icon, command-line argument | Yes (eframe only) |
@@ -55,8 +56,8 @@ math in a UI-free module with tests, and keep `app.rs` to drawing and input.
 
 Status: ✅ done · 🔄 in progress · ⬜ not started
 
-Ideas not yet scheduled as a step (keyboard, tray, start with Windows
-and more) are in [LATER.md](LATER.md).
+Ideas not yet scheduled as a step (tray, start with Windows, single
+instance and more) are in [LATER.md](LATER.md).
 
 1. ✅ **Open a repository; show branches, remotes and tags in a sidebar.**
    Path box plus Open and Reload buttons, `dogit <path>` on the command line,
@@ -139,12 +140,10 @@ and more) are in [LATER.md](LATER.md).
 
    Left for later:
    - Search and filter in the history (summary, author, hash, path).
-   - Keyboard navigation in the history (up/down, Page Up/Down, Home/End,
-     Enter) and in the file trees.
    - Settings: the remote-badge choice (Important / All, UI.md section 7),
      font size and the "Current branch only" default. The settings menu
-     (gear at the right of the toolbar) and `settings.txt` exist since
-     step 10, which added the theme.
+     (gear at the right of the toolbar) exists since step 10; settings go
+     in `config.toml` since step 11.
    - Branch window extras: new branch from here, delete, rename.
    - Commit details extras: +/− line counts per file, a filter box for
      commits with hundreds of files.
@@ -286,7 +285,7 @@ and more) are in [LATER.md](LATER.md).
     of the toolbar chooses System (default) / Light / Dark; the choice is
     saved in `settings.txt` next to `repos.txt` (`src/settings.rs`, one
     `key<TAB>value` per line, unknown lines ignored) and applied before
-    the first frame.
+    the first frame. Step 11 moved it into `config.toml`.
     Contrast tests (WCAG formula) against each theme's panel, and white
     for light: change letters ≥ 4.5:1, lanes and badge outlines ≥ 3:1,
     white on the current-branch badge ≥ 4.5:1, body text on diff rows
@@ -303,6 +302,73 @@ and more) are in [LATER.md](LATER.md).
     Left for later: look at the branch and repository windows, tag badges
     and the Changes mode in light; brighter diff text in dark if 4.07:1
     turns out hard to read; check on Windows and Linux.
+11. ✅ **Keyboard support and a config file** (from LATER.md).
+    Was: a few fixed shortcuts (Ctrl+O, Ctrl+B, F5, Ctrl+1/2, Ctrl+Enter
+    in the commit box); the history, file trees and staging needed the
+    mouse. Settings were the theme in `settings.txt`.
+    Now, two kinds of keys:
+    - **Fixed list keys** (`src/nav.rs`): Up/Down, Page Up/Down,
+      Home/End in the history and in every file tree; Left/Right close or
+      open a folder, or go to its parent or first child; Tab / Shift+Tab
+      move between the lists of the current mode (history and commit
+      files; unstaged and staged). The selection follows the keys (commit
+      details, diff), the list scrolls only when the row would leave the
+      view, and the list with the keys gets a thin outline after a key
+      press, until the next click. These keys are taken from the raw
+      input before egui sees them, so egui does not also move its focus
+      between buttons, and they are applied one per frame so a move
+      followed by Left acts on the row reached. A text box with the
+      cursor and the branch/repository windows keep them.
+    - **Configurable actions** (`src/shortcuts.rs`, 17 of them): open
+      repository, switch branch, History, Changes, Reload, Fetch, Pull,
+      Push, Stage and Unstage (Space in the focused list; on a folder it
+      takes everything below; the cursor moves to the next row that
+      stays), Stage all, Unstage all, Commit, zoom in/out/reset, and the
+      shortcuts window. Modifiers are `Cmd`, `Ctrl`, `Alt` (`Option`) and
+      `Shift`; `Cmd` is Command on macOS and Ctrl elsewhere, `Ctrl` is
+      always Control. Matching is exact (Cmd+Shift+F does not fire Cmd+F).
+      Keys without Cmd/Ctrl/Alt (Space) do nothing while typing in a text
+      box; F-keys and modified keys always work. Conflicts in the same
+      place are reported and the first action keeps the key; an entry with
+      no readable key keeps its default; `[]` turns an action's keys off.
+    - Defaults: ⌘O/Ctrl+O, ⌘B, ⌘1, ⌘2, F5 and ⌘R, ⇧⌘F fetch, ⇧⌘L pull,
+      ⇧⌘P push, Space, ⇧⌘S stage all, ⇧⌘U unstage all, ⌘Enter commit,
+      ⌘= / ⌘- / ⌘0 zoom, F1 shortcuts.
+    - Tooltips, hints and window headings show the configured key, so
+      they never disagree with the config. F1 (or the gear menu) opens a
+      window listing every action with its keys, the fixed list keys, the
+      config path and any problems in the file; the gear shows the number
+      of problems.
+    - **Config file** (`src/config.rs`): `config.toml` in
+      `$XDG_CONFIG_HOME/DoGit` or `~/.config/DoGit` on every platform,
+      created on first start with every setting, its default and a
+      comment (Cmd defaults on macOS, Ctrl elsewhere); the theme from
+      step 10's `settings.txt` is carried over (that file is left alone).
+      `[general]` has `theme` and `zoom`; `[keys]` has one line per
+      action. TOML because it is the Rust norm, takes comments, and its
+      flat `key = value` subset is easy to read without a dependency: the
+      reader handles sections, quoted text, numbers and one-line lists,
+      and reports anything else with its line number. Changing the theme
+      or zoom in the app rewrites only that line, so comments and edits
+      stay. The file is read again when the window comes to the front.
+      "Edit config file" in the gear menu opens it in the text editor.
+    - Zoom is an action now: egui's own zoom keys are turned off, and the
+      level (0.5 to 3.0) is saved in the config.
+    Tests: 57 → 72 (key parsing, labels, exact matching, conflicts,
+    config reading/writing/problems/migration, list and tree moves).
+    Measured on macOS (arm64, release): binary 6,020,384 → 6,070,176 bytes
+    (**+49,792 bytes**); `__TEXT` +48 KB. No new dependency.
+    Checked in the app on macOS: config created with defaults; F1 window;
+    Down/Up in the history; Tab to the commit files, Up/Left to fold
+    folders; ⌘2; Space on a file and on a folder in both lists; ⇧⌘S;
+    ⌘Enter in the message box commits; zoom 1.3 and a broken key from the
+    config (gear shows 1 problem, F1 lists it, default kept).
+    Left for later: Enter in the history; diff keys (scroll, next/previous
+    change) and Tab into the diff; a search box (Ctrl+F, step 6); zoom
+    keys and Fetch/Pull/Push keys not checked in the app (the test tool
+    could not send ⌘= to the window, and the test repo had no remote);
+    check on Windows and Linux; a settings window instead of editing the
+    file, if wanted.
 
 Check timings on any repo with:
 

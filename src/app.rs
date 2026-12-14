@@ -8,7 +8,7 @@ use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
 use eframe::egui::{
-    self, Align2, Color32, CornerRadius, FontId, Panel, Pos2, Rect, ScrollArea, Sense, Stroke, Vec2,
+    self, Align2, Color32, CornerRadius, FontId, Panel, Pos2, Rect, ScrollArea, Sense, Stroke, StrokeKind, Vec2,
 };
 use gix::ObjectId;
 
@@ -25,8 +25,9 @@ use crate::icons;
 use crate::remote_view::RemoteView;
 use crate::repo_picker::{RepoEvent, RepoPicker};
 use crate::repos::{self, RepoList};
-use crate::settings::{Settings, Theme};
-use crate::shortcuts::cmd;
+use crate::config::{self, Config, Theme};
+use crate::nav::{self, ListView, NavKeys, Pane, TreeCursor, TreeMove};
+use crate::shortcuts::{Action, Keymap, Scope};
 use crate::worktree_view::{Event, WorktreeView};
 
 const ROW_HEIGHT: f32 = 22.0;
@@ -190,15 +191,38 @@ pub struct DoGitApp {
     branch_picker: BranchPicker,
     /// The repository window (Ctrl+O) and the pinned/recent list.
     repo_picker: RepoPicker,
-    /// Saved user settings: the theme for now.
-    settings: Settings,
+    /// The config file: theme, zoom and keyboard shortcuts.
+    config: Config,
+    /// Keys of every action, from the config.
+    keymap: Keymap,
+    /// Problems in the config file, shown in the shortcuts window.
+    config_problems: Vec<String>,
+    /// The list that gets the arrow keys.
+    focus: Pane,
+    /// Show the focus outline: after a list key, until the next click.
+    show_focus: bool,
+    /// Keyboard cursor in the commit's file tree, when it is on a folder.
+    details_cursor: Option<TreeCursor>,
+    /// List keys for the commit's file tree, applied when it is drawn.
+    details_nav: NavKeys,
+    /// List keys and actions for the working-copy lists, applied when they are drawn.
+    worktree_keys: WorktreeKeys,
+    /// Scroll positions of the history and the commit's file tree.
+    history_view: ListView,
+    details_view: ListView,
+    /// The keyboard shortcuts window (F1).
+    show_shortcuts: bool,
+    /// List keys taken from the input in `raw_input_hook`, applied one per frame.
+    pending_nav: std::collections::VecDeque<NavKeys>,
 }
 
 impl DoGitApp {
     /// Opens `initial_path`, else the last repository used, else shows the repository window.
     pub fn new(ctx: &egui::Context, initial_path: Option<PathBuf>) -> Self {
-        let settings = Settings::load();
-        apply_theme(ctx, settings.theme);
+        let config = Config::load();
+        let (keymap, key_problems) = Keymap::new(&config.keys, cfg!(target_os = "macos"));
+        let config_problems = config.problems.iter().cloned().chain(key_problems).collect();
+        apply_config(ctx, &config);
         let list = RepoList::load();
         let initial_path = initial_path.or_else(|| list.startup());
         let mut app = Self {
@@ -223,7 +247,18 @@ impl DoGitApp {
             details_text: None,
             branch_picker: BranchPicker::default(),
             repo_picker: RepoPicker::new(list),
-            settings,
+            config,
+            keymap,
+            config_problems,
+            focus: Pane::History,
+            show_focus: false,
+            details_cursor: None,
+            details_nav: NavKeys::default(),
+            worktree_keys: WorktreeKeys::default(),
+            history_view: ListView::default(),
+            details_view: ListView::default(),
+            show_shortcuts: false,
+            pending_nav: Default::default(),
         };
         match initial_path {
             Some(path) => app.open(path),
@@ -304,6 +339,7 @@ impl DoGitApp {
                 diff::commit_changes(&handle.to_thread_local(), commit)
             }));
             self.selected_file = None;
+            self.details_cursor = None;
             self.file_diff = None;
         }
         let changes = self.changes.as_mut().expect("set above");
@@ -399,8 +435,11 @@ impl DoGitApp {
 
             // Repository button: folder name, full path on hover.
             let (repo_text, repo_tip) = match &self.current_path {
-                Some(path) => (format!("{} {}", icons::FOLDER, repos::display_name(path)), format!("{}\nSwitch repository ({})", path.display(), cmd("O"))),
-                None => (format!("{} Open a repository", icons::FOLDER), cmd("O")),
+                Some(path) => (
+                    format!("{} {}", icons::FOLDER, repos::display_name(path)),
+                    format!("{}\n{}", path.display(), self.keymap.tip("Switch repository", Action::OpenRepo)),
+                ),
+                None => (format!("{} Open a repository", icons::FOLDER), self.keymap.tip("Open a repository", Action::OpenRepo)),
             };
             if crate::picker::dropdown_button(ui, idle, &repo_text).on_hover_text(repo_tip).clicked() {
                 self.open_repo_picker();
@@ -412,14 +451,13 @@ impl DoGitApp {
                     (None, Some(id)) => format!("detached at {}", id.to_hex_with_len(8)),
                     (None, None) => "no commits yet".to_string(),
                 };
-                if crate::picker::dropdown_button(ui, idle, &format!("{} {branch}", icons::BRANCH)).on_hover_text(format!("Switch branch ({})", cmd("B"))).clicked() {
+                if crate::picker::dropdown_button(ui, idle, &format!("{} {branch}", icons::BRANCH)).on_hover_text(self.keymap.tip("Switch branch", Action::SwitchBranch)).clicked() {
                     self.open_branch_picker();
                 }
             }
 
-            let can_reload =
-                idle && self.current_path.is_some() && !matches!(self.state, State::Loading { .. }) && self.reloading.is_none();
-            if ui.add_enabled(can_reload, egui::Button::new(icons::RELOAD)).on_hover_text("Reload (F5)").clicked() {
+            let can_reload = self.can_reload();
+            if ui.add_enabled(can_reload, egui::Button::new(icons::RELOAD)).on_hover_text(self.keymap.tip("Reload", Action::Reload)).clicked() {
                 self.reload();
             }
 
@@ -432,7 +470,7 @@ impl DoGitApp {
                 && let Some(path) = self.worktree.repo_path().map(Path::to_path_buf)
             {
                 ui.separator();
-                self.remote.controls(ui, &path, self.worktree.status());
+                self.remote.controls(ui, &path, self.worktree.status(), &self.keymap);
             }
 
             ui.separator();
@@ -483,42 +521,106 @@ impl DoGitApp {
         }
     }
 
-    /// Ctrl+O, Ctrl+B and F5, when no window is open.
+    fn can_reload(&self) -> bool {
+        self.can_switch() && self.current_path.is_some() && !matches!(self.state, State::Loading { .. }) && self.reloading.is_none()
+    }
+
+    fn changes_mode(&self) -> bool {
+        self.mode == Mode::Changes && matches!(self.state, State::Ready(_)) && self.worktree.repo_path().is_some()
+    }
+
+    /// Keyboard: configurable actions (`shortcuts.rs`) and the fixed list keys
+    /// (`nav.rs`), when no window is open. Plain keys are left to a text box
+    /// that has the cursor.
     fn shortcuts(&mut self, ctx: &egui::Context) {
-        if self.repo_picker.is_open() || self.branch_picker.is_open() {
+        self.worktree_keys = WorktreeKeys::default();
+        if self.repo_picker.is_open() || self.branch_picker.is_open() || self.show_shortcuts {
+            self.pending_nav.clear();
             return;
         }
-        let (repo, branch, reload, history, changes) = ctx.input_mut(|i| {
-            (
-                i.consume_key(egui::Modifiers::COMMAND, egui::Key::O),
-                i.consume_key(egui::Modifiers::COMMAND, egui::Key::B),
-                i.consume_key(egui::Modifiers::NONE, egui::Key::F5),
-                i.consume_key(egui::Modifiers::COMMAND, egui::Key::Num1),
-                i.consume_key(egui::Modifiers::COMMAND, egui::Key::Num2),
-            )
-        });
-        if repo {
-            self.open_repo_picker();
-        } else if branch {
-            self.open_branch_picker();
-        } else if reload && self.can_switch() {
-            self.reload();
-        } else if history {
-            self.set_mode(Mode::History);
-        } else if changes && self.worktree.repo_path().is_some() {
-            self.set_mode(Mode::Changes);
+        let nav = self.pending_nav.pop_front().unwrap_or_default();
+        if !self.pending_nav.is_empty() {
+            ctx.request_repaint();
+        }
+        let typing = ctx.text_edit_focused();
+        let changes_mode = self.changes_mode();
+        if !Pane::cycle(changes_mode).contains(&self.focus) {
+            self.focus = Pane::cycle(changes_mode)[0];
+        }
+        let focus = self.focus;
+        let listening = |action: Action| match action.scope() {
+            Scope::Everywhere => true,
+            Scope::UnstagedList => changes_mode && focus == Pane::Unstaged,
+            Scope::StagedList => changes_mode && focus == Pane::Staged,
+        };
+        let keymap = &self.keymap;
+        let pressed: Vec<Action> =
+            ctx.input_mut(|i| Action::ALL.into_iter().filter(|&a| listening(a) && keymap.take(&mut i.events, a, typing)).collect());
+
+        for action in pressed {
+            match action {
+                Action::OpenRepo => self.open_repo_picker(),
+                Action::SwitchBranch => self.open_branch_picker(),
+                Action::History => self.set_mode(Mode::History),
+                Action::Changes if self.worktree.repo_path().is_some() && matches!(self.state, State::Ready(_)) => self.set_mode(Mode::Changes),
+                Action::Reload if self.can_reload() => self.reload(),
+                Action::Fetch | Action::Pull | Action::Push if matches!(self.state, State::Ready(_)) => {
+                    if let Some(path) = self.worktree.repo_path().map(Path::to_path_buf) {
+                        self.remote.shortcut(&path, self.worktree.status(), action);
+                    }
+                }
+                Action::Stage | Action::Unstage | Action::StageAll | Action::UnstageAll | Action::Commit if changes_mode => {
+                    self.worktree_keys.actions.push(action);
+                }
+                Action::ZoomIn | Action::ZoomOut | Action::ZoomReset => self.zoom(ctx, action),
+                Action::Shortcuts => self.show_shortcuts = true,
+                _ => {}
+            }
+        }
+
+        if nav.is_empty() {
+            return;
+        }
+        self.show_focus = true;
+        let changes_mode = self.changes_mode();
+        if nav.tab != 0 {
+            self.focus = self.focus.next(changes_mode, nav.tab < 0);
+        }
+        if !Pane::cycle(changes_mode).contains(&self.focus) {
+            self.focus = Pane::cycle(changes_mode)[0];
+        }
+        match self.focus {
+            Pane::History => self.history_keys(&nav),
+            Pane::CommitFiles => self.details_nav = nav,
+            Pane::Unstaged | Pane::Staged => self.worktree_keys.nav = nav,
         }
     }
 
-    /// Show the branch and repository windows and act on what they return.
+    /// Up/Down/Page/Home/End in the history select the commit there.
+    fn history_keys(&mut self, nav: &NavKeys) {
+        let State::Ready(loaded) = &self.state else {
+            return;
+        };
+        let (head_view, _, count) = loaded.view(self.head_only);
+        let at = self.selected.and_then(|id| loaded.row_of(self.head_only, id));
+        if let Some(row) = nav::list_target(at, count, nav, self.history_view.page(ROW_HEIGHT))
+            && Some(row) != at
+        {
+            self.selected = Some(loaded.repo.commits[head_view.map_or(row, |v| v.rows[row])].id);
+            self.history_view.reveal(row, ROW_HEIGHT);
+        }
+    }
+
+    /// Show the branch, repository and shortcuts windows and act on what they return.
     fn pickers(&mut self, ctx: &egui::Context) {
-        match self.branch_picker.show(ctx) {
+        self.shortcuts_window(ctx);
+        match self.branch_picker.show(ctx, self.keymap.label(Action::SwitchBranch)) {
             Some(BranchEvent::CheckedOut) => self.refresh_history(false),
             Some(BranchEvent::Show(id)) => self.select(id),
             None => {}
         }
         let current = self.current_path.clone();
-        if let Some(RepoEvent::Open(path)) = self.repo_picker.show(ctx, current.as_deref()) {
+        if let Some(RepoEvent::Open(path)) = self.repo_picker.show(ctx, current.as_deref(), self.keymap.label(Action::OpenRepo)) {
             self.open(path);
         }
     }
@@ -529,7 +631,7 @@ impl DoGitApp {
             ui.add_space(ui.available_height() * 0.35);
             ui.heading("No repository open");
             ui.add_space(8.0);
-            if ui.button(format!("Open a repository ({})", cmd("O"))).clicked() {
+            if ui.button(self.keymap.tip("Open a repository", Action::OpenRepo)).clicked() {
                 self.open_repo_picker();
             }
         });
@@ -549,6 +651,8 @@ impl DoGitApp {
             // Keep the row a few lines below the top edge so its context is visible.
             let offset = (row.saturating_sub(3)) as f32 * ROW_HEIGHT;
             scroll = scroll.vertical_scroll_offset(offset);
+        } else if let Some(offset) = self.history_view.pending.take() {
+            scroll = scroll.vertical_scroll_offset(offset);
         }
 
         ui.spacing_mut().item_spacing.y = 0.0;
@@ -562,7 +666,7 @@ impl DoGitApp {
         let hover = ui.visuals().widgets.hovered.weak_bg_fill;
         let palette = Palette::of(ui.visuals());
 
-        scroll.show_rows(ui, ROW_HEIGHT, row_count, |ui, range| {
+        let output = scroll.show_rows(ui, ROW_HEIGHT, row_count, |ui, range| {
             for i in range {
                 let commit = &repo.commits[head_view.map_or(i, |v| v.rows[i])];
                 let (rect, response) =
@@ -626,9 +730,16 @@ impl DoGitApp {
                 summary_painter.text(Pos2::new(x, cy), Align2::LEFT_CENTER, &commit.summary, font.clone(), text_color);
             }
         });
+        self.history_view.offset = output.state.clamped_offset().y;
+        self.history_view.height = output.inner_rect.height();
+        if self.show_focus && self.focus == Pane::History {
+            focus_outline(ui, output.inner_rect);
+        }
 
         if let Some(id) = clicked {
             self.selected = Some(id);
+            self.focus = Pane::History;
+            self.show_focus = false;
         }
         if let Some(name) = open_folded
             && self.can_switch()
@@ -698,13 +809,13 @@ impl DoGitApp {
         let mut picked = None;
         ui.scope(|ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
-            if ui.add(egui::Button::selectable(self.mode == Mode::History, "History")).on_hover_text(cmd("1")).clicked() {
+            if ui.add(egui::Button::selectable(self.mode == Mode::History, "History")).on_hover_text(self.keymap.tip("History", Action::History)).clicked() {
                 picked = Some(Mode::History);
             }
             let tip = if changed == 0 {
-                format!("Working copy clean ({})", cmd("2"))
+                self.keymap.tip("Working copy clean", Action::Changes)
             } else {
-                format!("{changed} changed file{} ({})", if changed == 1 { "" } else { "s" }, cmd("2"))
+                self.keymap.tip(&format!("{changed} changed file{}", if changed == 1 { "" } else { "s" }), Action::Changes)
             };
             if ui.add(egui::Button::selectable(self.mode == Mode::Changes, changes)).on_hover_text(tip).clicked() {
                 picked = Some(Mode::Changes);
@@ -715,20 +826,153 @@ impl DoGitApp {
         }
     }
 
-    /// Settings menu at the right end of the toolbar: the theme for now.
+    /// Settings menu at the right end of the toolbar.
     fn settings_menu(&mut self, ui: &mut egui::Ui) {
-        let mut theme = self.settings.theme;
-        ui.menu_button(icons::SETTINGS, |ui| {
+        let mut theme = self.config.theme;
+        let mut open_shortcuts = false;
+        let mut open_file = false;
+        let problems = self.config_problems.len();
+        let text = if problems > 0 { format!("{} {problems}", icons::SETTINGS) } else { icons::SETTINGS.to_string() };
+        ui.menu_button(text, |ui| {
             ui.weak("Theme");
             for choice in Theme::ALL {
                 ui.radio_value(&mut theme, choice, choice.name());
             }
+            ui.separator();
+            let label = self.keymap.tip(&format!("{} Keyboard shortcuts", icons::KEYBOARD), Action::Shortcuts);
+            open_shortcuts = ui.button(label).clicked();
+            open_file = ui.button("Edit config file").on_hover_text(self.config_path_text()).clicked();
+            if open_shortcuts || open_file {
+                ui.close();
+            }
+            if problems > 0 {
+                ui.colored_label(ui.visuals().warn_fg_color, format!("{problems} problem{} in the config file", if problems == 1 { "" } else { "s" }));
+            }
         })
         .response
-        .on_hover_text("Settings");
-        if theme != self.settings.theme {
-            self.settings.set_theme(theme);
-            apply_theme(ui.ctx(), theme);
+        .on_hover_text(if problems > 0 { "Settings: the config file has problems; see Keyboard shortcuts" } else { "Settings" });
+        if theme != self.config.theme {
+            self.config.set_theme(theme);
+            apply_config(ui.ctx(), &self.config);
+        }
+        if open_shortcuts {
+            self.show_shortcuts = true;
+        }
+        if open_file {
+            self.open_config_file();
+        }
+    }
+
+    fn config_path_text(&self) -> String {
+        self.config.path().map_or_else(|| "No config folder (HOME is not set)".to_string(), |p| p.display().to_string())
+    }
+
+    fn open_config_file(&mut self) {
+        if let Some(path) = self.config.path()
+            && let Err(err) = config::open_in_editor(path)
+        {
+            self.config_problems.push(format!("Could not open {}: {err}", path.display()));
+        }
+    }
+
+    /// Read the config file again if it changed, and apply it.
+    fn reload_config(&mut self, ctx: &egui::Context) {
+        if self.config.reload_if_changed() {
+            let (keymap, key_problems) = Keymap::new(&self.config.keys, cfg!(target_os = "macos"));
+            self.keymap = keymap;
+            self.config_problems = self.config.problems.iter().cloned().chain(key_problems).collect();
+            apply_config(ctx, &self.config);
+        }
+    }
+
+    fn zoom(&mut self, ctx: &egui::Context, action: Action) {
+        let zoom = match action {
+            Action::ZoomIn => self.config.zoom + 0.1,
+            Action::ZoomOut => self.config.zoom - 0.1,
+            _ => 1.0,
+        };
+        self.config.set_zoom((zoom * 10.0).round() / 10.0);
+        ctx.set_zoom_factor(self.config.zoom);
+    }
+
+    /// The keyboard shortcuts window: every action with its keys, the fixed
+    /// list keys, and any problems in the config file.
+    fn shortcuts_window(&mut self, ctx: &egui::Context) {
+        if !self.show_shortcuts {
+            return;
+        }
+        let mut close = false;
+        let mut open_file = false;
+        let modal = egui::Modal::new(egui::Id::unique("shortcuts")).show(ctx, |ui| {
+            ui.set_width(560.0);
+            ui.horizontal(|ui| {
+                ui.heading("Keyboard shortcuts");
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if let Some(key) = self.keymap.label(Action::Shortcuts) {
+                        ui.weak(key);
+                    }
+                });
+            });
+            ui.add_space(4.0);
+            egui::ScrollArea::vertical().max_height(ctx.content_rect().height() * 0.7).show(ui, |ui| {
+                egui::Grid::new("actions").num_columns(2).spacing([24.0, 6.0]).striped(true).show(ui, |ui| {
+                    for action in Action::ALL {
+                        ui.label(action.description());
+                        let keys: Vec<String> = self.keymap.bindings(action).iter().map(|b| b.label(cfg!(target_os = "macos"))).collect();
+                        if keys.is_empty() {
+                            ui.weak("none");
+                        } else {
+                            ui.strong(keys.join("   "));
+                        }
+                        ui.end_row();
+                    }
+                });
+                ui.add_space(8.0);
+                ui.strong("In lists (fixed)");
+                egui::Grid::new("lists").num_columns(2).spacing([24.0, 6.0]).show(ui, |ui| {
+                    for (what, keys) in [
+                        ("Previous / next row", "Up / Down"),
+                        ("One screen up / down", "Page Up / Page Down"),
+                        ("First / last row", "Home / End"),
+                        ("Close / open a folder, go to its parent", "Left / Right"),
+                        ("Next / previous list", "Tab / Shift+Tab"),
+                    ] {
+                        ui.label(what);
+                        ui.strong(keys);
+                        ui.end_row();
+                    }
+                });
+                if !self.config_problems.is_empty() {
+                    ui.add_space(8.0);
+                    ui.colored_label(ui.visuals().warn_fg_color, "Problems in the config file");
+                    for problem in &self.config_problems {
+                        ui.label(problem);
+                    }
+                }
+            });
+            ui.add_space(8.0);
+            ui.separator();
+            ui.horizontal(|ui| {
+                ui.weak(format!("Change keys in {}", self.config_path_text()));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.button("Close").clicked() {
+                        close = true;
+                    }
+                    if self.config.path().is_some() && ui.button("Edit config file").clicked() {
+                        open_file = true;
+                    }
+                });
+            });
+            let keymap = &self.keymap;
+            if ui.input_mut(|i| keymap.take(&mut i.events, Action::Shortcuts, false)) {
+                close = true;
+            }
+        });
+        if close || modal.should_close() {
+            self.show_shortcuts = false;
+        }
+        if open_file {
+            self.open_config_file();
         }
     }
 
@@ -785,6 +1029,7 @@ impl DoGitApp {
         };
         let mut clicked_parent = None;
         let mut clicked_file = None;
+        let mut clicked_folder = None;
         let mut flip_folder = None;
 
         // Header: summary, author and age, hash and parents.
@@ -874,17 +1119,41 @@ impl DoGitApp {
                 let rows = file_tree::rows(&paths, &self.details_collapsed);
                 let row_height = ui.spacing().interact_size.y;
                 let indent = 14.0;
-                ScrollArea::vertical().id_salt("commit_files").auto_shrink(false).show_rows(ui, row_height, rows.len(), |ui, range| {
+
+                let nav = std::mem::take(&mut self.details_nav);
+                let cursor = self.details_cursor.clone().or(self.selected_file.map(TreeCursor::File));
+                match nav::tree_move(&rows, cursor.as_ref(), &nav, self.details_view.page(row_height)) {
+                    TreeMove::Select(to) => {
+                        if let Some(row) = to.row_in(&rows) {
+                            self.details_view.reveal(row, row_height);
+                        }
+                        if let TreeCursor::File(i) = to {
+                            self.selected_file = Some(i);
+                        }
+                        self.details_cursor = Some(to);
+                    }
+                    TreeMove::Toggle(key) => flip_folder = Some(key),
+                    TreeMove::None => {}
+                }
+                let cursor = self.details_cursor.clone().or(self.selected_file.map(TreeCursor::File));
+
+                let mut scroll = ScrollArea::vertical().id_salt("commit_files").auto_shrink(false);
+                if let Some(offset) = self.details_view.pending.take() {
+                    scroll = scroll.vertical_scroll_offset(offset);
+                }
+                let output = scroll.show_rows(ui, row_height, rows.len(), |ui, range| {
                     for row in &rows[range] {
                         ui.horizontal(|ui| match row {
                             TreeRow::Folder { key, name, depth, files: below, expanded } => {
                                 ui.add_space(*depth as f32 * indent);
                                 let (rect, arrow) = ui.allocate_exact_size(Vec2::new(12.0, row_height), Sense::click());
                                 crate::picker::paint_arrow(ui.painter(), rect.center(), 8.0, *expanded, ui.visuals().weak_text_color());
-                                let label = ui.add(egui::Label::new(format!("{} {name}", icons::FOLDER)).sense(Sense::click()));
+                                let on_cursor = cursor.as_ref() == Some(&TreeCursor::Folder(key.clone()));
+                                let label = ui.selectable_label(on_cursor, format!("{} {name}", icons::FOLDER));
                                 ui.weak(below.len().to_string());
                                 if arrow.clicked() || label.clicked() {
                                     flip_folder = Some(key.clone());
+                                    clicked_folder = Some(key.clone());
                                 }
                             }
                             TreeRow::File { index, depth, name } => {
@@ -895,7 +1164,8 @@ impl DoGitApp {
                                     Some(old) => format!("{name} ← {old}"),
                                     None => name.clone(),
                                 };
-                                let response = ui.selectable_label(self.selected_file == Some(*index), label).on_hover_text(&file.path);
+                                let on_cursor = cursor.as_ref() == Some(&TreeCursor::File(*index));
+                                let response = ui.selectable_label(on_cursor, label).on_hover_text(&file.path);
                                 if response.clicked() {
                                     clicked_file = Some(*index);
                                 }
@@ -903,7 +1173,17 @@ impl DoGitApp {
                         });
                     }
                 });
+                self.details_view.offset = output.state.clamped_offset().y;
+                self.details_view.height = output.inner_rect.height();
+                if self.show_focus && self.focus == Pane::CommitFiles {
+                    focus_outline(ui, output.inner_rect);
+                }
             }
+        }
+        if let Some(key) = clicked_folder {
+            self.details_cursor = Some(TreeCursor::Folder(key));
+            self.focus = Pane::CommitFiles;
+            self.show_focus = false;
         }
         if let Some(key) = flip_folder
             && !self.details_collapsed.remove(&key)
@@ -915,6 +1195,9 @@ impl DoGitApp {
         }
         if let Some(i) = clicked_file {
             self.selected_file = Some(i);
+            self.details_cursor = Some(TreeCursor::File(i));
+            self.focus = Pane::CommitFiles;
+            self.show_focus = false;
         }
     }
 
@@ -942,6 +1225,16 @@ impl DoGitApp {
 }
 
 impl eframe::App for DoGitApp {
+    /// List keys are taken here, before egui sees them, so Tab and the arrows
+    /// move through our lists instead of egui's focus between buttons. A text
+    /// box with the cursor and the windows (which have their own list) keep them.
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        if self.repo_picker.is_open() || self.branch_picker.is_open() || self.show_shortcuts || ctx.text_edit_focused() {
+            return;
+        }
+        self.pending_nav.extend(NavKeys::take(&mut raw_input.events));
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.poll_loading(&ctx);
@@ -968,6 +1261,7 @@ impl eframe::App for DoGitApp {
         let focused = ctx.input(|i| i.viewport().focused).unwrap_or(true);
         if focused && !self.was_focused {
             self.worktree.refresh();
+            self.reload_config(&ctx);
         }
         self.was_focused = focused;
         self.shortcuts(&ctx);
@@ -988,7 +1282,16 @@ impl eframe::App for DoGitApp {
         if self.mode == Mode::Changes && matches!(self.state, State::Ready(_)) && self.worktree.repo_path().is_some() {
             Panel::left("changes_files").resizable(true).default_size(380.0).show(ui, |ui| {
                 fill_panel(ui);
-                self.worktree.panel(ui);
+                let focus = match self.focus {
+                    Pane::Unstaged => Some(false),
+                    Pane::Staged => Some(true),
+                    _ => None,
+                };
+                let keys = std::mem::take(&mut self.worktree_keys);
+                if let Some(staged_side) = self.worktree.panel(ui, &keys, focus, self.show_focus, &self.keymap) {
+                    self.focus = if staged_side { Pane::Staged } else { Pane::Unstaged };
+                    self.show_focus = false;
+                }
             });
             let clean = self.worktree.status().is_some_and(|s| s.entries.is_empty());
             egui::CentralPanel::default_margins().show(ui, |ui| {
@@ -1022,13 +1325,29 @@ fn fill_panel(ui: &mut egui::Ui) {
     ui.expand_to_include_rect(full);
 }
 
-/// Light, dark, or whatever the system uses.
-fn apply_theme(ctx: &egui::Context, theme: Theme) {
-    ctx.set_theme(match theme {
+/// Theme and zoom from the config. egui's own zoom keys are turned off:
+/// zooming is an action with keys from the config, and its level is saved.
+fn apply_config(ctx: &egui::Context, config: &Config) {
+    ctx.set_theme(match config.theme {
         Theme::System => egui::ThemePreference::System,
         Theme::Light => egui::ThemePreference::Light,
         Theme::Dark => egui::ThemePreference::Dark,
     });
+    ctx.options_mut(|o| o.zoom_with_keyboard = false);
+    ctx.set_zoom_factor(config.zoom);
+}
+
+/// A thin outline around the list that has the arrow keys.
+pub(crate) fn focus_outline(ui: &egui::Ui, rect: Rect) {
+    let color = ui.visuals().selection.stroke.color;
+    ui.painter().rect_stroke(rect, CornerRadius::same(2), Stroke::new(1.0, color), StrokeKind::Inside);
+}
+
+/// Keys for the working-copy lists this frame: actions and list keys.
+#[derive(Default)]
+pub struct WorktreeKeys {
+    pub actions: Vec<Action>,
+    pub nav: NavKeys,
 }
 
 fn paint_graph_row(painter: &egui::Painter, rect: Rect, row: &GraphRow, palette: &Palette) {

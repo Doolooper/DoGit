@@ -1,0 +1,449 @@
+//! The user's config file: `config.toml` in `~/.config/DoGit` (or
+//! `$XDG_CONFIG_HOME/DoGit`) on every platform. Created with the defaults
+//! and comments when missing; read again when it changes on disk.
+//!
+//! The file is TOML. To keep dependencies out, only the part of TOML the
+//! file needs is read: `[section]` lines, `key = "text"`, `key = number` and
+//! one-line lists `key = ["a", "b"]`, with `#` comments. Anything else is
+//! reported as a problem and skipped. When the app changes a value (theme,
+//! zoom) it rewrites only that line, so comments and edits stay. UI-free.
+
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
+
+use crate::shortcuts::Action;
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum Theme {
+    /// Follow the operating system's light or dark setting.
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+impl Theme {
+    pub const ALL: [Theme; 3] = [Theme::System, Theme::Light, Theme::Dark];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Theme::System => "System",
+            Theme::Light => "Light",
+            Theme::Dark => "Dark",
+        }
+    }
+
+    fn key(self) -> &'static str {
+        match self {
+            Theme::System => "system",
+            Theme::Light => "light",
+            Theme::Dark => "dark",
+        }
+    }
+
+    fn parse(value: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|t| t.key() == value)
+    }
+}
+
+pub const ZOOM_RANGE: std::ops::RangeInclusive<f32> = 0.5..=3.0;
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Config {
+    pub theme: Theme,
+    /// UI scale; 1.0 is actual size.
+    pub zoom: f32,
+    /// `[keys]` entries as written: action name and its keys.
+    pub keys: Vec<(String, Vec<String>)>,
+    /// Lines that could not be used, with their line numbers.
+    pub problems: Vec<String>,
+    /// The file's text, kept so a changed value replaces only its own line.
+    text: String,
+    file: Option<PathBuf>,
+    modified: Option<SystemTime>,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self { theme: Theme::System, zoom: 1.0, keys: Vec::new(), problems: Vec::new(), text: String::new(), file: None, modified: None }
+    }
+}
+
+/// `$XDG_CONFIG_HOME/DoGit`, else `~/.config/DoGit`.
+pub fn config_dir() -> Option<PathBuf> {
+    let env = |name: &str| std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from);
+    env("XDG_CONFIG_HOME")
+        .or_else(|| env("HOME").or_else(|| env("USERPROFILE")).map(|home| home.join(".config")))
+        .map(|dir| dir.join("DoGit"))
+}
+
+impl Config {
+    /// Read `config.toml`, creating it with the defaults if it is missing.
+    pub fn load() -> Self {
+        let Some(file) = config_dir().map(|dir| dir.join("config.toml")) else {
+            return Self::from_text(&default_text(Theme::System, cfg!(target_os = "macos")));
+        };
+        if !file.exists() {
+            // Keep a theme chosen before the config file existed (settings.txt, step 10).
+            let theme = crate::repos::settings_dir().map_or(Theme::System, |dir| old_theme(&dir.join("settings.txt")));
+            write_file(&file, &default_text(theme, cfg!(target_os = "macos")));
+        }
+        Self::load_file(file)
+    }
+
+    fn load_file(file: PathBuf) -> Self {
+        let modified = modified(&file);
+        let mut config = match std::fs::read_to_string(&file) {
+            Ok(text) => Self::from_text(&text),
+            Err(err) => Self { problems: vec![format!("{}: {err}", file.display())], ..Self::default() },
+        };
+        config.file = Some(file);
+        config.modified = modified;
+        config
+    }
+
+    pub fn path(&self) -> Option<&Path> {
+        self.file.as_deref()
+    }
+
+    /// Read the file again if it changed on disk since it was read. Returns whether it did.
+    pub fn reload_if_changed(&mut self) -> bool {
+        let Some(file) = self.file.clone() else {
+            return false;
+        };
+        if modified(&file) == self.modified {
+            return false;
+        }
+        *self = Self::load_file(file);
+        true
+    }
+
+    pub fn from_text(text: &str) -> Self {
+        let mut config = Self { text: text.to_string(), ..Self::default() };
+        let mut section = String::new();
+        for (n, raw) in text.lines().enumerate() {
+            let line_no = n + 1;
+            let line = strip_comment(raw).trim();
+            if line.is_empty() {
+                continue;
+            }
+            if let Some(name) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
+                section = name.trim().to_string();
+                continue;
+            }
+            let problem = |what: String| format!("line {line_no}: {what}");
+            let Some((key, value)) = line.split_once('=') else {
+                config.problems.push(problem(format!("expected key = value, found \"{line}\"")));
+                continue;
+            };
+            let key = key.trim().trim_matches('"');
+            let value = match parse_value(value.trim()) {
+                Ok(v) => v,
+                Err(err) => {
+                    config.problems.push(problem(format!("{key}: {err}")));
+                    continue;
+                }
+            };
+            match (section.as_str(), key, value) {
+                ("general", "theme", Value::Text(t)) => match Theme::parse(&t) {
+                    Some(theme) => config.theme = theme,
+                    None => config.problems.push(problem(format!("theme: \"{t}\" is not system, light or dark"))),
+                },
+                ("general", "zoom", Value::Number(z)) if ZOOM_RANGE.contains(&(z as f32)) => config.zoom = z as f32,
+                ("general", "zoom", _) => config.problems.push(problem("zoom: a number from 0.5 to 3.0".to_string())),
+                ("keys", name, Value::Text(t)) => config.keys.push((name.to_string(), vec![t])),
+                ("keys", name, Value::List(list)) => config.keys.push((name.to_string(), list)),
+                ("keys", name, Value::Number(_)) => config.problems.push(problem(format!("{name}: keys are text, like \"Cmd+B\""))),
+                (section, key, _) => config.problems.push(problem(format!("unknown setting {key} in [{section}]"))),
+            }
+        }
+        config
+    }
+
+    pub fn set_theme(&mut self, theme: Theme) {
+        if self.theme != theme {
+            self.theme = theme;
+            self.set_value("general", "theme", &format!("\"{}\"", theme.key()));
+        }
+    }
+
+    pub fn set_zoom(&mut self, zoom: f32) {
+        let zoom = zoom.clamp(*ZOOM_RANGE.start(), *ZOOM_RANGE.end());
+        if self.zoom != zoom {
+            self.zoom = zoom;
+            self.set_value("general", "zoom", &format!("{zoom:.2}"));
+        }
+    }
+
+    fn set_value(&mut self, section: &str, key: &str, literal: &str) {
+        self.text = replace_value(&self.text, section, key, literal);
+        if let Some(file) = &self.file {
+            write_file(file, &self.text);
+            self.modified = modified(file);
+        }
+    }
+}
+
+#[derive(Debug, PartialEq)]
+enum Value {
+    Text(String),
+    Number(f64),
+    List(Vec<String>),
+}
+
+fn parse_value(value: &str) -> Result<Value, String> {
+    if value.starts_with('"') {
+        let (text, rest) = parse_string(value)?;
+        if !rest.trim().is_empty() {
+            return Err(format!("unexpected \"{}\" after the text", rest.trim()));
+        }
+        return Ok(Value::Text(text));
+    }
+    if let Some(inner) = value.strip_prefix('[') {
+        let mut items = Vec::new();
+        let mut rest = inner.trim_start();
+        loop {
+            if let Some(after) = rest.strip_prefix(']') {
+                if !after.trim().is_empty() {
+                    return Err("unexpected text after ]".to_string());
+                }
+                return Ok(Value::List(items));
+            }
+            if rest.is_empty() {
+                return Err("a list must end with ] on the same line".to_string());
+            }
+            let (item, after) = parse_string(rest)?;
+            items.push(item);
+            rest = after.trim_start();
+            rest = rest.strip_prefix(',').unwrap_or(rest).trim_start();
+        }
+    }
+    value.parse::<f64>().map(Value::Number).map_err(|_| format!("cannot read \"{value}\"; put text in quotes"))
+}
+
+/// A `"…"` string at the start of `text` (with `\"` and `\\`), and what follows it.
+fn parse_string(text: &str) -> Result<(String, &str), String> {
+    let body = text.strip_prefix('"').ok_or_else(|| format!("expected text in quotes, found \"{text}\""))?;
+    let mut out = String::new();
+    let mut chars = body.char_indices();
+    while let Some((i, c)) = chars.next() {
+        match c {
+            '"' => return Ok((out, &body[i + 1..])),
+            '\\' => match chars.next() {
+                Some((_, '"')) => out.push('"'),
+                Some((_, '\\')) => out.push('\\'),
+                _ => return Err("only \\\" and \\\\ are understood inside quotes".to_string()),
+            },
+            c => out.push(c),
+        }
+    }
+    Err("text in quotes is not closed".to_string())
+}
+
+/// The line without a `#` comment; a `#` inside quotes is kept.
+fn strip_comment(line: &str) -> &str {
+    let mut in_quotes = false;
+    let mut escaped = false;
+    for (i, c) in line.char_indices() {
+        match c {
+            '\\' if in_quotes && !escaped => {
+                escaped = true;
+                continue;
+            }
+            '"' if !escaped => in_quotes = !in_quotes,
+            '#' if !in_quotes => return &line[..i],
+            _ => {}
+        }
+        escaped = false;
+    }
+    line
+}
+
+/// `text` with `key = literal` in `[section]`: the existing line replaced,
+/// or a new line added under the section (and the section added if missing).
+fn replace_value(text: &str, section: &str, key: &str, literal: &str) -> String {
+    let new_line = format!("{key} = {literal}");
+    let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
+    let mut current = String::new();
+    let mut header = None;
+    for (i, line) in lines.iter().enumerate() {
+        let bare = strip_comment(line).trim();
+        if let Some(name) = bare.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
+            current = name.trim().to_string();
+            if current == section {
+                header = Some(i);
+            }
+            continue;
+        }
+        if current == section && bare.split_once('=').is_some_and(|(k, _)| k.trim() == key) {
+            lines[i] = new_line;
+            return lines.join("\n") + "\n";
+        }
+    }
+    match header {
+        Some(i) => lines.insert(i + 1, new_line),
+        None => {
+            if lines.last().is_some_and(|l| !l.trim().is_empty()) {
+                lines.push(String::new());
+            }
+            lines.push(format!("[{section}]"));
+            lines.push(new_line);
+        }
+    }
+    lines.join("\n") + "\n"
+}
+
+/// The new config file: every setting with its default and a comment.
+pub fn default_text(theme: Theme, mac: bool) -> String {
+    let mut out = String::from(
+        "# DoGit settings. DoGit reads this file again when its window comes to the\n\
+         # front, so changes apply without a restart. Delete a line to get its\n\
+         # default back; the keyboard shortcuts window (F1) lists any problems.\n\
+         \n\
+         [general]\n\
+         # \"system\" follows the operating system; or \"light\" or \"dark\".\n",
+    );
+    out += &format!("theme = \"{}\"\n", theme.key());
+    out += "# Size of everything; 1.0 is actual size (0.5 to 3.0).\nzoom = 1.0\n\n[keys]\n";
+    out += "# Modifiers: Cmd, Ctrl, Alt (Option) and Shift, joined with +, e.g. \"Cmd+Shift+F\".\n\
+            # Cmd is the Command key on macOS and Ctrl on Windows and Linux; Ctrl is\n\
+            # always the Control key. Several keys: [\"F5\", \"Cmd+R\"]; none: [].\n\
+            # Arrows, Page Up/Down, Home/End and Tab move around lists and are fixed.\n";
+    let width = Action::ALL.iter().map(|a| a.name().len()).max().unwrap_or(0);
+    for action in Action::ALL {
+        let keys = action.default_keys(mac);
+        let value = match keys.as_slice() {
+            [one] => format!("\"{one}\""),
+            many => format!("[{}]", many.iter().map(|k| format!("\"{k}\"")).collect::<Vec<_>>().join(", ")),
+        };
+        out += &format!("{:<width$} = {:<24} # {}\n", action.name(), value, action.description());
+    }
+    out
+}
+
+/// The theme saved in `settings.txt` before this file existed.
+fn old_theme(file: &Path) -> Theme {
+    let text = std::fs::read_to_string(file).unwrap_or_default();
+    text.lines().find_map(|l| l.strip_prefix("theme\t")).and_then(|v| Theme::parse(v.trim_end_matches('\r'))).unwrap_or_default()
+}
+
+fn modified(file: &Path) -> Option<SystemTime> {
+    std::fs::metadata(file).and_then(|m| m.modified()).ok()
+}
+
+/// Write to a temporary file, then rename, so a crash never leaves half a file.
+fn write_file(file: &Path, text: &str) {
+    if let Some(dir) = file.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let tmp = file.with_extension("toml.tmp");
+    if std::fs::write(&tmp, text).is_ok() {
+        let _ = std::fs::rename(&tmp, file);
+    }
+}
+
+/// Open `file` in the user's text editor.
+pub fn open_in_editor(file: &Path) -> std::io::Result<()> {
+    let mut command = if cfg!(target_os = "macos") {
+        let mut c = std::process::Command::new("open");
+        c.arg("-t");
+        c
+    } else if cfg!(windows) {
+        std::process::Command::new("notepad")
+    } else {
+        std::process::Command::new("xdg-open")
+    };
+    command.arg(file).spawn().map(|_| ())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::shortcuts::Keymap;
+
+    #[test]
+    fn default_file_reads_back_without_problems() {
+        for mac in [true, false] {
+            let config = Config::from_text(&default_text(Theme::Dark, mac));
+            assert!(config.problems.is_empty(), "{:?}", config.problems);
+            assert_eq!(config.theme, Theme::Dark);
+            assert_eq!(config.zoom, 1.0);
+            assert_eq!(config.keys.len(), Action::ALL.len());
+            let (_, problems) = Keymap::new(&config.keys, mac);
+            assert!(problems.is_empty(), "{problems:?}");
+        }
+        let pc = default_text(Theme::System, false);
+        assert!(pc.contains("\"Ctrl+Shift+F\"") && !pc.contains("Cmd+B\""));
+        assert!(default_text(Theme::System, true).contains("reload        = [\"F5\", \"Cmd+R\"]"));
+    }
+
+    #[test]
+    fn reads_values_lists_and_comments() {
+        let text = "[general]\ntheme = \"light\" # bright\nzoom = 1.25\n\n[keys]\nreload = [\"F5\", \"Cmd+R\",]\nfetch = \"Cmd+#\"\ncommit = []\n";
+        let config = Config::from_text(text);
+        assert!(config.problems.is_empty(), "{:?}", config.problems);
+        assert_eq!(config.theme, Theme::Light);
+        assert_eq!(config.zoom, 1.25);
+        assert_eq!(
+            config.keys,
+            vec![
+                ("reload".to_string(), vec!["F5".to_string(), "Cmd+R".to_string()]),
+                ("fetch".to_string(), vec!["Cmd+#".to_string()]),
+                ("commit".to_string(), vec![]),
+            ]
+        );
+    }
+
+    #[test]
+    fn reports_problems_with_line_numbers() {
+        let text = "[general]\ntheme = \"purple\"\nzoom = 9\nfont = 3\n[keys]\nfetch = Cmd+F\npull = [\"Cmd+L\"\njunk\n";
+        let config = Config::from_text(text);
+        assert_eq!(config.theme, Theme::System);
+        assert_eq!(config.zoom, 1.0);
+        let lines: Vec<&str> = config.problems.iter().map(|p| p.split(':').next().unwrap()).collect();
+        assert_eq!(lines, vec!["line 2", "line 3", "line 4", "line 6", "line 7", "line 8"], "{:?}", config.problems);
+    }
+
+    #[test]
+    fn changing_a_value_keeps_the_rest_of_the_file() {
+        let text = "# mine\n[general]\ntheme = \"dark\"  # keep me? no, the line is replaced\n\n[keys]\nfetch = \"Cmd+G\" # mine\n";
+        let replaced = replace_value(text, "general", "theme", "\"light\"");
+        assert_eq!(replaced, "# mine\n[general]\ntheme = \"light\"\n\n[keys]\nfetch = \"Cmd+G\" # mine\n");
+        let added = replace_value(&replaced, "general", "zoom", "1.10");
+        assert!(added.contains("[general]\nzoom = 1.10\ntheme = \"light\""));
+        let new_section = replace_value("[keys]\n", "general", "zoom", "2.00");
+        assert_eq!(new_section, "[keys]\n\n[general]\nzoom = 2.00\n");
+    }
+
+    #[test]
+    fn creates_saves_and_notices_changes() {
+        let tmp = crate::worktree::tests_support::temp_dir();
+        let file = tmp.0.join("DoGit").join("config.toml");
+        write_file(&file, &default_text(Theme::System, true));
+        let mut config = Config::load_file(file.clone());
+        config.set_theme(Theme::Light);
+        config.set_zoom(1.5);
+        assert!(!config.reload_if_changed(), "own writes are not changes");
+        let again = Config::load_file(file.clone());
+        assert_eq!((again.theme, again.zoom), (Theme::Light, 1.5));
+        assert!(again.problems.is_empty(), "{:?}", again.problems);
+
+        // An edit made outside the app is picked up.
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        let edited = std::fs::read_to_string(&file).unwrap().replace("theme = \"light\"", "theme = \"dark\"");
+        std::fs::write(&file, edited).unwrap();
+        let later = SystemTime::now() + std::time::Duration::from_secs(2);
+        let _ = std::fs::File::options().write(true).open(&file).and_then(|f| f.set_modified(later));
+        assert!(config.reload_if_changed());
+        assert_eq!(config.theme, Theme::Dark);
+    }
+
+    #[test]
+    fn migrates_the_old_theme() {
+        let tmp = crate::worktree::tests_support::temp_dir();
+        let old = tmp.0.join("settings.txt");
+        std::fs::write(&old, "theme\tdark\n").unwrap();
+        assert_eq!(old_theme(&old), Theme::Dark);
+        assert_eq!(old_theme(&tmp.0.join("missing.txt")), Theme::System);
+    }
+}

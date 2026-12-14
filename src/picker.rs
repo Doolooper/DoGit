@@ -106,19 +106,6 @@ pub fn highlighted(text: &str, highlight: &[usize], font: &FontId, color: Color3
     job
 }
 
-/// Scroll offset that brings `row` into a view of `view_height` currently at `offset`, if it is outside.
-pub fn scroll_into_view(row: usize, offset: f32, view_height: f32) -> Option<f32> {
-    let top = row as f32 * ROW_HEIGHT;
-    let bottom = top + ROW_HEIGHT;
-    if top < offset {
-        Some(top)
-    } else if bottom > offset + view_height {
-        Some(bottom - view_height)
-    } else {
-        None
-    }
-}
-
 /// A small filled triangle pointing down (`down`) or right. Drawn instead of a
 /// font character, because not every system font has the arrow glyphs.
 pub fn paint_arrow(painter: &egui::Painter, center: Pos2, size: f32, down: bool, color: Color32) {
@@ -164,13 +151,6 @@ mod tests {
         let page_down = Keys { step: 10, ..Default::default() };
         assert_eq!(move_selection(1, 6, &page_down, selectable), 5);
         assert_eq!(move_selection(9, 0, &down, selectable), 0);
-    }
-
-    #[test]
-    fn scrolls_only_when_needed() {
-        assert_eq!(scroll_into_view(0, 48.0, 240.0), Some(0.0));
-        assert_eq!(scroll_into_view(3, 0.0, 240.0), None);
-        assert_eq!(scroll_into_view(20, 0.0, 240.0), Some(21.0 * ROW_HEIGHT - 240.0));
     }
 }
 

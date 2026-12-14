@@ -120,7 +120,8 @@ impl RepoPicker {
         self.reveal = true;
     }
 
-    pub fn show(&mut self, ctx: &egui::Context, current: Option<&Path>) -> Option<RepoEvent> {
+    /// `shortcut` is the key that opens this window, shown in its corner.
+    pub fn show(&mut self, ctx: &egui::Context, current: Option<&Path>, shortcut: Option<String>) -> Option<RepoEvent> {
         if !self.open {
             return None;
         }
@@ -175,7 +176,9 @@ impl RepoPicker {
                             Err(err) => self.error = Some(err),
                         }
                     }
-                    ui.weak(cmd("O"));
+                    if let Some(key) = &shortcut {
+                        ui.weak(key);
+                    }
                 });
             });
             ui.add_space(4.0);
@@ -269,7 +272,7 @@ impl RepoPicker {
         let mut scroll = ScrollArea::vertical().auto_shrink([false, true]).max_height(height);
         if self.reveal {
             self.reveal = false;
-            if let Some(offset) = selected.and_then(|i| picker::scroll_into_view(i, self.scroll_offset, height)) {
+            if let Some(offset) = selected.and_then(|i| crate::nav::scroll_into_view(i, ROW_HEIGHT, self.scroll_offset, height)) {
                 scroll = scroll.vertical_scroll_offset(offset);
             }
         }
