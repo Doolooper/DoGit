@@ -112,3 +112,7 @@ keep the binary small.
 
 Early and in active development. Used on Windows and macOS; Linux is
 supported by the code but not tested yet.
+
+## License
+
+[MIT](LICENSE)
