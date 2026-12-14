@@ -26,6 +26,7 @@ UI-free modules:
 |---|---|---|
 | `src/git.rs` | Opening a repo, reading refs and history into plain structs (`RepoData`, `CommitInfo`, `RefInfo`), time formatting | No |
 | `src/graph.rs` | Commit graph lane layout: per-row lane and line segments (`GraphRow`, `Segment`) | No |
+| `src/diff.rs` | Changed files of a commit (`FileChange`) and line diffs with context (`FileDiff`, `DiffLine`) | No |
 | `src/app.rs` | egui panels, list virtualization, painting the graph and badges | Yes (egui only) |
 | `src/main.rs` | Window setup, command-line argument | Yes (eframe only) |
 
@@ -43,10 +44,19 @@ Status: ✅ done · 🔄 in progress · ⬜ not started
    `ScrollArea::show_rows` draws only the visible rows. The graph layout is
    computed once per load in `graph.rs`. Branch and tag badges sit before the
    summary. Clicking a branch or tag jumps to its commit.
-3. ⬜ **Commit details: changed files and diff.**
-   Details panel already shows hash, author, date, parents (clickable) and
-   message. Still to do: file list from `gix` tree diff, a diff view with
-   add/remove colouring, then syntax highlighting (`egui_extras` + `syntect`).
+3. 🔄 **Commit details: changed files and diff.**
+   Done: details panel with hash, author, date, parents (clickable) and
+   message; changed-files list (A/M/D/R/C, renames detected as `git diff`
+   does, merges compared with their first parent); diff panel under the
+   history with line numbers, add/remove colouring and 3 lines of context,
+   virtualized and horizontally scrollable. Binary, very large (> 20 MB) and
+   submodule changes show a note instead of lines. File list and diff load
+   on background threads (`Job` in `app.rs`); the diff logic is UI-free in
+   `src/diff.rs` with unit tests. Measured: the slowest of the newest 50
+   commits in a 251k-commit repo lists and diffs all its files in ~80 ms.
+   Still to do: syntax highlighting (`egui_extras` + `syntect`), per-file
+   +/− counts in the file list, side-by-side view, word-level highlights
+   within changed lines.
 4. ⬜ **Working copy: status, stage/unstage, commit.**
    Status via `gix` (`repo.status()`), staging and committing via the `git` CLI.
 5. ⬜ **Fetch, pull, push.**
@@ -54,7 +64,9 @@ Status: ✅ done · 🔄 in progress · ⬜ not started
 6. ⬜ **Polish.** Search/filter in history, keyboard navigation, remember
    recent repositories, a native folder picker, settings, app icon.
 7. ⬜ **Size pass.** Trim `gix` and `eframe` default features to what we use,
-   then measure the release binary again. First release build: 11.4 MB.
+   then measure the release binary again. First release build: 11.4 MB;
+   13.0 MB after adding diffs. Memory use is also high (about 275 MB for a
+   tiny repo), probably the graphics backend; check that too.
 8. ⬜ **Speed pass for very large repos.** Measured on a 251k-commit repo
    (472 remote branches, 244 graph lanes): history load 2.2 s, graph layout
    0.55 s. Ideas: stream commits to the UI in batches, decode only the summary
@@ -84,7 +96,8 @@ API; check them against the version you pin.
 | `scroll_to_row` + `vertical_scroll_offset` | `UniformListScrollHandle::scroll_to_item` |
 | Painting graph lines and dots with `Painter` | `canvas(...)` element per row, painting paths with `window.paint_path` / `PathBuilder` |
 | Badges via `layout_no_wrap` + `rect_filled` | Small `div()` with background, rounded corners and text |
-| Background thread + `mpsc` + `request_repaint_after` | `cx.background_spawn(...)` then update the entity and `cx.notify()` |
+| Background thread + `mpsc` + `request_repaint_after` (`Job<K, T>` in `app.rs`) | `cx.background_spawn(...)` then update the entity and `cx.notify()`; keep the key check so stale results are dropped |
+| Diff rows painted with `Painter` in `ScrollArea::both().show_rows` | `uniform_list` of rows, each a `div()` with background and two number columns; horizontal scroll on the list container |
 | `TextEdit::singleline` path box | `gpui-component` `Input` (GPUI has no built-in text input) |
 | `CollapsingHeader` sections | `gpui-component` `Accordion`/tree, or own toggle state |
 | Immediate-mode "redraw every frame" | Re-render on `cx.notify()` only; keep state in entities |

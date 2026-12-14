@@ -10,6 +10,7 @@ use eframe::egui::{
 };
 use gix::ObjectId;
 
+use crate::diff::{self, ChangeKind, FileChange, FileDiff, LineKind};
 use crate::git::{self, RefKind, RepoData};
 use crate::graph::{self, GraphRow, Y};
 
@@ -46,12 +47,61 @@ enum State {
     Failed(String),
 }
 
+/// Work running on a background thread, tagged with what it was started for.
+struct Job<K, T> {
+    key: K,
+    state: JobState<T>,
+}
+
+enum JobState<T> {
+    Running(Receiver<anyhow::Result<T>>),
+    Done(T),
+    Failed(String),
+}
+
+impl<K, T: Send + 'static> Job<K, T> {
+    fn spawn(key: K, work: impl FnOnce() -> anyhow::Result<T> + Send + 'static) -> Self {
+        let (tx, rx) = channel();
+        std::thread::spawn(move || {
+            // The receiver is gone if the user moved on meanwhile.
+            let _ = tx.send(work());
+        });
+        Self { key, state: JobState::Running(rx) }
+    }
+
+    fn poll(&mut self, ctx: &egui::Context) {
+        if let JobState::Running(rx) = &self.state {
+            match rx.try_recv() {
+                Ok(Ok(value)) => self.state = JobState::Done(value),
+                Ok(Err(err)) => self.state = JobState::Failed(format!("{err:#}")),
+                Err(std::sync::mpsc::TryRecvError::Empty) => ctx.request_repaint_after(Duration::from_millis(30)),
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.state = JobState::Failed("background work stopped unexpectedly".into());
+                }
+            }
+        }
+    }
+
+    fn done(&self) -> Option<&T> {
+        match &self.state {
+            JobState::Done(value) => Some(value),
+            _ => None,
+        }
+    }
+}
+
 pub struct DoGitApp {
     path_input: String,
     state: State,
     selected: Option<ObjectId>,
     /// Row to bring into view on the next frame.
     scroll_to_row: Option<usize>,
+    /// Changed files of the selected commit.
+    changes: Option<Job<ObjectId, Vec<FileChange>>>,
+    /// Index into the changed files.
+    selected_file: Option<usize>,
+    /// Diff of the selected file, keyed by (commit, file index).
+    file_diff: Option<Job<(ObjectId, usize), FileDiff>>,
 }
 
 impl DoGitApp {
@@ -61,6 +111,9 @@ impl DoGitApp {
             state: State::Empty,
             selected: None,
             scroll_to_row: None,
+            changes: None,
+            selected_file: None,
+            file_diff: None,
         };
         if let Some(path) = initial_path {
             app.path_input = path.display().to_string();
@@ -85,6 +138,52 @@ impl DoGitApp {
         self.state = State::Loading { path, rx };
         self.selected = None;
         self.scroll_to_row = None;
+        self.changes = None;
+        self.selected_file = None;
+        self.file_diff = None;
+    }
+
+    /// Start or finish loading the changed files and the file diff so they
+    /// always match the current selection.
+    fn sync_changes(&mut self, ctx: &egui::Context) {
+        let State::Ready(loaded) = &self.state else {
+            return;
+        };
+        let Some(commit) = self.selected else {
+            self.changes = None;
+            self.file_diff = None;
+            return;
+        };
+
+        if self.changes.as_ref().is_none_or(|job| job.key != commit) {
+            let handle = loaded.repo.handle.clone();
+            self.changes = Some(Job::spawn(commit, move || {
+                diff::commit_changes(&handle.to_thread_local(), commit)
+            }));
+            self.selected_file = None;
+            self.file_diff = None;
+        }
+        let changes = self.changes.as_mut().expect("set above");
+        changes.poll(ctx);
+        let Some(files) = changes.done() else {
+            return;
+        };
+
+        if self.selected_file.is_none() && !files.is_empty() {
+            self.selected_file = Some(0);
+        }
+        let Some(file_index) = self.selected_file else {
+            return;
+        };
+        let key = (commit, file_index);
+        if self.file_diff.as_ref().is_none_or(|job| job.key != key) {
+            let handle = loaded.repo.handle.clone();
+            let file = files[file_index].clone();
+            self.file_diff = Some(Job::spawn(key, move || diff::file_diff(&handle.to_thread_local(), &file)));
+        }
+        if let Some(job) = self.file_diff.as_mut() {
+            job.poll(ctx);
+        }
     }
 
     fn poll_loading(&mut self, ctx: &egui::Context) {
@@ -291,6 +390,7 @@ impl DoGitApp {
         };
         let commit = &loaded.repo.commits[row];
         let mut clicked_parent = None;
+        let mut clicked_file = None;
         ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
             ui.heading(&commit.summary);
             ui.add_space(6.0);
@@ -317,26 +417,188 @@ impl DoGitApp {
             ui.separator();
             ui.label(commit.message.trim_end());
             ui.add_space(8.0);
-            ui.weak("Changed files and diff come next (step 3).");
+            ui.separator();
+
+            match self.changes.as_ref().map(|job| &job.state) {
+                None | Some(JobState::Running(_)) => {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.weak("Finding changed files…");
+                    });
+                }
+                Some(JobState::Failed(err)) => {
+                    ui.colored_label(ui.visuals().error_fg_color, err);
+                }
+                Some(JobState::Done(files)) => {
+                    let mut title = format!("Changed files ({})", files.len());
+                    if commit.parents.len() > 1 {
+                        title.push_str(" · compared with first parent");
+                    }
+                    ui.strong(title);
+                    if files.is_empty() {
+                        ui.weak("No file changes.");
+                    }
+                    for (i, file) in files.iter().enumerate() {
+                        let selected = self.selected_file == Some(i);
+                        let response = ui
+                            .horizontal(|ui| {
+                                ui.colored_label(change_color(file.kind), egui::RichText::new(file.kind.letter()).monospace());
+                                let name = match &file.old_path {
+                                    Some(old) => format!("{old} → {}", file.path),
+                                    None => file.path.clone(),
+                                };
+                                ui.selectable_label(selected, name)
+                            })
+                            .inner;
+                        if response.clicked() {
+                            clicked_file = Some(i);
+                        }
+                    }
+                }
+            }
         });
         if let Some(parent) = clicked_parent {
             self.select(parent);
         }
+        if let Some(i) = clicked_file {
+            self.selected_file = Some(i);
+        }
+    }
+
+    fn diff_view(&mut self, ui: &mut egui::Ui) {
+        let files = self.changes.as_ref().and_then(Job::done);
+        let (Some(files), Some(i)) = (files, self.selected_file) else {
+            ui.weak("Select a commit and a file to see its diff.");
+            return;
+        };
+        let file = &files[i];
+
+        ui.horizontal(|ui| {
+            ui.colored_label(change_color(file.kind), egui::RichText::new(file.kind.letter()).monospace().strong());
+            match &file.old_path {
+                Some(old) => ui.strong(format!("{old} → {}", file.path)),
+                None => ui.strong(&file.path),
+            };
+            if let Some(diff) = self.file_diff.as_ref().and_then(Job::done)
+                && diff.note.is_none()
+            {
+                ui.colored_label(change_color(ChangeKind::Added), format!("+{}", diff.additions));
+                ui.colored_label(change_color(ChangeKind::Deleted), format!("−{}", diff.deletions));
+            }
+        });
+        ui.separator();
+
+        let diff = match self.file_diff.as_ref().map(|job| &job.state) {
+            None | Some(JobState::Running(_)) => {
+                ui.spinner();
+                return;
+            }
+            Some(JobState::Failed(err)) => {
+                ui.colored_label(ui.visuals().error_fg_color, err);
+                return;
+            }
+            Some(JobState::Done(diff)) => diff,
+        };
+        if let Some(note) = &diff.note {
+            ui.weak(note);
+            return;
+        }
+
+        let font = FontId::monospace(12.5);
+        let char_width = ui.painter().layout_no_wrap("0".repeat(10), font.clone(), Color32::WHITE).size().x / 10.0;
+        let last_number = diff.lines.iter().filter_map(|l| l.old_no.max(l.new_no)).max().unwrap_or(1);
+        let number_width = (last_number.to_string().len() as f32 + 1.0) * char_width;
+        let text_x = number_width * 2.0 + char_width * 3.0;
+        let content_width = text_x + (diff.max_chars as f32 + 2.0) * char_width;
+
+        let visuals = ui.visuals();
+        let text_color = visuals.text_color();
+        let weak_color = visuals.weak_text_color();
+        let row_height = ROW_HEIGHT - 4.0;
+
+        ui.spacing_mut().item_spacing.y = 0.0;
+        ScrollArea::both()
+            .auto_shrink(false)
+            .id_salt(("diff", self.selected, i))
+            .show_rows(ui, row_height, diff.lines.len(), |ui, range| {
+                let width = content_width.max(ui.available_width());
+                ui.set_min_width(width);
+                for line in &diff.lines[range] {
+                    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, row_height), Sense::hover());
+                    let painter = ui.painter_at(rect);
+                    let (background, marker) = match line.kind {
+                        LineKind::Added => (Some(Color32::from_rgba_unmultiplied(46, 160, 67, 45)), "+"),
+                        LineKind::Removed => (Some(Color32::from_rgba_unmultiplied(248, 81, 73, 45)), "-"),
+                        LineKind::Hunk => (Some(Color32::from_rgba_unmultiplied(56, 139, 253, 30)), ""),
+                        LineKind::Context => (None, " "),
+                    };
+                    if let Some(fill) = background {
+                        painter.rect_filled(rect, CornerRadius::ZERO, fill);
+                    }
+                    let cy = rect.center().y;
+                    let left = rect.left();
+                    for (number, right) in [(line.old_no, left + number_width), (line.new_no, left + number_width * 2.0)] {
+                        if let Some(n) = number {
+                            painter.text(Pos2::new(right, cy), Align2::RIGHT_CENTER, n.to_string(), font.clone(), weak_color);
+                        }
+                    }
+                    painter.text(
+                        Pos2::new(left + number_width * 2.0 + char_width, cy),
+                        Align2::LEFT_CENTER,
+                        marker,
+                        font.clone(),
+                        weak_color,
+                    );
+                    let color = if line.kind == LineKind::Hunk { weak_color } else { text_color };
+                    painter.text(Pos2::new(left + text_x, cy), Align2::LEFT_CENTER, &line.text, font.clone(), color);
+                }
+            });
     }
 }
 
 impl eframe::App for DoGitApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.poll_loading(ui.ctx());
+        self.sync_changes(ui.ctx());
 
         Panel::top("toolbar").show(ui, |ui| {
             ui.add_space(4.0);
             self.toolbar(ui);
             ui.add_space(4.0);
         });
-        Panel::left("refs").resizable(true).default_size(220.0).show(ui, |ui| self.sidebar(ui));
-        Panel::right("details").resizable(true).default_size(360.0).show(ui, |ui| self.details(ui));
+        // egui stores a resizable panel's size from the area its content used,
+        // so each panel claims its full area first. Otherwise short content
+        // (a spinner while loading) would shrink the panel the user resized.
+        Panel::left("refs").resizable(true).default_size(220.0).show(ui, |ui| {
+            fill_panel(ui);
+            self.sidebar(ui);
+        });
+        Panel::right("details").resizable(true).default_size(360.0).show(ui, |ui| {
+            fill_panel(ui);
+            self.details(ui);
+        });
+        if matches!(self.state, State::Ready(_)) {
+            Panel::bottom("diff").resizable(true).default_size(340.0).show(ui, |ui| {
+                fill_panel(ui);
+                self.diff_view(ui);
+            });
+        }
         egui::CentralPanel::default_margins().show(ui, |ui| self.history(ui));
+    }
+}
+
+/// Mark the whole panel as used, so its size is kept whatever the content.
+fn fill_panel(ui: &mut egui::Ui) {
+    let full = ui.max_rect();
+    ui.expand_to_include_rect(full);
+}
+
+fn change_color(kind: ChangeKind) -> Color32 {
+    match kind {
+        ChangeKind::Added => Color32::from_rgb(0x3f, 0xb9, 0x50),
+        ChangeKind::Deleted => Color32::from_rgb(0xf8, 0x51, 0x49),
+        ChangeKind::Modified => Color32::from_rgb(0xd2, 0x99, 0x22),
+        ChangeKind::Renamed | ChangeKind::Copied => Color32::from_rgb(0x4c, 0x9a, 0xff),
     }
 }
 

@@ -12,6 +12,8 @@ use gix::bstr::ByteSlice;
 
 /// Everything the UI needs to show one repository.
 pub struct RepoData {
+    /// Handle for later reads (diffs) from any thread.
+    pub handle: gix::ThreadSafeRepository,
     /// The working tree (or the `.git` folder for a bare repository).
     pub path: PathBuf,
     /// Short name of the checked-out branch, or `None` when HEAD is detached.
@@ -147,6 +149,7 @@ pub fn load(path: &Path) -> Result<RepoData> {
     let index_of = commits.iter().enumerate().map(|(i, c)| (c.id, i)).collect();
 
     Ok(RepoData {
+        handle: repo.clone().into_sync(),
         path: repo_path,
         head_branch,
         head_id,
@@ -226,6 +229,23 @@ mod tests {
             println!("  {} {} | {} | {}", c.id.to_hex_with_len(8), format_time(c.time_seconds, c.time_offset), c.author_name, c.summary);
         }
         assert!(!repo.commits.is_empty());
+
+        // Diff the newest commits and report the slowest one.
+        let handle = repo.handle.to_thread_local();
+        let mut slowest = (std::time::Duration::ZERO, String::new());
+        for c in repo.commits.iter().take(50) {
+            let start = std::time::Instant::now();
+            let files = crate::diff::commit_changes(&handle, c.id).unwrap();
+            let mut lines = 0;
+            for f in &files {
+                lines += crate::diff::file_diff(&handle, f).unwrap().lines.len();
+            }
+            let took = start.elapsed();
+            if took > slowest.0 {
+                slowest = (took, format!("{} ({} files, {} diff lines)", c.id.to_hex_with_len(8), files.len(), lines));
+            }
+        }
+        println!("  slowest full diff of the newest 50 commits: {:?} for {}", slowest.0, slowest.1);
     }
 
     #[test]

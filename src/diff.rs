@@ -1,0 +1,351 @@
+//! Changed files of a commit and line diffs of single files.
+//!
+//! Like `git.rs` and `graph.rs`, this module has no UI code: it produces plain
+//! data (`FileChange`, `FileDiff`) for any front end to draw.
+
+use anyhow::{Context, Result};
+use gix::ObjectId;
+use gix::bstr::ByteSlice;
+use gix::diff::blob::{Algorithm, Diff, InternedInput, sources::byte_lines};
+use gix::object::tree::diff::ChangeDetached;
+
+/// Lines of unchanged text shown around each change, like `git diff`.
+pub const CONTEXT_LINES: u32 = 3;
+/// Files larger than this are not diffed.
+const MAX_DIFF_BYTES: usize = 20 * 1024 * 1024;
+/// Git treats a file as binary when it has a NUL byte in its first 8000 bytes.
+const BINARY_PROBE_BYTES: usize = 8000;
+const TAB: &str = "    ";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChangeKind {
+    Added,
+    Deleted,
+    Modified,
+    Renamed,
+    Copied,
+}
+
+impl ChangeKind {
+    /// One-letter code as in `git status --short`.
+    pub fn letter(self) -> &'static str {
+        match self {
+            ChangeKind::Added => "A",
+            ChangeKind::Deleted => "D",
+            ChangeKind::Modified => "M",
+            ChangeKind::Renamed => "R",
+            ChangeKind::Copied => "C",
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct FileChange {
+    pub kind: ChangeKind,
+    /// Path after the change (or the deleted path for deletions).
+    pub path: String,
+    /// Path before a rename or copy.
+    pub old_path: Option<String>,
+    pub old_id: Option<ObjectId>,
+    pub new_id: Option<ObjectId>,
+    /// A submodule commit pointer rather than a file.
+    pub is_submodule: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LineKind {
+    /// `@@ -a,b +c,d @@` header of a hunk.
+    Hunk,
+    Context,
+    Added,
+    Removed,
+}
+
+#[derive(Clone, Debug)]
+pub struct DiffLine {
+    pub kind: LineKind,
+    /// 1-based line number in the old file.
+    pub old_no: Option<u32>,
+    /// 1-based line number in the new file.
+    pub new_no: Option<u32>,
+    pub text: String,
+}
+
+#[derive(Debug, Default)]
+pub struct FileDiff {
+    pub lines: Vec<DiffLine>,
+    pub additions: u32,
+    pub deletions: u32,
+    /// Length in characters of the longest line, for the horizontal scroll width.
+    pub max_chars: usize,
+    /// Set instead of `lines` when the file can't be shown as text.
+    pub note: Option<String>,
+}
+
+/// Files changed by `commit` compared with its first parent (or with an empty
+/// tree for a root commit). Renames are detected as `git diff` does by default.
+pub fn commit_changes(repo: &gix::Repository, commit: ObjectId) -> Result<Vec<FileChange>> {
+    let commit = repo.find_commit(commit).context("commit not found")?;
+    let new_tree = commit.tree()?;
+    let old_tree = match commit.parent_ids().next() {
+        Some(parent) => Some(repo.find_commit(parent)?.tree()?),
+        None => None,
+    };
+    let changes = repo.diff_tree_to_tree(old_tree.as_ref(), Some(&new_tree), None)?;
+
+    let mut files: Vec<FileChange> = changes.into_iter().filter_map(file_change).collect();
+    files.sort_by(|a, b| a.path.cmp(&b.path));
+    Ok(files)
+}
+
+fn file_change(change: ChangeDetached) -> Option<FileChange> {
+    let path = |p: &gix::bstr::BString| p.to_str_lossy().into_owned();
+    let file = match change {
+        ChangeDetached::Addition { location, entry_mode, id, .. } => {
+            if entry_mode.is_tree() {
+                return None;
+            }
+            FileChange {
+                kind: ChangeKind::Added,
+                path: path(&location),
+                old_path: None,
+                old_id: None,
+                new_id: Some(id),
+                is_submodule: entry_mode.is_commit(),
+            }
+        }
+        ChangeDetached::Deletion { location, entry_mode, id, .. } => {
+            if entry_mode.is_tree() {
+                return None;
+            }
+            FileChange {
+                kind: ChangeKind::Deleted,
+                path: path(&location),
+                old_path: None,
+                old_id: Some(id),
+                new_id: None,
+                is_submodule: entry_mode.is_commit(),
+            }
+        }
+        ChangeDetached::Modification { location, entry_mode, previous_id, id, .. } => {
+            if entry_mode.is_tree() {
+                return None;
+            }
+            FileChange {
+                kind: ChangeKind::Modified,
+                path: path(&location),
+                old_path: None,
+                old_id: Some(previous_id),
+                new_id: Some(id),
+                is_submodule: entry_mode.is_commit(),
+            }
+        }
+        ChangeDetached::Rewrite { source_location, source_id, location, entry_mode, id, copy, .. } => {
+            if entry_mode.is_tree() {
+                return None;
+            }
+            FileChange {
+                kind: if copy { ChangeKind::Copied } else { ChangeKind::Renamed },
+                path: path(&location),
+                old_path: Some(path(&source_location)),
+                old_id: Some(source_id),
+                new_id: Some(id),
+                is_submodule: entry_mode.is_commit(),
+            }
+        }
+    };
+    Some(file)
+}
+
+/// Line diff of one changed file.
+pub fn file_diff(repo: &gix::Repository, change: &FileChange) -> Result<FileDiff> {
+    if change.is_submodule {
+        let describe = |id: Option<ObjectId>| id.map_or("(none)".to_string(), |id| id.to_hex_with_len(10).to_string());
+        return Ok(note(format!(
+            "Submodule pointer changed: {} → {}",
+            describe(change.old_id),
+            describe(change.new_id)
+        )));
+    }
+    let read = |id: Option<ObjectId>| -> Result<Vec<u8>> {
+        match id {
+            Some(id) => Ok(repo.find_blob(id)?.detach().data),
+            None => Ok(Vec::new()),
+        }
+    };
+    let old = read(change.old_id)?;
+    let new = read(change.new_id)?;
+    Ok(diff_bytes(&old, &new))
+}
+
+/// Line diff of two file contents with `CONTEXT_LINES` lines of context.
+pub fn diff_bytes(old: &[u8], new: &[u8]) -> FileDiff {
+    if old.len() > MAX_DIFF_BYTES || new.len() > MAX_DIFF_BYTES {
+        return note("File is too large to show a diff.".into());
+    }
+    if is_binary(old) || is_binary(new) {
+        return note("Binary file changed.".into());
+    }
+    if old == new {
+        return note("No content changes (mode or rename only).".into());
+    }
+
+    let input = InternedInput::new(byte_lines(old), byte_lines(new));
+    let mut diff = Diff::compute(Algorithm::Histogram, &input);
+    diff.postprocess_lines(&input);
+    let hunks: Vec<_> = diff.hunks().collect();
+
+    let before_len = input.before.len() as u32;
+    let line_text = |token| clean_line(input.interner[token]);
+
+    let mut out = FileDiff { additions: diff.count_additions(), deletions: diff.count_removals(), ..FileDiff::default() };
+
+    // Group hunks whose context would touch or overlap, as `git diff` does.
+    let mut groups: Vec<std::ops::Range<usize>> = Vec::new();
+    for (i, hunk) in hunks.iter().enumerate() {
+        match groups.last_mut() {
+            Some(group) if hunk.before.start - hunks[group.end - 1].before.end <= 2 * CONTEXT_LINES => group.end = i + 1,
+            _ => groups.push(i..i + 1),
+        }
+    }
+
+    for group in groups {
+        let first = &hunks[group.start];
+        let last = &hunks[group.end - 1];
+        let start_before = first.before.start.saturating_sub(CONTEXT_LINES);
+        let start_after = first.after.start - (first.before.start - start_before);
+        let end_before = (last.before.end + CONTEXT_LINES).min(before_len);
+        let end_after = last.after.end + (end_before - last.before.end);
+
+        out.lines.push(DiffLine {
+            kind: LineKind::Hunk,
+            old_no: None,
+            new_no: None,
+            text: format!(
+                "@@ -{} +{} @@",
+                range_label(start_before, end_before),
+                range_label(start_after, end_after)
+            ),
+        });
+
+        let (mut b, mut a) = (start_before, start_after);
+        for hunk in &hunks[group] {
+            while b < hunk.before.start {
+                out.lines.push(DiffLine {
+                    kind: LineKind::Context,
+                    old_no: Some(b + 1),
+                    new_no: Some(a + 1),
+                    text: line_text(input.before[b as usize]),
+                });
+                b += 1;
+                a += 1;
+            }
+            for i in hunk.before.clone() {
+                out.lines.push(DiffLine {
+                    kind: LineKind::Removed,
+                    old_no: Some(i + 1),
+                    new_no: None,
+                    text: line_text(input.before[i as usize]),
+                });
+            }
+            for i in hunk.after.clone() {
+                out.lines.push(DiffLine {
+                    kind: LineKind::Added,
+                    old_no: None,
+                    new_no: Some(i + 1),
+                    text: line_text(input.after[i as usize]),
+                });
+            }
+            b = hunk.before.end;
+            a = hunk.after.end;
+        }
+        while b < end_before {
+            out.lines.push(DiffLine {
+                kind: LineKind::Context,
+                old_no: Some(b + 1),
+                new_no: Some(a + 1),
+                text: line_text(input.before[b as usize]),
+            });
+            b += 1;
+            a += 1;
+        }
+    }
+
+    out.max_chars = out.lines.iter().map(|l| l.text.chars().count()).max().unwrap_or(0);
+    out
+}
+
+fn note(text: String) -> FileDiff {
+    FileDiff { note: Some(text), ..FileDiff::default() }
+}
+
+fn is_binary(data: &[u8]) -> bool {
+    data[..data.len().min(BINARY_PROBE_BYTES)].contains(&0)
+}
+
+/// `start,count` in 1-based numbers as in a unified diff header.
+fn range_label(start: u32, end: u32) -> String {
+    let count = end - start;
+    let first = if count == 0 { start } else { start + 1 };
+    format!("{first},{count}")
+}
+
+/// Drop the line ending and expand tabs for display.
+fn clean_line(line: &[u8]) -> String {
+    let line = line.strip_suffix(b"\n").unwrap_or(line);
+    let line = line.strip_suffix(b"\r").unwrap_or(line);
+    line.to_str_lossy().replace('\t', TAB)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn kinds(diff: &FileDiff) -> String {
+        diff.lines
+            .iter()
+            .map(|l| match l.kind {
+                LineKind::Hunk => '@',
+                LineKind::Context => ' ',
+                LineKind::Added => '+',
+                LineKind::Removed => '-',
+            })
+            .collect()
+    }
+
+    #[test]
+    fn single_change_gets_context_and_numbers() {
+        let old = b"1\n2\n3\n4\n5\n6\n7\n8\n9\n";
+        let new = b"1\n2\n3\n4\nfive\n6\n7\n8\n9\n";
+        let diff = diff_bytes(old, new);
+        assert_eq!(kinds(&diff), "@   -+   ");
+        assert_eq!(diff.lines[0].text, "@@ -2,7 +2,7 @@");
+        assert_eq!((diff.additions, diff.deletions), (1, 1));
+        let removed = &diff.lines[4];
+        assert_eq!((removed.old_no, removed.new_no, removed.text.as_str()), (Some(5), None, "5"));
+        let added = &diff.lines[5];
+        assert_eq!((added.old_no, added.new_no, added.text.as_str()), (None, Some(5), "five"));
+    }
+
+    #[test]
+    fn distant_changes_make_two_hunks() {
+        let old: String = (1..=30).map(|i| format!("{i}\n")).collect();
+        let new = old.replace("\n3\n", "\nthree\n").replace("\n27\n", "\ntwenty-seven\n");
+        let diff = diff_bytes(old.as_bytes(), new.as_bytes());
+        assert_eq!(diff.lines.iter().filter(|l| l.kind == LineKind::Hunk).count(), 2);
+    }
+
+    #[test]
+    fn new_file_is_all_additions() {
+        let diff = diff_bytes(b"", b"a\r\n\tb\n");
+        assert_eq!(kinds(&diff), "@++");
+        assert_eq!(diff.lines[0].text, "@@ -0,0 +1,2 @@");
+        assert_eq!(diff.lines[2].text, "    b");
+    }
+
+    #[test]
+    fn binary_and_identical_files_get_a_note() {
+        assert!(diff_bytes(b"a\0b", b"c").note.is_some());
+        assert!(diff_bytes(b"same\n", b"same\n").note.is_some());
+    }
+}
