@@ -60,17 +60,31 @@ pub struct RefLabel {
     pub kind: RefKind,
 }
 
+/// What the history list shows of a commit. The full message and the author's
+/// email are read when a commit is selected (`commit_text`), to save memory.
 pub struct CommitInfo {
     pub id: ObjectId,
     pub parents: Vec<ObjectId>,
     pub summary: String,
-    pub message: String,
     pub author_name: String,
-    pub author_email: String,
     /// Author time, seconds since the Unix epoch.
     pub time_seconds: i64,
     /// Author's UTC offset in seconds.
     pub time_offset: i32,
+}
+
+/// The parts of a commit read only when it is selected.
+pub struct CommitText {
+    pub message: String,
+    pub author_email: String,
+}
+
+/// Read the full message and author email of one commit.
+pub fn commit_text(repo: &gix::Repository, id: ObjectId) -> Result<CommitText> {
+    let commit = repo.find_commit(id)?;
+    let message = commit.message_raw_sloppy().to_str_lossy().into_owned();
+    let author_email = commit.author().map(|a| a.email.to_str_lossy().into_owned()).unwrap_or_default();
+    Ok(CommitText { message, author_email })
 }
 
 /// Open the repository at or above `path` and read its refs and full history.
@@ -123,7 +137,10 @@ pub fn load(path: &Path) -> Result<RepoData> {
     tips.sort();
     tips.dedup();
 
-    let mut commits = Vec::new();
+    // Ids and parents come from the commit-graph file when there is one, which
+    // is fast; summaries and authors need each commit object, read on all cores.
+    let handle = repo.clone().into_sync();
+    let mut commits: Vec<CommitInfo> = Vec::new();
     if !tips.is_empty() {
         let walk = repo
             .rev_walk(tips)
@@ -131,36 +148,17 @@ pub fn load(path: &Path) -> Result<RepoData> {
             .all()?;
         for info in walk {
             let info = info?;
-            let commit = info.object()?;
-            let message = commit.message_raw_sloppy().to_str_lossy().into_owned();
-            let summary = commit
-                .message()
-                .map(|m| m.summary().to_str_lossy().into_owned())
-                .unwrap_or_default();
-            let (author_name, author_email, time_seconds, time_offset) = match commit.author() {
-                Ok(author) => {
-                    let time = author.time().unwrap_or_default();
-                    (
-                        author.name.to_str_lossy().into_owned(),
-                        author.email.to_str_lossy().into_owned(),
-                        time.seconds,
-                        time.offset,
-                    )
-                }
-                Err(_) => (String::new(), String::new(), 0, 0),
-            };
             commits.push(CommitInfo {
                 id: info.id,
                 parents: info.parent_ids.iter().copied().collect(),
-                summary,
-                message,
-                author_name,
-                author_email,
-                time_seconds,
-                time_offset,
+                summary: String::new(),
+                author_name: String::new(),
+                time_seconds: 0,
+                time_offset: 0,
             });
         }
     }
+    read_summaries(&handle, &mut commits)?;
 
     let index_of: HashMap<ObjectId, usize> = commits.iter().enumerate().map(|(i, c)| (c.id, i)).collect();
     let mut remote_branches = remote_branches;
@@ -170,7 +168,7 @@ pub fn load(path: &Path) -> Result<RepoData> {
     }
 
     Ok(RepoData {
-        handle: repo.clone().into_sync(),
+        handle,
         path: repo_path,
         head_branch,
         head_id,
@@ -182,6 +180,36 @@ pub fn load(path: &Path) -> Result<RepoData> {
         commits,
         labels,
         index_of,
+    })
+}
+
+/// Fill in summary, author name and author time of every commit, splitting the
+/// list across threads.
+fn read_summaries(handle: &gix::ThreadSafeRepository, commits: &mut [CommitInfo]) -> Result<()> {
+    let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).min(16);
+    let chunk = commits.len().div_ceil(threads).max(1);
+    std::thread::scope(|scope| {
+        let workers: Vec<_> = commits
+            .chunks_mut(chunk)
+            .map(|part| {
+                scope.spawn(move || -> Result<()> {
+                    use gix::objs::FindExt;
+                    let repo = handle.to_thread_local();
+                    let mut buf = Vec::new();
+                    for c in part {
+                        let commit = repo.objects.find_commit(&c.id, &mut buf)?;
+                        c.summary = commit.message_summary().to_str_lossy().into_owned();
+                        let author = commit.author()?;
+                        c.author_name = author.name.to_str_lossy().into_owned();
+                        let time = author.time().unwrap_or_default();
+                        c.time_seconds = time.seconds;
+                        c.time_offset = time.offset;
+                    }
+                    Ok(())
+                })
+            })
+            .collect();
+        workers.into_iter().try_for_each(|w| w.join().expect("summary thread panicked"))
     })
 }
 
@@ -296,7 +324,7 @@ mod tests {
         let text: usize = repo
             .commits
             .iter()
-            .map(|c| c.summary.capacity() + c.message.capacity() + c.author_name.capacity() + c.author_email.capacity())
+            .map(|c| c.summary.capacity() + c.author_name.capacity())
             .sum();
         let parents: usize = repo.commits.iter().map(|c| c.parents.capacity() * 20).sum();
         println!(

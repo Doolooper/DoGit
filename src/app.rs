@@ -185,6 +185,8 @@ pub struct DoGitApp {
     details_collapsed: HashSet<String>,
     /// Whole message body instead of its first lines.
     show_full_message: bool,
+    /// Full message and author email of `details_for`, read when it is selected.
+    details_text: Option<git::CommitText>,
     /// The branch window (Ctrl+B).
     branch_picker: BranchPicker,
     /// The repository window (Ctrl+O) and the pinned/recent list.
@@ -214,6 +216,7 @@ impl DoGitApp {
             details_for: None,
             details_collapsed: HashSet::new(),
             show_full_message: false,
+            details_text: None,
             branch_picker: BranchPicker::default(),
             repo_picker: RepoPicker::new(list),
         };
@@ -696,8 +699,13 @@ impl DoGitApp {
             self.details_for = Some(id);
             self.details_collapsed.clear();
             self.show_full_message = false;
+            self.details_text = git::commit_text(&loaded.repo.handle.to_thread_local(), id).ok();
         }
         let commit = &loaded.repo.commits[row];
+        let (message, email) = match &self.details_text {
+            Some(text) => (text.message.as_str(), text.author_email.as_str()),
+            None => ("", ""),
+        };
         let mut clicked_parent = None;
         let mut clicked_file = None;
         let mut flip_folder = None;
@@ -708,7 +716,7 @@ impl DoGitApp {
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
-            ui.label(&commit.author_name).on_hover_text(&commit.author_email);
+            ui.label(&commit.author_name).on_hover_text(email);
             ui.weak("·");
             ui.weak(format!("{} ago", branches::relative_age(now, commit.time_seconds)))
                 .on_hover_text(git::format_time(commit.time_seconds, commit.time_offset));
@@ -735,7 +743,7 @@ impl DoGitApp {
         });
 
         // Message body: the summary is already the title.
-        let body = git::message_body(&commit.message);
+        let body = git::message_body(message);
         if !body.is_empty() {
             ui.add_space(6.0);
             const SHORT_LINES: usize = 4;

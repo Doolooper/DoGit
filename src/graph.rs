@@ -255,9 +255,7 @@ mod tests {
             id: id(n),
             parents: parents.iter().map(|&p| id(p)).collect(),
             summary: String::new(),
-            message: String::new(),
             author_name: String::new(),
-            author_email: String::new(),
             time_seconds: 0,
             time_offset: 0,
         }

@@ -174,38 +174,56 @@ Status: ✅ done · 🔄 in progress · ⬜ not started
 
    Left for later:
    - Check on Linux and macOS that glow renders well.
-   - Keep only the summary per commit and read the full message and email
-     on selection (~50 MB on the 252k-commit repository; step 8 item 2).
-8. ⬜ **Speed pass for very large repositories.**
-   Now, on a 251k-commit repository (472 remote branches, 244 graph lanes):
-   history load **2.2 s**, graph layout **0.55 s** (85 ms since the
-   compact graph in step 7), working-copy status
-   ~170 ms, the slowest of the newest 50 commits lists and diffs its files
-   in ~80 ms (now 0.9 s: a 2,580-file commit is among the newest 50).
-   Nothing shows until the whole history is loaded.
+   - The full message and email are now read on selection (step 8), which
+     brought the 252k-commit repository from 197 MB to 151 MB private.
+8. 🔄 **Speed pass for very large repositories.**
+   Was, on the 252k-commit repository (623 remote branches, 244 graph
+   lanes): history load **1.64 s**, graph layout **0.57 s**; the app showed
+   "loaded in 1873 ms".
+   Now: history load **0.59 s**, graph layout **85 ms** (compact graph,
+   step 7); the app shows "loaded in 748 ms" (first open after a while is
+   slower, ~1.2 s, while Windows reads the packs from disk). Working-copy
+   status ~170 ms. The slowest of the newest 50 commits lists and diffs
+   its files in 0.9 s (a 2,580-file commit is among them).
 
-   Plan:
-   1. **Show the first screen at once:** load commits in batches (say the
-      first 2,000, then the rest) and stream them to the UI, so the history
-      appears in well under a second while the rest keeps loading. The
-      graph must lay out each batch incrementally, keeping the open lanes
-      between batches.
-   2. **Read less per commit:** decode only id, parents, time, author name
-      and summary up front; read the full message and email when a commit
-      is selected. Fewer allocations helps step 7 too.
-   3. **Use the commit-graph file** (`.git/objects/info/commit-graph`) for
-      parents and dates when it exists, which avoids decoding every commit
-      object; suggest `git commit-graph write` if it is missing.
-   4. **Faster graph layout:** replace the linear scans over lanes in
-      `graph.rs` with a map from commit id to lane, and reuse vectors
-      between rows.
-   5. **Reload only what changed:** after a commit, fetch, pull or
+   Where the time went (measured with a throwaway profiling test):
+   - The walk itself, with the commit-graph file: **0.41 s** for all
+     commits. gix uses `.git/objects/info/commit-graph(s)` by default;
+     without it the same walk takes 5–9 s.
+   - `DateOrder` is a topological sort: it returns its first commit only
+     after ~0.17–0.35 s, because it has to see the whole graph first.
+     Commit-time order returns the first commit in 4 ms but does not
+     promise children before parents, which the graph needs.
+   - Reading each commit object for summary and author: ~1.2 s on one
+     thread. This was most of the old load time.
+
+   Done:
+   - **Read less per commit** (plan item 2): the history keeps id,
+     parents, summary, author name and author time. The full message and
+     author email are read when a commit is selected (`git::commit_text`).
+   - **Read summaries on all cores** (`read_summaries` in `git.rs`): the
+     walk collects ids and parents from the commit-graph, then the list is
+     split across up to 16 threads, each with its own `gix` handle.
+   - **Commit-graph** (plan item 3): already used by gix's walk; nothing to
+     add. Suggesting `git commit-graph write` when it is missing is left.
+   - **Faster graph layout** (plan item 4): 0.57 s → 85 ms with the
+     compact graph in step 7, so the lane-map change is no longer needed.
+
+   Plan for the rest:
+   1. **Show the first screen sooner:** the full load is now under a
+      second, but the first rows still wait for it. Reaching 300 ms means
+      not waiting for the `DateOrder` sort: for example a quick
+      commit-time walk of the first screen, shown without the graph, then
+      replaced by the full history. Only worth it if 0.7 s feels slow.
+   2. **Reload only what changed:** after a commit, fetch, pull or
       checkout, add the new commits on top instead of reloading the whole
       history (also listed under step 4).
-   6. **Cache "Current branch only"** and the badges per HEAD, so toggling
+   3. **Cache "Current branch only"** and the badges per HEAD, so toggling
       and reloading do not redo the work.
+   4. Suggest `git commit-graph write` when a large repository has no
+      commit-graph file.
    Targets on the same repository: first rows on screen within 300 ms, full
-   history and graph within 1 s. Measure with the ignored `load_real_repo`
+   history and graph within 1 s ✅ (0.68 s). Measure with the ignored `load_real_repo`
    test below.
 
 
