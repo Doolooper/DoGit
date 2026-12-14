@@ -5,6 +5,8 @@ mod app;
 mod diff;
 mod git;
 mod graph;
+mod worktree;
+mod worktree_view;
 
 use std::path::PathBuf;
 

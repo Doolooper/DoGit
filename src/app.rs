@@ -1,7 +1,7 @@
 //! The egui front end: toolbar, refs sidebar, commit history with graph, and
 //! commit details.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
@@ -13,6 +13,7 @@ use gix::ObjectId;
 use crate::diff::{self, ChangeKind, FileChange, FileDiff, LineKind};
 use crate::git::{self, RefKind, RepoData};
 use crate::graph::{self, GraphRow, Y};
+use crate::worktree_view::{Event, WorktreeView};
 
 const ROW_HEIGHT: f32 = 22.0;
 const LANE_WIDTH: f32 = 14.0;
@@ -48,19 +49,19 @@ enum State {
 }
 
 /// Work running on a background thread, tagged with what it was started for.
-struct Job<K, T> {
-    key: K,
-    state: JobState<T>,
+pub(crate) struct Job<K, T> {
+    pub(crate) key: K,
+    pub(crate) state: JobState<T>,
 }
 
-enum JobState<T> {
+pub(crate) enum JobState<T> {
     Running(Receiver<anyhow::Result<T>>),
     Done(T),
     Failed(String),
 }
 
 impl<K, T: Send + 'static> Job<K, T> {
-    fn spawn(key: K, work: impl FnOnce() -> anyhow::Result<T> + Send + 'static) -> Self {
+    pub(crate) fn spawn(key: K, work: impl FnOnce() -> anyhow::Result<T> + Send + 'static) -> Self {
         let (tx, rx) = channel();
         std::thread::spawn(move || {
             // The receiver is gone if the user moved on meanwhile.
@@ -69,7 +70,7 @@ impl<K, T: Send + 'static> Job<K, T> {
         Self { key, state: JobState::Running(rx) }
     }
 
-    fn poll(&mut self, ctx: &egui::Context) {
+    pub(crate) fn poll(&mut self, ctx: &egui::Context) {
         if let JobState::Running(rx) = &self.state {
             match rx.try_recv() {
                 Ok(Ok(value)) => self.state = JobState::Done(value),
@@ -82,7 +83,7 @@ impl<K, T: Send + 'static> Job<K, T> {
         }
     }
 
-    fn done(&self) -> Option<&T> {
+    pub(crate) fn done(&self) -> Option<&T> {
         match &self.state {
             JobState::Done(value) => Some(value),
             _ => None,
@@ -102,6 +103,12 @@ pub struct DoGitApp {
     selected_file: Option<usize>,
     /// Diff of the selected file, keyed by (commit, file index).
     file_diff: Option<Job<(ObjectId, usize), FileDiff>>,
+    /// Status, staging and committing of local changes.
+    worktree: WorktreeView,
+    /// Show the working copy instead of the selected commit.
+    show_worktree: bool,
+    /// Window focus in the last frame, to refresh the status when it comes back.
+    was_focused: bool,
 }
 
 impl DoGitApp {
@@ -114,6 +121,9 @@ impl DoGitApp {
             changes: None,
             selected_file: None,
             file_diff: None,
+            worktree: WorktreeView::default(),
+            show_worktree: false,
+            was_focused: true,
         };
         if let Some(path) = initial_path {
             app.path_input = path.display().to_string();
@@ -190,6 +200,14 @@ impl DoGitApp {
         if let State::Loading { rx, .. } = &self.state {
             match rx.try_recv() {
                 Ok(Ok(loaded)) => {
+                    // Keep the working-copy view (and its messages) when reloading the same repository.
+                    let workdir = loaded.repo.handle.to_thread_local().workdir().map(Path::to_path_buf);
+                    if workdir.is_some() && self.worktree.repo_path() == workdir.as_deref() {
+                        self.worktree.refresh();
+                    } else {
+                        self.worktree.open(workdir);
+                        self.show_worktree = false;
+                    }
                     self.path_input = loaded.repo.path.display().to_string();
                     self.selected = loaded.repo.head_id;
                     self.scroll_to_row = Some(0);
@@ -208,6 +226,7 @@ impl DoGitApp {
 
     fn select(&mut self, id: ObjectId) {
         self.selected = Some(id);
+        self.show_worktree = false;
         if let State::Ready(loaded) = &self.state {
             self.scroll_to_row = loaded.repo.index_of.get(&id).copied();
         }
@@ -374,7 +393,48 @@ impl DoGitApp {
 
         if let Some(id) = clicked {
             self.selected = Some(id);
+            self.show_worktree = false;
         }
+    }
+
+    /// The "Uncommitted changes" row above the history. Clicking it shows the
+    /// working copy in the details and diff panels.
+    fn worktree_row(&mut self, ui: &mut egui::Ui) {
+        if self.worktree.repo_path().is_none() {
+            return;
+        }
+        let text = match self.worktree.summary() {
+            Some((0, 0)) => "Working copy clean".to_string(),
+            Some((staged, unstaged)) => format!("Uncommitted changes · {staged} staged · {unstaged} unstaged"),
+            None if self.worktree.status_loading() => "Reading working copy…".to_string(),
+            None => "Working copy status unavailable".to_string(),
+        };
+        let dirty = !matches!(self.worktree.summary(), Some((0, 0)));
+
+        let (rect, response) = ui.allocate_exact_size(Vec2::new(ui.available_width(), ROW_HEIGHT), Sense::click());
+        let painter = ui.painter_at(rect);
+        let visuals = ui.visuals();
+        if self.show_worktree {
+            painter.rect_filled(rect, CornerRadius::ZERO, visuals.selection.bg_fill);
+        } else if response.hovered() {
+            painter.rect_filled(rect, CornerRadius::ZERO, visuals.widgets.hovered.weak_bg_fill);
+        }
+        let center = Pos2::new(rect.left() + LANE_WIDTH / 2.0, rect.center().y);
+        let dot = if dirty { change_color(ChangeKind::Modified) } else { visuals.weak_text_color() };
+        painter.circle_stroke(center, DOT_RADIUS, Stroke::new(1.5, dot));
+        let color = if dirty { visuals.strong_text_color() } else { visuals.weak_text_color() };
+        painter.text(
+            Pos2::new(rect.left() + LANE_WIDTH * 1.5, rect.center().y),
+            Align2::LEFT_CENTER,
+            text,
+            FontId::proportional(13.0),
+            color,
+        );
+        if response.clicked() {
+            self.show_worktree = true;
+            self.worktree.refresh();
+        }
+        ui.separator();
     }
 
     fn details(&mut self, ui: &mut egui::Ui) {
@@ -472,94 +532,42 @@ impl DoGitApp {
             return;
         };
         let file = &files[i];
-
-        ui.horizontal(|ui| {
-            ui.colored_label(change_color(file.kind), egui::RichText::new(file.kind.letter()).monospace().strong());
-            match &file.old_path {
-                Some(old) => ui.strong(format!("{old} → {}", file.path)),
-                None => ui.strong(&file.path),
-            };
-            if let Some(diff) = self.file_diff.as_ref().and_then(Job::done)
-                && diff.note.is_none()
-            {
-                ui.colored_label(change_color(ChangeKind::Added), format!("+{}", diff.additions));
-                ui.colored_label(change_color(ChangeKind::Deleted), format!("−{}", diff.deletions));
-            }
-        });
-        ui.separator();
-
-        let diff = match self.file_diff.as_ref().map(|job| &job.state) {
-            None | Some(JobState::Running(_)) => {
-                ui.spinner();
-                return;
-            }
-            Some(JobState::Failed(err)) => {
-                ui.colored_label(ui.visuals().error_fg_color, err);
-                return;
-            }
-            Some(JobState::Done(diff)) => diff,
+        let label = match &file.old_path {
+            Some(old) => format!("{old} → {}", file.path),
+            None => file.path.clone(),
         };
-        if let Some(note) = &diff.note {
-            ui.weak(note);
-            return;
-        }
-
-        let font = FontId::monospace(12.5);
-        let char_width = ui.painter().layout_no_wrap("0".repeat(10), font.clone(), Color32::WHITE).size().x / 10.0;
-        let last_number = diff.lines.iter().filter_map(|l| l.old_no.max(l.new_no)).max().unwrap_or(1);
-        let number_width = (last_number.to_string().len() as f32 + 1.0) * char_width;
-        let text_x = number_width * 2.0 + char_width * 3.0;
-        let content_width = text_x + (diff.max_chars as f32 + 2.0) * char_width;
-
-        let visuals = ui.visuals();
-        let text_color = visuals.text_color();
-        let weak_color = visuals.weak_text_color();
-        let row_height = ROW_HEIGHT - 4.0;
-
-        ui.spacing_mut().item_spacing.y = 0.0;
-        ScrollArea::both()
-            .auto_shrink(false)
-            .id_salt(("diff", self.selected, i))
-            .show_rows(ui, row_height, diff.lines.len(), |ui, range| {
-                let width = content_width.max(ui.available_width());
-                ui.set_min_width(width);
-                for line in &diff.lines[range] {
-                    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, row_height), Sense::hover());
-                    let painter = ui.painter_at(rect);
-                    let (background, marker) = match line.kind {
-                        LineKind::Added => (Some(Color32::from_rgba_unmultiplied(46, 160, 67, 45)), "+"),
-                        LineKind::Removed => (Some(Color32::from_rgba_unmultiplied(248, 81, 73, 45)), "-"),
-                        LineKind::Hunk => (Some(Color32::from_rgba_unmultiplied(56, 139, 253, 30)), ""),
-                        LineKind::Context => (None, " "),
-                    };
-                    if let Some(fill) = background {
-                        painter.rect_filled(rect, CornerRadius::ZERO, fill);
-                    }
-                    let cy = rect.center().y;
-                    let left = rect.left();
-                    for (number, right) in [(line.old_no, left + number_width), (line.new_no, left + number_width * 2.0)] {
-                        if let Some(n) = number {
-                            painter.text(Pos2::new(right, cy), Align2::RIGHT_CENTER, n.to_string(), font.clone(), weak_color);
-                        }
-                    }
-                    painter.text(
-                        Pos2::new(left + number_width * 2.0 + char_width, cy),
-                        Align2::LEFT_CENTER,
-                        marker,
-                        font.clone(),
-                        weak_color,
-                    );
-                    let color = if line.kind == LineKind::Hunk { weak_color } else { text_color };
-                    painter.text(Pos2::new(left + text_x, cy), Align2::LEFT_CENTER, &line.text, font.clone(), color);
-                }
-            });
+        show_diff(
+            ui,
+            file.kind.letter(),
+            change_color(file.kind),
+            &label,
+            self.file_diff.as_ref().map(|job| &job.state),
+            ("diff", self.selected, i),
+        );
     }
 }
 
 impl eframe::App for DoGitApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        self.poll_loading(ui.ctx());
-        self.sync_changes(ui.ctx());
+        let ctx = ui.ctx().clone();
+        self.poll_loading(&ctx);
+        self.sync_changes(&ctx);
+
+        if let State::Ready(loaded) = &self.state
+            && let Some(Event::Committed) = self.worktree.poll(&ctx, &loaded.repo.handle)
+        {
+            // Show the new commit: reload the history, which selects HEAD.
+            let path = loaded.repo.path.clone();
+            self.show_worktree = false;
+            self.open(path);
+        }
+
+        // Files may have changed in an editor while the window was in the background.
+        let focused = ctx.input(|i| i.viewport().focused).unwrap_or(true);
+        if focused && !self.was_focused {
+            self.worktree.refresh();
+        }
+        self.was_focused = focused;
 
         Panel::top("toolbar").show(ui, |ui| {
             ui.add_space(4.0);
@@ -575,15 +583,28 @@ impl eframe::App for DoGitApp {
         });
         Panel::right("details").resizable(true).default_size(360.0).show(ui, |ui| {
             fill_panel(ui);
-            self.details(ui);
+            if self.show_worktree {
+                self.worktree.panel(ui);
+            } else {
+                self.details(ui);
+            }
         });
         if matches!(self.state, State::Ready(_)) {
             Panel::bottom("diff").resizable(true).default_size(340.0).show(ui, |ui| {
                 fill_panel(ui);
-                self.diff_view(ui);
+                if self.show_worktree {
+                    self.worktree.diff_view(ui);
+                } else {
+                    self.diff_view(ui);
+                }
             });
         }
-        egui::CentralPanel::default_margins().show(ui, |ui| self.history(ui));
+        egui::CentralPanel::default_margins().show(ui, |ui| {
+            if matches!(self.state, State::Ready(_)) {
+                self.worktree_row(ui);
+            }
+            self.history(ui);
+        });
     }
 }
 
@@ -593,7 +614,7 @@ fn fill_panel(ui: &mut egui::Ui) {
     ui.expand_to_include_rect(full);
 }
 
-fn change_color(kind: ChangeKind) -> Color32 {
+pub(crate) fn change_color(kind: ChangeKind) -> Color32 {
     match kind {
         ChangeKind::Added => Color32::from_rgb(0x3f, 0xb9, 0x50),
         ChangeKind::Deleted => Color32::from_rgb(0xf8, 0x51, 0x49),
@@ -635,4 +656,94 @@ fn paint_badge(painter: &egui::Painter, pos: Pos2, name: &str, kind: RefKind, re
     painter.rect_filled(rect, CornerRadius::same(4), fill);
     painter.galley(rect.min + padding, galley, text);
     rect.right()
+}
+
+
+/// Header (change letter, path, +/− counts) and the virtualized diff lines.
+/// Used for commit diffs and working-copy diffs alike.
+pub(crate) fn show_diff(
+    ui: &mut egui::Ui,
+    letter: &str,
+    letter_color: Color32,
+    label: &str,
+    state: Option<&JobState<FileDiff>>,
+    id_salt: impl std::hash::Hash + std::fmt::Debug,
+) {
+    ui.horizontal(|ui| {
+        ui.colored_label(letter_color, egui::RichText::new(letter).monospace().strong());
+        ui.strong(label);
+        if let Some(JobState::Done(diff)) = state
+            && diff.note.is_none()
+        {
+            ui.colored_label(change_color(ChangeKind::Added), format!("+{}", diff.additions));
+            ui.colored_label(change_color(ChangeKind::Deleted), format!("−{}", diff.deletions));
+        }
+    });
+    ui.separator();
+
+    let diff = match state {
+        None | Some(JobState::Running(_)) => {
+            ui.spinner();
+            return;
+        }
+        Some(JobState::Failed(err)) => {
+            ui.colored_label(ui.visuals().error_fg_color, err);
+            return;
+        }
+        Some(JobState::Done(diff)) => diff,
+    };
+    if let Some(note) = &diff.note {
+        ui.weak(note);
+        return;
+    }
+
+    let font = FontId::monospace(12.5);
+    let char_width = ui.painter().layout_no_wrap("0".repeat(10), font.clone(), Color32::WHITE).size().x / 10.0;
+    let last_number = diff.lines.iter().filter_map(|l| l.old_no.max(l.new_no)).max().unwrap_or(1);
+    let number_width = (last_number.to_string().len() as f32 + 1.0) * char_width;
+    let text_x = number_width * 2.0 + char_width * 3.0;
+    let content_width = text_x + (diff.max_chars as f32 + 2.0) * char_width;
+
+    let visuals = ui.visuals();
+    let text_color = visuals.text_color();
+    let weak_color = visuals.weak_text_color();
+    let row_height = ROW_HEIGHT - 4.0;
+
+    ui.spacing_mut().item_spacing.y = 0.0;
+    ScrollArea::both()
+        .auto_shrink(false)
+        .id_salt(id_salt)
+        .show_rows(ui, row_height, diff.lines.len(), |ui, range| {
+            let width = content_width.max(ui.available_width());
+            ui.set_min_width(width);
+            for line in &diff.lines[range] {
+                let (rect, _) = ui.allocate_exact_size(Vec2::new(width, row_height), Sense::hover());
+                let painter = ui.painter_at(rect);
+                let (background, marker) = match line.kind {
+                    LineKind::Added => (Some(Color32::from_rgba_unmultiplied(46, 160, 67, 45)), "+"),
+                    LineKind::Removed => (Some(Color32::from_rgba_unmultiplied(248, 81, 73, 45)), "-"),
+                    LineKind::Hunk => (Some(Color32::from_rgba_unmultiplied(56, 139, 253, 30)), ""),
+                    LineKind::Context => (None, " "),
+                };
+                if let Some(fill) = background {
+                    painter.rect_filled(rect, CornerRadius::ZERO, fill);
+                }
+                let cy = rect.center().y;
+                let left = rect.left();
+                for (number, right) in [(line.old_no, left + number_width), (line.new_no, left + number_width * 2.0)] {
+                    if let Some(n) = number {
+                        painter.text(Pos2::new(right, cy), Align2::RIGHT_CENTER, n.to_string(), font.clone(), weak_color);
+                    }
+                }
+                painter.text(
+                    Pos2::new(left + number_width * 2.0 + char_width, cy),
+                    Align2::LEFT_CENTER,
+                    marker,
+                    font.clone(),
+                    weak_color,
+                );
+                let color = if line.kind == LineKind::Hunk { weak_color } else { text_color };
+                painter.text(Pos2::new(left + text_x, cy), Align2::LEFT_CENTER, &line.text, font.clone(), color);
+            }
+        });
 }

@@ -1,0 +1,414 @@
+//! The working copy: status, staging, committing and diffs of local changes.
+//!
+//! Status and all writes go through the `git` command line so the user's own
+//! configuration, hooks, credentials and line-ending rules apply exactly as in
+//! a terminal. File contents for diffs are read with `gix`. No UI code here.
+
+use std::io::Write as _;
+use std::path::Path;
+use std::process::{Command, Stdio};
+
+use anyhow::{Context, Result, bail};
+use gix::bstr::ByteSlice;
+
+use crate::diff::{self, ChangeKind, FileDiff};
+
+#[derive(Clone, Debug, Default)]
+pub struct WorkingStatus {
+    /// Checked-out branch, `None` when HEAD is detached.
+    pub branch: Option<String>,
+    pub upstream: Option<String>,
+    pub ahead: u32,
+    pub behind: u32,
+    pub entries: Vec<StatusEntry>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StatusEntry {
+    pub path: String,
+    /// Source path of a staged rename or copy.
+    pub orig_path: Option<String>,
+    /// Change between HEAD and the index (staged).
+    pub staged: Option<ChangeKind>,
+    /// Change between the index and the working tree (not staged).
+    pub unstaged: Option<ChangeKind>,
+    pub untracked: bool,
+    /// Unmerged path from a merge, rebase or cherry-pick.
+    pub conflicted: bool,
+}
+
+impl StatusEntry {
+    pub fn is_staged(&self) -> bool {
+        self.staged.is_some() && !self.conflicted
+    }
+
+    pub fn is_unstaged(&self) -> bool {
+        self.unstaged.is_some() || self.untracked || self.conflicted
+    }
+}
+
+impl WorkingStatus {
+    pub fn staged(&self) -> impl Iterator<Item = &StatusEntry> {
+        self.entries.iter().filter(|e| e.is_staged())
+    }
+
+    pub fn unstaged(&self) -> impl Iterator<Item = &StatusEntry> {
+        self.entries.iter().filter(|e| e.is_unstaged())
+    }
+}
+
+/// Run `git -C <repo> <args>`, feeding `stdin` if given, and return stdout.
+/// Fails with git's own error text when git exits with an error.
+pub fn run_git(repo: &Path, args: &[&str], stdin: Option<&[u8]>) -> Result<String> {
+    let mut command = Command::new("git");
+    command
+        .arg("-C")
+        .arg(repo)
+        .args(args)
+        .stdin(if stdin.is_some() { Stdio::piped() } else { Stdio::null() })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt as _;
+        // CREATE_NO_WINDOW: don't flash a console window from the GUI.
+        command.creation_flags(0x0800_0000);
+    }
+
+    let mut child = command.spawn().context("could not start git; is it installed and on PATH?")?;
+    if let Some(input) = stdin {
+        // Write on another thread so a large input can't deadlock against git's output.
+        let mut pipe = child.stdin.take().expect("stdin is piped");
+        let input = input.to_vec();
+        std::thread::spawn(move || {
+            let _ = pipe.write_all(&input);
+        });
+    }
+    let output = child.wait_with_output()?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let message = if stderr.trim().is_empty() { stdout.trim() } else { stderr.trim() };
+        bail!("git {} failed: {}", args.first().unwrap_or(&""), message);
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+/// Read the working copy status with `git status --porcelain=v2`.
+pub fn status(repo: &Path) -> Result<WorkingStatus> {
+    let out = run_git(repo, &["status", "--porcelain=v2", "--branch", "-z", "--untracked-files=all"], None)?;
+    Ok(parse_status(&out))
+}
+
+/// Parse NUL-separated `git status --porcelain=v2 --branch -z` output.
+pub fn parse_status(out: &str) -> WorkingStatus {
+    let mut status = WorkingStatus::default();
+    let mut records = out.split('\0').filter(|r| !r.is_empty());
+    while let Some(record) = records.next() {
+        if let Some(header) = record.strip_prefix("# ") {
+            if let Some(head) = header.strip_prefix("branch.head ") {
+                status.branch = (head != "(detached)").then(|| head.to_string());
+            } else if let Some(upstream) = header.strip_prefix("branch.upstream ") {
+                status.upstream = Some(upstream.to_string());
+            } else if let Some(ab) = header.strip_prefix("branch.ab ") {
+                for part in ab.split(' ') {
+                    if let Some(n) = part.strip_prefix('+') {
+                        status.ahead = n.parse().unwrap_or(0);
+                    } else if let Some(n) = part.strip_prefix('-') {
+                        status.behind = n.parse().unwrap_or(0);
+                    }
+                }
+            }
+            continue;
+        }
+        let mut entry = StatusEntry {
+            path: String::new(),
+            orig_path: None,
+            staged: None,
+            unstaged: None,
+            untracked: false,
+            conflicted: false,
+        };
+        match record.as_bytes()[0] {
+            // 1 XY sub mH mI mW hH hI path
+            b'1' => {
+                let fields: Vec<&str> = record.splitn(9, ' ').collect();
+                if fields.len() < 9 {
+                    continue;
+                }
+                (entry.staged, entry.unstaged) = parse_xy(fields[1]);
+                entry.path = fields[8].to_string();
+            }
+            // 2 XY sub mH mI mW hH hI Xscore path, then the original path as the next record
+            b'2' => {
+                let fields: Vec<&str> = record.splitn(10, ' ').collect();
+                if fields.len() < 10 {
+                    continue;
+                }
+                (entry.staged, entry.unstaged) = parse_xy(fields[1]);
+                entry.path = fields[9].to_string();
+                entry.orig_path = records.next().map(str::to_string);
+            }
+            // u XY sub m1 m2 m3 mW h1 h2 h3 path
+            b'u' => {
+                let fields: Vec<&str> = record.splitn(11, ' ').collect();
+                if fields.len() < 11 {
+                    continue;
+                }
+                entry.conflicted = true;
+                entry.unstaged = Some(ChangeKind::Modified);
+                entry.path = fields[10].to_string();
+            }
+            b'?' => {
+                entry.untracked = true;
+                entry.path = record[2..].to_string();
+            }
+            _ => continue,
+        }
+        status.entries.push(entry);
+    }
+    status.entries.sort_by(|a, b| a.path.cmp(&b.path));
+    status
+}
+
+fn parse_xy(xy: &str) -> (Option<ChangeKind>, Option<ChangeKind>) {
+    let kind = |c: u8| match c {
+        b'A' => Some(ChangeKind::Added),
+        b'D' => Some(ChangeKind::Deleted),
+        b'M' | b'T' => Some(ChangeKind::Modified),
+        b'R' => Some(ChangeKind::Renamed),
+        b'C' => Some(ChangeKind::Copied),
+        _ => None,
+    };
+    let bytes = xy.as_bytes();
+    (kind(bytes[0]), bytes.get(1).copied().and_then(kind))
+}
+
+/// NUL-separated pathspec list for `--pathspec-from-file=- --pathspec-file-nul`,
+/// which avoids command-line length limits with many files.
+fn pathspecs(paths: &[String]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for path in paths {
+        // `:(literal)` so names with `*`, `?` or `[` are not treated as patterns.
+        out.extend_from_slice(b":(literal)");
+        out.extend_from_slice(path.as_bytes());
+        out.push(0);
+    }
+    out
+}
+
+/// Stage the given paths, including deletions.
+pub fn stage(repo: &Path, paths: &[String]) -> Result<()> {
+    if paths.is_empty() {
+        return Ok(());
+    }
+    run_git(repo, &["add", "-A", "--pathspec-from-file=-", "--pathspec-file-nul"], Some(&pathspecs(paths)))?;
+    Ok(())
+}
+
+/// Unstage the given paths, keeping the working-tree changes.
+pub fn unstage(repo: &Path, paths: &[String]) -> Result<()> {
+    if paths.is_empty() {
+        return Ok(());
+    }
+    let specs = pathspecs(paths);
+    if has_head(repo) {
+        run_git(repo, &["restore", "--staged", "--pathspec-from-file=-", "--pathspec-file-nul"], Some(&specs))?;
+    } else {
+        // Before the first commit there is no HEAD to restore from.
+        run_git(
+            repo,
+            &["rm", "--cached", "-r", "-q", "--ignore-unmatch", "--pathspec-from-file=-", "--pathspec-file-nul"],
+            Some(&specs),
+        )?;
+    }
+    Ok(())
+}
+
+pub fn stage_all(repo: &Path) -> Result<()> {
+    run_git(repo, &["add", "-A"], None)?;
+    Ok(())
+}
+
+pub fn unstage_all(repo: &Path) -> Result<()> {
+    if has_head(repo) {
+        run_git(repo, &["reset", "-q"], None)?;
+    } else {
+        run_git(repo, &["rm", "--cached", "-r", "-q", "--ignore-unmatch", "."], None)?;
+    }
+    Ok(())
+}
+
+/// Commit what is staged with `message`. Hooks and signing run as configured.
+/// Returns git's one-line summary of the new commit.
+pub fn commit(repo: &Path, message: &str) -> Result<String> {
+    let out = run_git(repo, &["commit", "-q", "--cleanup=strip", "-F", "-"], Some(message.as_bytes()))?;
+    let summary = run_git(repo, &["log", "-1", "--format=%h %s"], None).unwrap_or(out);
+    Ok(summary.trim().to_string())
+}
+
+fn has_head(repo: &Path) -> bool {
+    run_git(repo, &["rev-parse", "--verify", "-q", "HEAD"], None).is_ok()
+}
+
+/// Diff of one working-copy entry: HEAD → index when `staged`, otherwise
+/// index → working tree.
+pub fn entry_diff(repo: &gix::Repository, entry: &StatusEntry, staged: bool) -> Result<FileDiff> {
+    let workdir = repo.workdir().context("bare repository has no working copy")?;
+    if entry.conflicted && !staged {
+        let mut diff = diff_bytes_eol(index_blob(repo, &entry.path)?.as_deref(), read_worktree(workdir, &entry.path)?.as_deref());
+        diff.note = diff.note.or_else(|| {
+            diff.lines.is_empty().then(|| "Merge conflict. Resolve it in your editor, then stage the file.".to_string())
+        });
+        return Ok(diff);
+    }
+    if staged {
+        let source = entry.orig_path.as_deref().unwrap_or(&entry.path);
+        let old = head_blob(repo, source)?;
+        let new = index_blob(repo, &entry.path)?;
+        Ok(diff::diff_bytes(old.as_deref().unwrap_or_default(), new.as_deref().unwrap_or_default()))
+    } else {
+        let old = if entry.untracked { None } else { index_blob(repo, &entry.path)? };
+        let full = workdir.join(&entry.path);
+        if full.is_dir() {
+            return Ok(FileDiff { note: Some("Submodule or nested repository.".into()), ..FileDiff::default() });
+        }
+        let new = read_worktree(workdir, &entry.path)?;
+        Ok(diff_bytes_eol(old.as_deref(), new.as_deref()))
+    }
+}
+
+/// Like `diff::diff_bytes`, but ignores CRLF in the working-tree side when the
+/// index side uses LF, as Git does with `core.autocrlf`.
+fn diff_bytes_eol(index: Option<&[u8]>, worktree: Option<&[u8]>) -> FileDiff {
+    let index = index.unwrap_or_default();
+    let worktree = worktree.unwrap_or_default();
+    if !index.contains_str("\r\n") && worktree.contains_str("\r\n") {
+        let normalized = worktree.replace("\r\n", "\n");
+        return diff::diff_bytes(index, &normalized);
+    }
+    diff::diff_bytes(index, worktree)
+}
+
+fn head_blob(repo: &gix::Repository, path: &str) -> Result<Option<Vec<u8>>> {
+    let Ok(tree) = repo.head_tree() else {
+        // No commits yet.
+        return Ok(None);
+    };
+    match tree.lookup_entry_by_path(path)? {
+        Some(entry) if entry.mode().is_blob_or_symlink() => Ok(Some(repo.find_blob(entry.object_id())?.detach().data)),
+        _ => Ok(None),
+    }
+}
+
+fn index_blob(repo: &gix::Repository, path: &str) -> Result<Option<Vec<u8>>> {
+    let index = repo.open_index()?;
+    match index.entry_by_path(path.as_bytes().as_bstr()) {
+        Some(entry) if !entry.mode.is_submodule() => Ok(Some(repo.find_blob(entry.id)?.detach().data)),
+        _ => Ok(None),
+    }
+}
+
+fn read_worktree(workdir: &Path, path: &str) -> Result<Option<Vec<u8>>> {
+    match std::fs::read(workdir.join(path)) {
+        Ok(data) => Ok(Some(data)),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(err).with_context(|| format!("could not read {path}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_porcelain_v2() {
+        let out = concat!(
+            "# branch.oid 1234\0",
+            "# branch.head main\0",
+            "# branch.upstream origin/main\0",
+            "# branch.ab +2 -1\0",
+            "1 M. N... 100644 100644 100644 aaa bbb src/staged.rs\0",
+            "1 .M N... 100644 100644 100644 aaa aaa src/unstaged file.rs\0",
+            "1 MM N... 100644 100644 100644 aaa bbb both.rs\0",
+            "2 R. N... 100644 100644 100644 aaa aaa R100 new name.rs\0old name.rs\0",
+            "u UU N... 100644 100644 100644 100644 a b c conflict.rs\0",
+            "? notes.txt\0",
+        );
+        let status = parse_status(out);
+        assert_eq!(status.branch.as_deref(), Some("main"));
+        assert_eq!(status.upstream.as_deref(), Some("origin/main"));
+        assert_eq!((status.ahead, status.behind), (2, 1));
+
+        let staged: Vec<&str> = status.staged().map(|e| e.path.as_str()).collect();
+        assert_eq!(staged, ["both.rs", "new name.rs", "src/staged.rs"]);
+        let unstaged: Vec<&str> = status.unstaged().map(|e| e.path.as_str()).collect();
+        assert_eq!(unstaged, ["both.rs", "conflict.rs", "notes.txt", "src/unstaged file.rs"]);
+
+        let rename = status.entries.iter().find(|e| e.path == "new name.rs").unwrap();
+        assert_eq!(rename.orig_path.as_deref(), Some("old name.rs"));
+        assert_eq!(rename.staged, Some(ChangeKind::Renamed));
+    }
+
+    #[test]
+    fn detached_head_has_no_branch() {
+        assert_eq!(parse_status("# branch.head (detached)\0").branch, None);
+    }
+
+    #[test]
+    fn crlf_worktree_matches_lf_index() {
+        assert!(diff_bytes_eol(Some(b"a\nb\n"), Some(b"a\r\nb\r\n")).note.is_some());
+        assert_eq!(diff_bytes_eol(Some(b"a\nb\n"), Some(b"a\r\nc\r\n")).additions, 1);
+    }
+
+    /// Stage, unstage and commit in a throwaway repository.
+    #[test]
+    fn stage_unstage_commit_round_trip() {
+        let dir = std::env::temp_dir().join(format!("dogit-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let git = |args: &[&str]| run_git(&dir, args, None).unwrap();
+        git(&["init", "-q", "-b", "main"]);
+        git(&["config", "user.name", "DoGit Test"]);
+        git(&["config", "user.email", "test@example.invalid"]);
+        git(&["config", "commit.gpgsign", "false"]);
+        git(&["config", "core.autocrlf", "false"]);
+
+        std::fs::write(dir.join("a.txt"), "one\n").unwrap();
+        std::fs::write(dir.join("b [1].txt"), "two\n").unwrap();
+        let s = status(&dir).unwrap();
+        assert_eq!(s.unstaged().count(), 2);
+        assert!(s.entries.iter().all(|e| e.untracked));
+
+        stage(&dir, &["a.txt".into(), "b [1].txt".into()]).unwrap();
+        assert_eq!(status(&dir).unwrap().staged().count(), 2);
+
+        // Unstaging before the first commit uses `git rm --cached`.
+        unstage(&dir, &["b [1].txt".into()]).unwrap();
+        let s = status(&dir).unwrap();
+        assert_eq!(s.staged().map(|e| e.path.as_str()).collect::<Vec<_>>(), ["a.txt"]);
+
+        let summary = commit(&dir, "First commit\n\nBody.").unwrap();
+        assert!(summary.ends_with("First commit"), "{summary}");
+
+        std::fs::write(dir.join("a.txt"), "one\nmore\n").unwrap();
+        stage_all(&dir).unwrap();
+        let s = status(&dir).unwrap();
+        assert_eq!(s.staged().count(), 2);
+
+        // The staged diff of a.txt shows the added line.
+        let repo = gix::open(&dir).unwrap();
+        let entry = s.entries.iter().find(|e| e.path == "a.txt").unwrap();
+        let d = entry_diff(&repo, entry, true).unwrap();
+        assert_eq!((d.additions, d.deletions), (1, 0));
+
+        unstage_all(&dir).unwrap();
+        let s = status(&dir).unwrap();
+        assert_eq!(s.staged().count(), 0);
+        let entry = s.entries.iter().find(|e| e.path == "a.txt").unwrap();
+        assert_eq!(entry_diff(&repo, entry, false).unwrap().additions, 1);
+
+        assert!(commit(&dir, "nothing staged").is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

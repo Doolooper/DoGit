@@ -27,7 +27,9 @@ UI-free modules:
 | `src/git.rs` | Opening a repo, reading refs and history into plain structs (`RepoData`, `CommitInfo`, `RefInfo`), time formatting | No |
 | `src/graph.rs` | Commit graph lane layout: per-row lane and line segments (`GraphRow`, `Segment`) | No |
 | `src/diff.rs` | Changed files of a commit (`FileChange`) and line diffs with context (`FileDiff`, `DiffLine`) | No |
-| `src/app.rs` | egui panels, list virtualization, painting the graph and badges | Yes (egui only) |
+| `src/worktree.rs` | Working-copy status (porcelain v2 parser), stage/unstage/commit via the `git` CLI, local-change diffs | No |
+| `src/app.rs` | egui panels, list virtualization, painting the graph, badges and diffs, the `Job` background helper | Yes (egui only) |
+| `src/worktree_view.rs` | egui working-copy panel: file lists, commit box, local diff | Yes (egui only) |
 | `src/main.rs` | Window setup, command-line argument | Yes (eframe only) |
 
 New features should follow the same split: put the Git work and any layout
@@ -57,8 +59,25 @@ Status: ✅ done · 🔄 in progress · ⬜ not started
    Still to do: syntax highlighting (`egui_extras` + `syntect`), per-file
    +/− counts in the file list, side-by-side view, word-level highlights
    within changed lines.
-4. ⬜ **Working copy: status, stage/unstage, commit.**
-   Status via `gix` (`repo.status()`), staging and committing via the `git` CLI.
+4. 🔄 **Working copy: status, stage/unstage, commit.**
+   Done: an "Uncommitted changes" row above the history opens the working
+   copy in the details and diff panels. Unstaged and staged lists
+   (virtualized) with per-file stage/unstage buttons, double-click to toggle,
+   Stage all / Unstage all, and a commit box (Ctrl+Enter). Diffs of staged
+   (HEAD → index) and unstaged (index → working tree) changes, ignoring CRLF
+   in the working tree when the index uses LF, as `core.autocrlf` does.
+   Status refreshes after every action and when the window regains focus.
+   After a commit the history reloads and selects the new HEAD.
+   Status and all writes use the `git` CLI (`src/worktree.rs`):
+   `status --porcelain=v2 -z`, `add -A`, `restore --staged` (or
+   `rm --cached` before the first commit), `commit -F -`. Paths go through
+   `--pathspec-from-file` with `:(literal)` so long lists and special
+   characters are safe. Git runs without a console window on Windows.
+   We chose the CLI over `gix` status so results match `git status` exactly
+   (config, ignore rules, autocrlf, submodules). Status on a large repo: ~170 ms.
+   Still to do: discard changes (with confirmation), amend, stage single
+   hunks or lines, a commit-message summary-length hint, and reloading only
+   the new commits instead of the whole history after a commit.
 5. ⬜ **Fetch, pull, push.**
    Run `git` in a background thread, stream progress to the UI, show errors.
 6. ⬜ **Polish.** Search/filter in history, keyboard navigation, remember
@@ -100,6 +119,9 @@ API; check them against the version you pin.
 | Diff rows painted with `Painter` in `ScrollArea::both().show_rows` | `uniform_list` of rows, each a `div()` with background and two number columns; horizontal scroll on the list container |
 | `TextEdit::singleline` path box | `gpui-component` `Input` (GPUI has no built-in text input) |
 | `CollapsingHeader` sections | `gpui-component` `Accordion`/tree, or own toggle state |
+| `WorktreeView` struct (its own state, `poll` returning `Event::Committed`) | Its own `Entity<WorktreeView>` that emits an event (`cx.emit`) the root view subscribes to, to reload history |
+| Multiline `TextEdit` commit box, Ctrl+Enter | `gpui-component` `Input` in multi-line mode plus a key binding action |
+| Window focus check each frame (`viewport().focused`) | `window.observe_window_activation(...)` to refresh status on activation |
 | Immediate-mode "redraw every frame" | Re-render on `cx.notify()` only; keep state in entities |
 
 Things to check before switching:
