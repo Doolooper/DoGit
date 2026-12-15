@@ -22,7 +22,13 @@ decision changes.
 | Fetch / Pull / Push | Unchanged from step 5 | Unchanged |
 | Status text | Load time and commit count, or the error | — |
 | Current branch only | Right end, History mode only | Toggles the single-line history (section 7) |
-| ⚙ Settings | Far right; shows a count when `config.toml` has problems | Theme; keep running in the tray / menu bar when closed and start at sign-in (Windows, macOS, section 11); Keyboard shortcuts (**F1**); Edit config file; Open log folder (step 21) |
+| ⚙ Settings | Far right; shows a count when `config.toml` has problems | Theme and accent colour (step 23; the menu stays open while trying them); keep running in the tray / menu bar when closed and start at sign-in (Windows, macOS, section 11); Keyboard shortcuts (**F1**); Edit config file; Open log folder (step 21) |
+
+On macOS the toolbar is the title bar (step 23): the window draws under a
+transparent title bar, the toolbar starts after the close, minimise and
+zoom buttons and is centred on them, its empty space drags the window and
+a double-click zooms it. In full screen it starts at the left edge.
+Windows and Linux keep the system title bar above the toolbar.
 
 Icons are Phosphor glyphs, subset into the binary at compile time (step 9
 in `STEPS.md`). Keys are shown as on each system (**⌘O** on macOS,
@@ -350,7 +356,7 @@ remote branches, plus anything beyond the **3 badges** a row shows.
 
 | Badge | Style |
 |---|---|
-| Current branch | The only filled badge: accent fill, white text, painted dot before the name |
+| Current branch | The only filled badge: accent fill (the accent colour when one is set, step 23), white text, painted dot before the name |
 | Other local branch | Green outline, normal text |
 | Important remote branch | Gray outline, dim text |
 | Tag | Brown outline, small painted tag shape before the name |
@@ -628,6 +634,6 @@ Windows and macOS (Linux has no tray: closing quits). Steps 12–14 in
 
 Further decluttering, to discuss after this lands:
 
-- A little custom theming (for example our own title bar): see
-  `docs/LATER.md`.
+- More custom theming (our own title bar on Windows and Linux, theme
+  colours in `config.toml`): see `docs/LATER.md`.
 - Branch window extras: new branch from here, delete, rename.

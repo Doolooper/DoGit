@@ -45,7 +45,8 @@ pub fn paint_row(ui: &egui::Ui, painter: &Painter, x: f32, cy: f32, row: &RowBad
 fn paint_badge(painter: &Painter, x: f32, cy: f32, badge: &Badge, font: &FontId, visuals: &egui::Visuals) -> Rect {
     let palette = Palette::of(visuals);
     let (stroke, fill, name_color, prefix_color) = if badge.current {
-        (palette.badge_current, Some(palette.badge_current), Color32::WHITE, Color32::from_white_alpha(170))
+        let current = palette.current_badge();
+        (current, Some(current), Color32::WHITE, Color32::from_white_alpha(170))
     } else {
         match badge.kind {
             RefKind::Local | RefKind::Head => (palette.badge_local, None, visuals.text_color(), visuals.weak_text_color()),

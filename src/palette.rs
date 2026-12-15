@@ -4,8 +4,15 @@
 //! else comes from egui's `Visuals`. Pick one with `Palette::of`, which
 //! follows `Visuals::dark_mode`.
 //!
-//! Uses egui's colour type only; the tests check contrast against each
+//! The accent colour from the config (step 23) replaces the selection
+//! colours and the current-branch badge. It keeps its hue but takes the
+//! brightness of the colour it replaces, so any accent keeps the contrast
+//! the defaults have.
+//!
+//! Uses egui's colour types only; the tests check contrast against each
 //! theme's background (WCAG: 4.5:1 for text, 3:1 for lines and shapes).
+
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use eframe::egui::{Color32, Visuals};
 
@@ -92,6 +99,18 @@ impl Palette {
         if visuals.dark_mode { &DARK } else { &LIGHT }
     }
 
+    /// Fill of the checked-out branch's badge: the accent if one is set.
+    pub fn current_badge(&self) -> Color32 {
+        self.badge_with(accent())
+    }
+
+    fn badge_with(&self, accent: Option<Color32>) -> Color32 {
+        match accent {
+            Some(accent) => with_luminance(accent, luminance(self.badge_current)),
+            None => self.badge_current,
+        }
+    }
+
     pub fn lane(&self, lane: usize) -> Color32 {
         self.lanes[lane % self.lanes.len()]
     }
@@ -117,18 +136,74 @@ impl Palette {
     }
 }
 
+/// The accents offered in the settings menu; others can be written in the config file.
+pub const ACCENTS: [(&str, [u8; 3]); 8] = [
+    ("Blue", [0x2f, 0x6f, 0xd6]),
+    ("Purple", [0x8e, 0x44, 0xad]),
+    ("Pink", [0xe0, 0x45, 0x7b]),
+    ("Red", [0xe0, 0x1b, 0x24]),
+    ("Orange", [0xf5, 0x7c, 0x00]),
+    ("Yellow", [0xe5, 0xb4, 0x00]),
+    ("Green", [0x2e, 0x9e, 0x44]),
+    ("Graphite", [0x8c, 0x8c, 0x8c]),
+];
+
+/// The accent as `0x1rrggbb`, or 0 for none.
+static ACCENT: AtomicU32 = AtomicU32::new(0);
+
+/// Use `accent` (from the config) for the current-branch badge; `None` for the theme's own.
+pub fn set_accent(accent: Option<[u8; 3]>) {
+    let value = accent.map_or(0, |[r, g, b]| 0x100_0000 | (r as u32) << 16 | (g as u32) << 8 | b as u32);
+    ACCENT.store(value, Ordering::Relaxed);
+}
+
+fn accent() -> Option<Color32> {
+    let value = ACCENT.load(Ordering::Relaxed);
+    (value != 0).then(|| Color32::from_rgb((value >> 16) as u8, (value >> 8) as u8, value as u8))
+}
+
+/// egui's `visuals` with the accent's selection colours: the row and text
+/// selection fill, the selection outline and text, and the text cursor.
+pub fn with_accent(mut visuals: Visuals, accent: [u8; 3]) -> Visuals {
+    let accent = Color32::from_rgb(accent[0], accent[1], accent[2]);
+    let selection = &mut visuals.selection;
+    selection.bg_fill = with_luminance(accent, luminance(selection.bg_fill));
+    selection.stroke.color = with_luminance(accent, luminance(selection.stroke.color));
+    visuals.text_cursor.stroke.color = selection.stroke.color;
+    visuals
+}
+
+/// WCAG relative luminance of an opaque colour.
+fn luminance(c: Color32) -> f64 {
+    let channel = |v: u8| {
+        let v = v as f64 / 255.0;
+        if v <= 0.03928 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+    };
+    0.2126 * channel(c.r()) + 0.7152 * channel(c.g()) + 0.0722 * channel(c.b())
+}
+
+/// `color` mixed with black (to darken) or white (to lighten) until its
+/// luminance is `target`. Darkening keeps the hue exactly; lightening
+/// keeps it and lowers the saturation.
+fn with_luminance(color: Color32, target: f64) -> Color32 {
+    let darken = luminance(color) > target;
+    let toward = if darken { 0.0 } else { 255.0 };
+    let mix = |t: f64| {
+        let channel = |v: u8| (v as f64 + (toward - v as f64) * t).round() as u8;
+        Color32::from_rgb(channel(color.r()), channel(color.g()), channel(color.b()))
+    };
+    // Luminance moves one way as `t` grows, so halve the range; 16 rounds is below a channel step.
+    let (mut low, mut high) = (0.0, 1.0);
+    for _ in 0..16 {
+        let mid = (low + high) / 2.0;
+        if (luminance(mix(mid)) > target) == darken { low = mid } else { high = mid }
+    }
+    mix(high)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// WCAG relative luminance of an opaque colour.
-    fn luminance(c: Color32) -> f64 {
-        let channel = |v: u8| {
-            let v = v as f64 / 255.0;
-            if v <= 0.03928 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
-        };
-        0.2126 * channel(c.r()) + 0.7152 * channel(c.g()) + 0.0722 * channel(c.b())
-    }
 
     fn contrast(a: Color32, b: Color32) -> f64 {
         let (la, lb) = (luminance(a), luminance(b));
@@ -192,5 +267,44 @@ mod tests {
     fn picks_the_palette_by_theme() {
         assert!(std::ptr::eq(Palette::of(&Visuals::dark()), &DARK));
         assert!(std::ptr::eq(Palette::of(&Visuals::light()), &LIGHT));
+    }
+
+    /// Accents of every kind (light, dark, gray, saturated) keep the
+    /// contrast of the colours they replace, in both themes.
+    #[test]
+    fn accents_keep_the_contrast() {
+        let extremes = [[0xff, 0xff, 0x00], [0xff, 0xff, 0xff], [0, 0, 0], [0x80, 0x80, 0x80], [0xe0, 0x1b, 0x24], [0x00, 0xff, 0x00], [0x00, 0x00, 0xff], [0xff, 0x00, 0xff]];
+        let accents: Vec<[u8; 3]> = ACCENTS.iter().map(|&(_, rgb)| rgb).chain(extremes).collect();
+        for (base, palette) in [(Visuals::dark(), &DARK), (Visuals::light(), &LIGHT)] {
+            let bg = base.panel_fill;
+            let text = base.text_color();
+            let old_text = contrast(base.selection.stroke.color, base.selection.bg_fill);
+            for &accent in &accents {
+                let visuals = with_accent(base.clone(), accent);
+                let fill = visuals.selection.bg_fill;
+                let stroke = visuals.selection.stroke.color;
+                let name = format!("{accent:02x?} in {}", if base.dark_mode { "dark" } else { "light" });
+                assert!(contrast(text, fill) >= contrast(text, base.selection.bg_fill) - 0.05, "text on the selection, {name}");
+                assert!(contrast(stroke, fill) >= old_text - 0.05, "selected text on the selection, {name}");
+                assert!(contrast(stroke, bg) >= 3.0, "selection outline on the panel, {name}: {:.2}", contrast(stroke, bg));
+                let badge = palette.badge_with(Some(Color32::from_rgb(accent[0], accent[1], accent[2])));
+                assert!(contrast(Color32::WHITE, badge) >= 4.5, "white on the current-branch badge, {name}: {:.2}", contrast(Color32::WHITE, badge));
+            }
+        }
+        // Darkening keeps the hue: a pure red stays a red.
+        let red = with_luminance(Color32::from_rgb(255, 0, 0), 0.05);
+        assert!(red.r() > 0 && red.g() == 0 && red.b() == 0, "{red:?}");
+        assert_eq!(DARK.badge_with(None), DARK.badge_current);
+    }
+
+    #[test]
+    fn stores_the_accent() {
+        // The only test that sets the global accent.
+        set_accent(Some([0x12, 0x34, 0x56]));
+        assert_eq!(accent(), Some(Color32::from_rgb(0x12, 0x34, 0x56)));
+        set_accent(Some([0, 0, 0]));
+        assert_eq!(accent(), Some(Color32::BLACK));
+        set_accent(None);
+        assert_eq!(accent(), None);
     }
 }

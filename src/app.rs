@@ -711,8 +711,11 @@ impl DoGitApp {
         }
     }
 
-    fn toolbar(&mut self, ui: &mut egui::Ui) {
+    /// The top bar; it starts at `left` from the window's edge when that is
+    /// past the panel's margin (macOS window buttons).
+    fn toolbar(&mut self, ui: &mut egui::Ui, left: f32) {
         ui.horizontal(|ui| {
+            ui.add_space((left - ui.cursor().left()).max(0.0));
             let idle = self.can_switch();
 
             // Repository button: folder name, full path on hover.
@@ -1322,6 +1325,7 @@ impl DoGitApp {
     /// Settings menu at the right end of the toolbar.
     fn settings_menu(&mut self, ui: &mut egui::Ui) {
         let mut theme = self.config.theme;
+        let mut accent = self.config.accent;
         let mut open_shortcuts = false;
         let mut open_file = false;
         let mut open_log = false;
@@ -1333,11 +1337,16 @@ impl DoGitApp {
         let has_tray = self.tray.is_some();
         let problems = self.config_problems.len();
         let text = if problems > 0 { format!("{} {problems}", icons::SETTINGS) } else { icons::SETTINGS.to_string() };
-        ui.menu_button(text, |ui| {
+        // Clicks inside keep the menu open, to try themes and accents.
+        let menu = egui::containers::menu::MenuConfig::new().close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
+        egui::containers::menu::MenuButton::new(text).config(menu).ui(ui, |ui| {
             ui.weak("Theme");
             for choice in Theme::ALL {
                 ui.radio_value(&mut theme, choice, choice.name());
             }
+            ui.add_space(4.0);
+            ui.weak("Accent colour");
+            ui.horizontal(|ui| accent_swatches(ui, &mut accent));
             if has_tray {
                 ui.separator();
                 ui.checkbox(&mut keep_in_tray, format!("Keep running in the {} when closed", tray::place()));
@@ -1361,10 +1370,11 @@ impl DoGitApp {
                 ui.colored_label(ui.visuals().warn_fg_color, format!("{problems} problem{} in the config file", if problems == 1 { "" } else { "s" }));
             }
         })
-        .response
+        .0
         .on_hover_text(if problems > 0 { "Settings: the config file has problems; see Keyboard shortcuts" } else { "Settings" });
-        if theme != self.config.theme {
+        if theme != self.config.theme || accent != self.config.accent {
             self.config.set_theme(theme);
+            self.config.set_accent(accent);
             apply_config(ui.ctx(), &self.config);
         }
         if open_shortcuts {
@@ -2032,9 +2042,11 @@ impl eframe::App for DoGitApp {
         self.shortcuts(&ctx);
 
         Panel::top("toolbar").show(ui, |ui| {
-            ui.add_space(4.0);
-            self.toolbar(ui);
-            ui.add_space(4.0);
+            let room = title_bar(ui);
+            let above = room.map_or(4.0, |room| room.above);
+            ui.add_space(above);
+            self.toolbar(ui, room.map_or(0.0, |room| room.left));
+            ui.add_space(above);
         });
         if matches!(self.state, State::Empty | State::Failed(_)) {
             egui::CentralPanel::default_margins().show(ui, |ui| self.empty_state(ui));
@@ -2111,20 +2123,73 @@ impl eframe::App for DoGitApp {
     }
 }
 
+/// The accent choices in the settings menu: the theme's own, the presets,
+/// and a colour from the config file when it is none of them.
+fn accent_swatches(ui: &mut egui::Ui, accent: &mut Option<[u8; 3]>) {
+    let custom = accent.filter(|rgb| !crate::palette::ACCENTS.iter().any(|(_, preset)| preset == rgb));
+    let choices = std::iter::once(("Theme default", None))
+        .chain(crate::palette::ACCENTS.iter().map(|&(name, rgb)| (name, Some(rgb))))
+        .chain(custom.map(|rgb| ("From the config file", Some(rgb))));
+    ui.spacing_mut().item_spacing.x = 4.0;
+    for (name, choice) in choices {
+        let (rect, response) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::click());
+        let fill = match choice {
+            Some([r, g, b]) => Color32::from_rgb(r, g, b),
+            // The theme's selection colour, which "no accent" keeps.
+            None => if ui.visuals().dark_mode { egui::Visuals::dark() } else { egui::Visuals::light() }.selection.bg_fill,
+        };
+        let painter = ui.painter();
+        painter.circle_filled(rect.center(), 7.0, fill);
+        if *accent == choice {
+            painter.circle_stroke(rect.center(), 8.5, Stroke::new(1.5, ui.visuals().text_color()));
+        } else if response.hovered() {
+            painter.circle_stroke(rect.center(), 8.5, Stroke::new(1.0, ui.visuals().weak_text_color()));
+        }
+        let tip = match choice {
+            Some(rgb) => format!("{name} {}", config::color_text(rgb)),
+            None => name.to_string(),
+        };
+        if response.on_hover_text(tip).clicked() {
+            *accent = choice;
+        }
+    }
+}
+
+/// macOS: the toolbar is the title bar (step 23). Its empty space moves the
+/// window and a double-click zooms it, as a title bar does. Returns the room
+/// to leave for the window buttons, or `None` where the system draws the title bar.
+fn title_bar(ui: &mut egui::Ui) -> Option<crate::title_bar::Room> {
+    let (fullscreen, maximized) = ui.input(|i| (i.viewport().fullscreen.unwrap_or(false), i.viewport().maximized.unwrap_or(false)));
+    // The toolbar row's height and the panel's top margin, measured.
+    let room = crate::title_bar::room(cfg!(target_os = "macos"), fullscreen, ui.ctx().zoom_factor(), 20.0, 2.0)?;
+    // Sensed before the buttons, so they stay on top of it.
+    let response = ui.interact(ui.clip_rect(), ui.scope_id().with("title_bar"), Sense::click_and_drag());
+    if response.double_clicked() {
+        ui.ctx().send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
+    } else if response.drag_started_by(egui::PointerButton::Primary) {
+        ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
+    }
+    Some(room)
+}
+
 /// Mark the whole panel as used, so its size is kept whatever the content.
 fn fill_panel(ui: &mut egui::Ui) {
     let full = ui.max_rect();
     ui.expand_to_include_rect(full);
 }
 
-/// Theme and zoom from the config. egui's own zoom keys are turned off:
-/// zooming is an action with keys from the config, and its level is saved.
+/// Theme, accent and zoom from the config. egui's own zoom keys are turned
+/// off: zooming is an action with keys from the config, and its level is saved.
 fn apply_config(ctx: &egui::Context, config: &Config) {
     ctx.set_theme(match config.theme {
         Theme::System => egui::ThemePreference::System,
         Theme::Light => egui::ThemePreference::Light,
         Theme::Dark => egui::ThemePreference::Dark,
     });
+    crate::palette::set_accent(config.accent);
+    for (theme, visuals) in [(egui::Theme::Dark, egui::Visuals::dark()), (egui::Theme::Light, egui::Visuals::light())] {
+        ctx.set_visuals_of(theme, config.accent.map_or(visuals.clone(), |accent| crate::palette::with_accent(visuals, accent)));
+    }
     ctx.options_mut(|o| o.zoom_with_keyboard = false);
     ctx.set_zoom_factor(config.zoom);
 }

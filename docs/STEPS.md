@@ -44,8 +44,9 @@ UI-free modules:
 | `src/remote_view.rs` | egui toolbar controls for fetch/pull/push: progress bar, Cancel, last result | Yes (egui only) |
 | `src/picker.rs` | Shared window pieces: key handling, selection movement, highlighted text, scrolling | Yes (egui only) |
 | `src/badge_view.rs` | Painting history badges, marks and the `+N` chip | Yes (egui only) |
-| `src/palette.rs` | The app's own colours per theme (graph lanes, change letters, diff rows, badges), with contrast tests | No (egui colour type only) |
-| `src/config.rs` | The config file `~/.config/DoGit/config.toml`: created with defaults, a small TOML reader, theme, zoom and `[keys]`, rewriting one line on change, reload when it changes | No |
+| `src/palette.rs` | The app's own colours per theme (graph lanes, change letters, diff rows, badges, code), the accent colour applied to egui's visuals, with contrast tests | No (egui colour types only) |
+| `src/title_bar.rs` | Room the toolbar leaves for the macOS window buttons when it is the title bar (tested) | No |
+| `src/config.rs` | The config file `~/.config/DoGit/config.toml`: created with defaults, a small TOML reader, theme, accent, zoom and `[keys]`, rewriting one line on change, reload when it changes | No |
 | `src/icons.rs` | Monochrome icons: the Phosphor glyphs we use, subset at compile time and added as a text-font fallback | Yes (egui fonts only) |
 | `src/shortcuts.rs` | The configurable actions and their default keys, parsing `Cmd+Shift+F`, conflicts, exact matching, labels (`⇧⌘F` on macOS, `Ctrl+Shift+F` elsewhere) | No (egui key types only) |
 | `src/nav.rs` | The fixed list keys (arrows, Page Up/Down, Home/End, Tab): list and folder-tree moves, panes, scrolling a row into view | No (egui key types only) |
@@ -64,7 +65,7 @@ UI-free modules:
 | `src/tray.rs` | Tray / menu bar icon and menu (Windows, macOS): menu entries and ids (tested), events to the app, leaving the Dock while hidden on macOS | Platform only (no egui drawing) |
 | `src/branch_picker.rs` | The branch window (Ctrl+B) | Yes (egui only) |
 | `src/repo_picker.rs` | The repository window (Ctrl+O), folder picker | Yes (egui only) |
-| `src/main.rs` | Window setup and icon; the repository argument and `--hidden`; handing off to a running copy; on macOS, starting out of the Dock when hidden | Yes (eframe only) |
+| `src/main.rs` | Window setup and icon; the repository argument and `--hidden`; handing off to a running copy; on macOS, the toolbar in the title bar and starting out of the Dock when hidden | Yes (eframe only) |
 | `build.rs` | Embeds `assets/icon/dogit.ico` in the Windows .exe | No |
 | `.github/workflows/ci.yml` | CI: tests, clippy and binary size on Windows, Linux and macOS | No |
 | `tools/make-icons` | Separate tool (not part of the app): renders `assets/icon/*.svg` into the PNGs and `dogit.ico` | No |
@@ -76,8 +77,8 @@ math in a UI-free module with tests, and keep `app.rs` to drawing and input.
 
 Status: ✅ done · 🔄 in progress · ⬜ not started
 
-Ideas not yet scheduled as a step (custom theming, profiling after steps
-17–22, packaging and updates) are in [LATER.md](LATER.md).
+Ideas not yet scheduled as a step (more custom theming, profiling after
+steps 17–23, packaging and updates) are in [LATER.md](LATER.md).
 
 1. ✅ **Open a repository; show branches, remotes and tags in a sidebar.**
    Path box plus Open and Reload buttons, `dogit <path>` on the command line,
@@ -879,6 +880,52 @@ Ideas not yet scheduled as a step (custom theming, profiling after steps
     Left for later: a setting to turn it off; nested block comments
     (Rust, Swift); C++ raw strings; JS regex literals; more languages
     (Dart, Zig, Elixir, Haskell, …).
+23. ✅ **A little custom theming: macOS title bar and accent colour** (part
+    of LATER.md's custom theming; the rest stays there).
+    - macOS: the toolbar is the title bar. The window draws under a
+      transparent title bar (`with_fullsize_content_view`,
+      `with_titlebar_shown(false)`, `with_title_shown(false)`); the toolbar
+      starts after the close, minimise and zoom buttons and its row is
+      centred on them at any zoom (at large zooms it stops at the top
+      edge). Its empty space drags the window (`StartDrag`) and a
+      double-click zooms it. In full screen it starts at the left edge.
+      Windows and Linux are unchanged.
+    - Accent colour: `accent = "#rrggbb"` (or `#rgb`) in `[general]` of
+      `config.toml`, `""` for the theme's own colours (the default; new
+      config files get the line, older ones work without it). It colours
+      the row and text selection, the selection outline (focus outline,
+      selected toggles), the text cursor and the current-branch badge. The
+      settings menu has the theme's own colour and eight presets (blue,
+      purple, pink, red, orange, yellow, green, graphite) as swatches; a
+      colour from the file shows as a ninth. The menu now stays open on
+      clicks inside, so themes and accents can be compared.
+    How: `src/palette.rs` gives each colour the accent replaces the
+    accent's hue at the replaced colour's luminance (mixed with black to
+    darken, which keeps the hue, or white to lighten), so contrast is what
+    the defaults have whatever colour the user picks. `with_accent` makes
+    the egui `Visuals` for each theme, set with `set_visuals_of`; the badge
+    reads the accent from a global set with the config. `src/config.rs`
+    reads and writes the colour; `src/title_bar.rs` (UI-free) has the room
+    for the window buttons (76 pt, centre line at 16 pt, measured on
+    macOS 26). egui's colour picker was tried first: it adds 49,776 bytes,
+    and a menu closes when its popup is clicked, so presets replaced it.
+    Tests: 111 → 115 (accents of every kind keep the contrast in both
+    themes, darkening keeps the hue, the stored accent; reading, writing
+    and rejecting colours in the config; the toolbar row centred on the
+    window buttons).
+    Measured on macOS (arm64, release): binary 6,509,264 → 6,509,264
+    bytes, unchanged (machine code 4,579,220 → 4,573,652 bytes as inlining
+    shifted, constants +384; both fit in the file's page padding).
+    Checked on macOS on this repository: the toolbar beside the window
+    buttons, dragging the window by the toolbar, double-click to zoom and
+    back, buttons still clickable; a red accent in the dark and light
+    themes (selection, Diff toggle, badge, selected file); green and the
+    theme default picked from the settings menu (applied at once, written
+    to the file). Not tried: full screen, zoom other than 1.0, Windows and
+    Linux (where only the accent applies).
+    Left for later (in LATER.md): our own title bar on Windows and Linux,
+    theme colours in `config.toml`, following macOS's double-click
+    setting.
 
 Check timings on any repo with:
 

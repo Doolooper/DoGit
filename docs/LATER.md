@@ -7,15 +7,21 @@ step's "Still to do" / "Left for later" list in STEPS.md.
 
 ## Recommended
 
-### 1. A little custom theming (to be decided)
+### 1. More custom theming
 
-For example a custom title bar: the toolbar drawn in the title bar area
-(macOS: transparent title bar with the traffic lights kept; Windows and
-Linux: no system decorations, our own drag area and window buttons). Maybe
-an accent color, or the theme's colors in `config.toml`. Decide the scope
-before starting.
+The macOS title bar and the accent colour are done (step 23 in STEPS.md).
+Still open, to decide:
 
-### 2. Profiling after steps 17–22
+- Windows and Linux: the toolbar in the title bar too, with no system
+  frame: our own drag area, minimise, maximise and close buttons, resizing
+  at the edges, Windows 11 snap layouts on the maximise button,
+  double-click to maximise, and window managers on Linux.
+- The theme's colours in `config.toml` (diff rows, code colours, graph
+  lanes), with the contrast rules checked on the user's colours.
+- macOS: follow the system's "double-click a window's title bar" setting
+  (minimise or do nothing) instead of always zooming.
+
+### 2. Profiling after steps 17–23
 
 Measure again on the 252k-commit repository, compared with the numbers in
 STEPS.md: load and reload time, memory, binary size, and frame time with

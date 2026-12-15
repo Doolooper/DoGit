@@ -32,6 +32,7 @@ mod repos;
 mod shortcuts;
 mod stash;
 mod stash_view;
+mod title_bar;
 mod tray;
 mod watch;
 mod worktree;
@@ -81,6 +82,11 @@ fn main() -> eframe::Result {
             .with_icon(std::sync::Arc::new(eframe::icon_data::from_png_bytes(APP_ICON).expect("bundled icon is a valid PNG"))),
         ..Default::default()
     };
+    // The toolbar goes in the title bar, beside the window buttons (step 23).
+    #[cfg(target_os = "macos")]
+    {
+        options.viewport = options.viewport.with_fullsize_content_view(true).with_titlebar_shown(false).with_title_shown(false);
+    }
     // Hidden at login: out of the Dock from the start, as while hidden later.
     #[cfg(target_os = "macos")]
     if hidden {

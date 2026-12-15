@@ -73,6 +73,8 @@ pub const ZOOM_RANGE: std::ops::RangeInclusive<f32> = 0.5..=3.0;
 #[derive(Debug, Clone, PartialEq)]
 pub struct Config {
     pub theme: Theme,
+    /// Accent colour for selections and the current branch; `None` keeps the theme's.
+    pub accent: Option<[u8; 3]>,
     /// UI scale; 1.0 is actual size.
     pub zoom: f32,
     pub close_to_tray: CloseToTray,
@@ -88,7 +90,7 @@ pub struct Config {
 
 impl Default for Config {
     fn default() -> Self {
-        Self { theme: Theme::System, zoom: 1.0, close_to_tray: CloseToTray::Ask, keys: Vec::new(), problems: Vec::new(), text: String::new(), file: None, modified: None }
+        Self { theme: Theme::System, accent: None, zoom: 1.0, close_to_tray: CloseToTray::Ask, keys: Vec::new(), problems: Vec::new(), text: String::new(), file: None, modified: None }
     }
 }
 
@@ -172,6 +174,11 @@ impl Config {
                     Some(theme) => config.theme = theme,
                     None => config.problems.push(problem(format!("theme: \"{t}\" is not system, light or dark"))),
                 },
+                ("general", "accent", Value::Text(t)) => match parse_color(&t) {
+                    Some(accent) => config.accent = accent,
+                    None => config.problems.push(problem(format!("accent: \"{t}\" is not a colour like \"#2f6fd6\", or \"\""))),
+                },
+                ("general", "accent", _) => config.problems.push(problem("accent: a colour in quotes, like \"#2f6fd6\"".to_string())),
                 ("general", "zoom", Value::Number(z)) if ZOOM_RANGE.contains(&(z as f32)) => config.zoom = z as f32,
                 ("general", "zoom", _) => config.problems.push(problem("zoom: a number from 0.5 to 3.0".to_string())),
                 ("general", "close_to_tray", Value::Bool(yes)) => config.close_to_tray = if yes { CloseToTray::Yes } else { CloseToTray::No },
@@ -190,6 +197,13 @@ impl Config {
         if self.theme != theme {
             self.theme = theme;
             self.set_value("general", "theme", &format!("\"{}\"", theme.key()));
+        }
+    }
+
+    pub fn set_accent(&mut self, accent: Option<[u8; 3]>) {
+        if self.accent != accent {
+            self.accent = accent;
+            self.set_value("general", "accent", &format!("\"{}\"", accent.map_or(String::new(), color_text)));
         }
     }
 
@@ -258,6 +272,29 @@ fn parse_value(value: &str) -> Result<Value, String> {
         _ => {}
     }
     value.parse::<f64>().map(Value::Number).map_err(|_| format!("cannot read \"{value}\"; put text in quotes"))
+}
+
+/// `#rrggbb` or `#rgb` (the `#` optional) as a colour; `""` as no colour.
+fn parse_color(text: &str) -> Option<Option<[u8; 3]>> {
+    let hex = text.trim();
+    if hex.is_empty() {
+        return Some(None);
+    }
+    let hex = hex.strip_prefix('#').unwrap_or(hex);
+    if !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let digit = |i: usize| u8::from_str_radix(&hex[i..i + 1], 16).unwrap_or(0);
+    match hex.len() {
+        3 => Some(Some([digit(0) * 17, digit(1) * 17, digit(2) * 17])),
+        6 => Some(Some([digit(0) * 16 + digit(1), digit(2) * 16 + digit(3), digit(4) * 16 + digit(5)])),
+        _ => None,
+    }
+}
+
+/// A colour as `#rrggbb`.
+pub fn color_text([r, g, b]: [u8; 3]) -> String {
+    format!("#{r:02x}{g:02x}{b:02x}")
 }
 
 /// A `"…"` string at the start of `text` (with `\"` and `\\`), and what follows it.
@@ -343,6 +380,9 @@ pub fn default_text(theme: Theme, mac: bool) -> String {
          # \"system\" follows the operating system; or \"light\" or \"dark\".\n",
     );
     out += &format!("theme = \"{}\"\n", theme.key());
+    out += "# Accent colour for selections, outlines and the current-branch badge,\n\
+            # like \"#2f6fd6\"; \"\" keeps the theme's own. It is made lighter or darker\n\
+            # to stay readable.\naccent = \"\"\n";
     out += "# Size of everything; 1.0 is actual size (0.5 to 3.0).\nzoom = 1.0\n";
     out += "# Closing the window keeps DoGit running in the tray (Windows) or menu bar\n\
             # (macOS): \"ask\" the first time, then true or false. Linux always quits.\n\
@@ -444,6 +484,26 @@ mod tests {
         assert_eq!(config.zoom, 1.0);
         let lines: Vec<&str> = config.problems.iter().map(|p| p.split(':').next().unwrap()).collect();
         assert_eq!(lines, vec!["line 2", "line 3", "line 4", "line 6", "line 7", "line 8"], "{:?}", config.problems);
+    }
+
+    #[test]
+    fn reads_and_writes_the_accent() {
+        let read = |value: &str| Config::from_text(&format!("[general]\naccent = {value}\n"));
+        assert_eq!(read("\"#2f6fd6\"").accent, Some([0x2f, 0x6f, 0xd6]));
+        assert_eq!(read("\"E01B24\"").accent, Some([0xe0, 0x1b, 0x24]));
+        assert_eq!(read("\"#0f8\"").accent, Some([0x00, 0xff, 0x88]));
+        assert_eq!(read("\"\"").accent, None);
+        for bad in ["\"#12345\"", "\"blue\"", "\"#ééé\"", "3"] {
+            let config = read(bad);
+            assert_eq!((config.accent, config.problems.len()), (None, 1), "{bad}");
+        }
+        let mut config = Config::from_text(&default_text(Theme::System, true));
+        assert_eq!(config.accent, None);
+        config.set_accent(Some([0xe0, 0x1b, 0x24]));
+        assert!(config.text.contains("accent = \"#e01b24\"\n"));
+        assert_eq!(Config::from_text(&config.text).accent, Some([0xe0, 0x1b, 0x24]));
+        config.set_accent(None);
+        assert!(config.text.contains("accent = \"\"\n"));
     }
 
     #[test]

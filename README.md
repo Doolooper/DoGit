@@ -54,7 +54,10 @@ as they do on the command line.
 - **Error log**: failed git commands, repositories that fail to load and
   crashes are written to a log file, for reporting a problem after its
   message is gone (see Configuration).
-- **Light and dark theme**, following the system by default.
+- **Light and dark theme**, following the system by default, with an
+  **accent colour** for selections and the current branch (presets in the
+  settings menu, or any colour in the config file). On macOS the toolbar
+  sits in the title bar, beside the window buttons.
 - **Small and quick**: a single binary of 6.5 MB on macOS, 7.4 MB on
   Windows and 11.2 MB on Linux. On a 252k-commit
   repository the history loads in about 0.6 s and the app uses about
@@ -107,6 +110,7 @@ menu shows it, for reporting a problem after its message is gone.
 ```toml
 [general]
 theme = "system"        # "system", "light" or "dark"
+accent = "#2f6fd6"      # selections and the current branch; "" for the theme's
 zoom = 1.0              # 0.5 to 3.0
 close_to_tray = "ask"   # "ask", true or false (Windows, macOS)
 
