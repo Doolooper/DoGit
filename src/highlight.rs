@@ -525,7 +525,8 @@ pub fn line_states<S: AsRef<str>>(lang: &Language, lines: impl IntoIterator<Item
         .into_iter()
         .map(|text| {
             let start = state;
-            state = line(lang, text.as_ref(), state).1;
+            // Only the state is needed: no spans, no keyword lookups.
+            state = Scanner { lang, b: text.as_ref().as_bytes(), spans: Vec::new(), keep: false }.run(state).1;
             start
         })
         .collect()
@@ -534,7 +535,7 @@ pub fn line_states<S: AsRef<str>>(lang: &Language, lines: impl IntoIterator<Item
 /// The highlighted pieces of one line that starts in `state`, and the state
 /// the next line starts in.
 pub fn line(lang: &Language, text: &str, state: State) -> (Vec<Span>, State) {
-    Scanner { lang, b: text.as_bytes(), spans: Vec::new() }.run(state)
+    Scanner { lang, b: text.as_bytes(), spans: Vec::new(), keep: true }.run(state)
 }
 
 fn is_word_byte(b: u8) -> bool {
@@ -551,11 +552,13 @@ struct Scanner<'a> {
     lang: &'a Language,
     b: &'a [u8],
     spans: Vec<Span>,
+    /// Collect the spans; `false` when only the end state is wanted.
+    keep: bool,
 }
 
 impl Scanner<'_> {
     fn push(&mut self, range: Range<usize>, token: Token) {
-        if !range.is_empty() {
+        if self.keep && !range.is_empty() {
             self.spans.push((range, token));
         }
     }
@@ -649,8 +652,14 @@ impl Scanner<'_> {
         // Where a string's prefix (`f` of `f"…"`) started.
         let mut prefix_start = None;
         while i < len {
-            let rest = &self.b[i..];
             let c = self.b[i];
+            // Nothing starts with a space: skip them before the checks below.
+            if c == b' ' || c == b'\t' {
+                prefix_start = None;
+                i += 1;
+                continue;
+            }
+            let rest = &self.b[i..];
 
             if lang.headings && c == b'#' && self.line_start(i) {
                 self.push(i..len, Token::Keyword);
@@ -783,8 +792,9 @@ impl Scanner<'_> {
                     i = end;
                     continue;
                 }
-                let token = self.classify(i, end);
-                if let Some(token) = token {
+                if self.keep
+                    && let Some(token) = self.classify(i, end)
+                {
                     self.push(i..end, token);
                 }
                 i = end;
@@ -1032,6 +1042,27 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    /// `line_states` skips spans and keyword lookups: it must still end each
+    /// line in the state `line` does.
+    #[test]
+    fn line_states_match_line() {
+        let extra = ["s = '''a", "b''' + r#\"x", "\"# /* c", "d */ $X <a>", "#!/bin/sh", "[section]", "\"\"\"doc", "end\"\"\""];
+        let lines: Vec<&str> = include_str!("highlight.rs").lines().chain(include_str!("../README.md").lines()).chain(extra).collect();
+        for path in ["a.rs", "a.py", "a.sh", "a.html", "a.toml", "a.yml", "a.c", "a.lua", "a.md", "a.sql", "a.js"] {
+            let lang = language(path).unwrap();
+            let mut state = State::Code;
+            let expected: Vec<State> = lines
+                .iter()
+                .map(|text| {
+                    let start = state;
+                    state = line(lang, text, start).1;
+                    start
+                })
+                .collect();
+            assert_eq!(line_states(lang, &lines), expected, "{path}");
         }
     }
 }

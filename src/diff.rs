@@ -98,8 +98,12 @@ impl FileDiff {
         if self.note.is_some() {
             return;
         }
-        let states = |text: &[u8]| highlight::line_states(lang, text.lines().map(String::from_utf8_lossy));
-        let (old_states, new_states) = (states(old), states(new));
+        // A line's state needs only the lines above it: stop after the last
+        // line the diff shows.
+        let last = |no: fn(&DiffLine) -> Option<u32>| self.lines.iter().filter_map(no).max().unwrap_or(0) as usize;
+        let (last_old, last_new) = (last(|l| l.old_no), last(|l| l.new_no));
+        let states = |text: &[u8], last| highlight::line_states(lang, text.lines().take(last).map(String::from_utf8_lossy));
+        let (old_states, new_states) = (states(old, last_old), states(new, last_new));
         let at = |states: &[State], no: Option<u32>| no.and_then(|n| states.get(n as usize - 1)).copied().unwrap_or_default();
         for line in &mut self.lines {
             line.state = match line.kind {

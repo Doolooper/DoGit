@@ -79,9 +79,9 @@ math in a UI-free module with tests, and keep `app.rs` to drawing and input.
 
 Status: ✅ done · 🔄 in progress · ⬜ not started
 
-Ideas not yet scheduled as a step (profiling after steps 17–25,
-packaging and updates; more custom theming, on hold) are in
-[LATER.md](LATER.md). The UI work (steps 23–25) is closed for now.
+Ideas not yet scheduled as a step (packaging and updates, faster file
+history; more custom theming, on hold) are in [LATER.md](LATER.md). The
+UI work (steps 23–25) is closed for now.
 
 1. ✅ **Open a repository; show branches, remotes and tags in a sidebar.**
    Path box plus Open and Reload buttons, `dogit <path>` on the command line,
@@ -1024,7 +1024,71 @@ packaging and updates; more custom theming, on hold) are in
     Checked on Linux (Xvfb): the icons in the dark theme, the History,
     Stashes and Push tooltips.
 
-Check timings on any repo with:
+26. ✅ **Profiling after steps 17–25.** The code before step 17
+    (707a26a) and after step 25, built the same way and run one after the
+    other on the same machine (Linux x86-64, 4 cores, this container) and
+    repository: rust-lang/rust, 357,263 commits, 371 graph lanes,
+    commit-graph written, warm cache. Three runs each; ranges below. The
+    numbers in step 8 come from a different repository and machine, so
+    they are compared only with each other here.
+
+    | | Before step 17 | Step 25 | Now |
+    |---|---|---|---|
+    | History load | 2.22–2.52 s | 2.25–2.47 s | 2.38–2.60 s |
+    | Graph layout | 0.26–0.30 s | 0.25–0.30 s | 0.29–0.38 s |
+    | Reload, nothing new | 0.16–0.17 s + graph 0.24–0.26 s | 0.16–0.18 s + 0.27–0.29 s | 0.16–0.18 s + 0.26–0.32 s |
+    | Working-copy status | 184–211 ms | 187–201 ms | 192–197 ms |
+    | Slowest single-file diff (the app diffs the selected file) | 14–16 ms | 68–72 ms | 42–43 ms |
+    | All files of the largest commit (2,136 files) | 0.39–0.44 s | 1.48–1.69 s | 0.78–0.92 s |
+    | App memory, private, after load | 479–480 MB | 482 MB (one run) | 480–483 MB |
+    | CPU while scrolling the history for 20 s | 48.6–48.7 s | — | 47.7–48.4 s |
+
+    Memory and scrolling are the app under Xvfb with software OpenGL
+    (Mesa's llvmpipe, which takes much of the memory and nearly all of the
+    scrolling CPU), 20 s after opening the repository; scrolling is 200
+    wheel steps down and 200 up at 20 a second. Idle CPU after load is 0
+    for both. Memory breakdown, unchanged: commit structs 52 MB, text
+    20 MB, parents 9 MB, `index_of` ~14 MB, graph 18 MB.
+
+    What got slower: diffs, by step 22's highlighting. To give each diff
+    line the state it starts in (inside a comment or a string), the old
+    and new file are scanned from their first line, and that scan built
+    every line's coloured spans and looked up every word, only to throw
+    them away. Fixed in `highlight.rs` and `diff.rs`:
+    - `line_states` scans for the state alone: no spans, no keyword
+      lookups. A test checks that it ends every line in the same state as
+      the full scan, for eleven languages over this file and the README.
+    - The scanner skips spaces and tabs before its checks.
+    - A diff scans each file only up to the last line it shows.
+    On the largest file in those commits (2.4 MB of generated Rust) the
+    state scan went from 16 ms to 13 ms per side; the slowest file diff
+    from ~69 ms to ~43 ms. The rest of the gap to 15 ms is the scan of
+    both sides of a multi-megabyte file, off the UI thread.
+
+    The new views (measured now):
+    - Stash list: 20–30 µs (no stashes; it reads the reflog with gix).
+    - File history of `src/librustdoc/clean/mod.rs` (2,131 commits,
+      several renames): 3.4–3.8 s, all of it `git log --follow` (3.3 s
+      run by hand). The same log without `--follow` takes 0.8 s, or
+      0.3 s with changed-path filters in the commit-graph (`git
+      commit-graph write --changed-paths`), which `--follow` does not use.
+    - Blame of that file (3,476 lines from 464 commits): 1.35–1.76 s, of
+      which `git blame --porcelain` is 1.1–1.4 s and highlighting ~1 ms;
+      the 60 lines of a screen are highlighted in 30–60 µs a frame.
+    The history, blame and status run on background threads, so none of
+    them stops the UI.
+
+    `load_real_repo` now also prints the slowest single-file diff, the
+    status and stash list times, and, with `DOGIT_TEST_FILE` set to a
+    path in the repository, the file history, blame and highlighting.
+    Tests: 125. Measured on Linux (x86-64, release): binary 11,347,448 →
+    11,347,832 bytes (+384). Not measured: Windows and macOS, the
+    252k-commit repository (all of the above is on rust-lang/rust).
+    Left for later: file history that shows the log without `--follow`
+    first and the renamed past when it arrives (see LATER.md).
+
+Check timings on any repo with (`DOGIT_TEST_FILE` adds one file's
+history, blame and highlighting):
 
 ```powershell
 $env:DOGIT_TEST_REPO = "D:\path\to\repo"; cargo test --release load_real_repo -- --ignored --nocapture

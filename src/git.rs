@@ -484,12 +484,18 @@ mod tests {
         // Diff the newest commits and report the slowest one.
         let handle = repo.handle.to_thread_local();
         let mut slowest = (std::time::Duration::ZERO, String::new());
+        // The app diffs one file when it is selected: the slowest of those.
+        let mut slowest_file = (std::time::Duration::ZERO, String::new());
         for c in repo.commits.iter().take(50) {
             let start = std::time::Instant::now();
             let files = crate::diff::commit_changes(&handle, c.id).unwrap();
             let mut lines = 0;
             for f in &files {
+                let one = std::time::Instant::now();
                 lines += crate::diff::file_diff(&handle, f).unwrap().lines.len();
+                if one.elapsed() > slowest_file.0 {
+                    slowest_file = (one.elapsed(), f.path.clone());
+                }
             }
             let took = start.elapsed();
             if took > slowest.0 {
@@ -497,6 +503,7 @@ mod tests {
             }
         }
         println!("  slowest full diff of the newest 50 commits: {:?} for {}", slowest.0, slowest.1);
+        println!("  slowest single file of those: {:?} for {}", slowest_file.0, slowest_file.1);
 
         let start = std::time::Instant::now();
         let again = super::reload(&repo).unwrap();
@@ -505,6 +512,41 @@ mod tests {
         println!("  reload with nothing new: {:?}, graph {:?}", reloaded, start.elapsed() - reloaded);
         assert_eq!(again.commits.len(), repo.commits.len());
         drop(graph);
+
+        // Working-copy status: git status, then the operation in progress
+        // and the merge tool (step 19).
+        let start = std::time::Instant::now();
+        let status = crate::worktree::status(&repo.path);
+        println!("  status: {:?} ({} entries)", start.elapsed(), status.map_or(0, |s| s.entries.len()));
+        // The Stashes mode's list (step 18).
+        let start = std::time::Instant::now();
+        let stashes = crate::stash::list(&handle).map_or(0, |s| s.len());
+        println!("  stash list: {:?} ({stashes} stashes)", start.elapsed());
+
+        // One file's history, blame and highlighting (steps 20, 22), with
+        // DOGIT_TEST_FILE set to a path in the repository.
+        let Ok(file) = std::env::var("DOGIT_TEST_FILE") else {
+            println!("  set DOGIT_TEST_FILE to a file in the repository for file history, blame and highlighting");
+            return;
+        };
+        let head = repo.head_id.expect("HEAD");
+        let start = std::time::Instant::now();
+        let commits = crate::file_history::log(&repo.path, head, &file).unwrap();
+        println!("  file history of {file}: {:?} ({} commits)", start.elapsed(), commits.len());
+        let start = std::time::Instant::now();
+        let blame = crate::file_history::blame(&repo.path, head, &file).unwrap();
+        println!("  blame with highlighting: {:?} ({} lines from {} commits)", start.elapsed(), blame.lines.len(), blame.commits.len());
+        if let Some(lang) = blame.lang {
+            let lines: Vec<&str> = blame.lines.iter().map(|l| l.text.as_str()).collect();
+            let start = std::time::Instant::now();
+            let states = crate::highlight::line_states(lang, &lines);
+            let took = start.elapsed();
+            let start = std::time::Instant::now();
+            for (text, state) in lines.iter().zip(&states).take(60) {
+                std::hint::black_box(crate::highlight::line(lang, text, *state));
+            }
+            println!("  highlighting: line states {took:?}, the 60 lines of a screen {:?}", start.elapsed());
+        }
     }
 
     #[test]

@@ -52,7 +52,9 @@ tests build throwaway repositories with
 `worktree::tests_support::{temp_repo, git}`.
 
 Timings and a memory breakdown on a large repository (the numbers in
-`docs/STEPS.md` come from a 252k-commit one):
+`docs/STEPS.md` come from a 252k-commit one; step 26's from
+rust-lang/rust). Set `DOGIT_TEST_FILE` to a path in the repository to add
+that file's history, blame and highlighting:
 
 ```powershell
 $env:DOGIT_TEST_REPO = "D:\path\to\large\repo"; cargo test --release load_real_repo -- --ignored --nocapture

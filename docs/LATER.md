@@ -7,15 +7,7 @@ step's "Still to do" / "Left for later" list in STEPS.md.
 
 ## Recommended
 
-### 1. Profiling after steps 17–25
-
-Measure again on the 252k-commit repository, compared with the numbers in
-STEPS.md: load and reload time, memory, binary size, and frame time with
-the new views (Stashes, Conflicts, file history, blame and highlighting
-of a large file, `git log --follow` on a file with a long history). Fix
-what got slower.
-
-### 2. Packaging and updates
+### 1. Packaging and updates
 
 - Windows: an installer (MSI or a `winget` manifest) with a Start menu
   entry and "Open folder in DoGit", and a signed `.exe` so SmartScreen
@@ -28,6 +20,14 @@ what got slower.
   it), and a tarball or AppImage.
 - All: the version in an About box, and an optional "new version
   available" check. CI could build these artefacts.
+
+### 2. Faster file history
+
+`git log --follow` takes 3.4–3.8 s for a file with 2,131 commits in
+rust-lang/rust (step 26), while the same log without `--follow` takes
+0.3–0.8 s: `--follow` does not use the commit-graph's changed-path
+filters. Show the log without `--follow` first, then run the `--follow`
+log and add the commits from before the renames when it arrives.
 
 ## On hold
 
