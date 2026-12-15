@@ -18,7 +18,9 @@ as they do on the command line.
 - **History**: commit graph with branch and tag badges, virtualized so
   repositories with hundreds of thousands of commits scroll smoothly;
   "Current branch only" view; commit details with the changed files as a
-  folder tree, and a diff for each file.
+  folder tree, and a diff for each file. Right-click a commit to copy its
+  hash or message, check it out, put a branch or tag on it, cherry-pick or
+  revert it, or reset the current branch to it.
 - **Changes**: unstaged and staged files as folder trees; stage or unstage
   a file, a folder or everything; commit with a summary and details.
 - **Branches**: a branch window with search, the branch tree and checkout.

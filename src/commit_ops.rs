@@ -1,0 +1,271 @@
+//! What the history's right-click menu does to a commit: check it out,
+//! put a branch or tag on it, cherry-pick or revert it, or reset the
+//! current branch to it. Every one runs through the `git` CLI, like the
+//! other writes, so the user's hooks and config apply.
+//!
+//! Which operations ask first, what they say, the git arguments and the
+//! name checks are plain code with tests; the menu and dialogs are in
+//! `app.rs`.
+
+use std::path::Path;
+
+use anyhow::Result;
+use gix::ObjectId;
+
+use crate::worktree::run_git;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ResetMode {
+    /// Keep the changes staged.
+    Soft,
+    /// Keep the changes, unstaged.
+    Mixed,
+    /// Throw the changes away.
+    Hard,
+}
+
+impl ResetMode {
+    pub const ALL: [ResetMode; 3] = [ResetMode::Soft, ResetMode::Mixed, ResetMode::Hard];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            ResetMode::Soft => "Soft",
+            ResetMode::Mixed => "Mixed",
+            ResetMode::Hard => "Hard",
+        }
+    }
+
+    fn flag(self) -> &'static str {
+        match self {
+            ResetMode::Soft => "--soft",
+            ResetMode::Mixed => "--mixed",
+            ResetMode::Hard => "--hard",
+        }
+    }
+
+    /// What happens to the changes after the commit.
+    pub fn keeps(self) -> &'static str {
+        match self {
+            ResetMode::Soft => "keep their changes, staged",
+            ResetMode::Mixed => "keep their changes, unstaged",
+            ResetMode::Hard => "are dropped, with all uncommitted changes",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CommitOp {
+    /// `git switch --detach <commit>`
+    Checkout,
+    /// `git branch <name> <commit>`, or `git switch -c` to check it out too.
+    NewBranch { name: String, checkout: bool },
+    /// `git tag <name> <commit>` (a lightweight tag).
+    NewTag { name: String },
+    /// `git cherry-pick <commit>` onto the current branch.
+    CherryPick,
+    /// `git revert --no-edit <commit>`: a new commit undoing it.
+    Revert,
+    /// `git reset --soft|--mixed|--hard <commit>`
+    Reset(ResetMode),
+}
+
+impl CommitOp {
+    /// The git command line (after `git`). A merge commit needs a parent
+    /// to cherry-pick or revert against: the first, the branch it was merged into.
+    pub fn args(&self, id: ObjectId, is_merge: bool) -> Vec<String> {
+        let id = id.to_string();
+        let mainline = |mut args: Vec<String>| {
+            if is_merge {
+                args.extend(["-m".into(), "1".into()]);
+            }
+            args
+        };
+        match self {
+            CommitOp::Checkout => vec!["switch".into(), "--detach".into(), id],
+            CommitOp::NewBranch { name, checkout: false } => vec!["branch".into(), "--".into(), name.clone(), id],
+            CommitOp::NewBranch { name, checkout: true } => vec!["switch".into(), "-c".into(), name.clone(), id],
+            CommitOp::NewTag { name } => vec!["tag".into(), "--".into(), name.clone(), id],
+            CommitOp::CherryPick => {
+                let mut args = mainline(vec!["cherry-pick".into()]);
+                args.push(id);
+                args
+            }
+            CommitOp::Revert => {
+                let mut args = mainline(vec!["revert".into(), "--no-edit".into()]);
+                args.push(id);
+                args
+            }
+            CommitOp::Reset(mode) => vec!["reset".into(), mode.flag().into(), id],
+        }
+    }
+
+    /// Text for a confirmation, if this asks first. `short` is the commit's
+    /// short id, `branch` the current branch (`None` when detached).
+    pub fn confirmation(&self, short: &str, branch: Option<&str>) -> Option<String> {
+        match self {
+            CommitOp::Checkout => Some(format!(
+                "Check out {short}? This leaves you on no branch (a detached HEAD); new commits there belong to no branch until you create one."
+            )),
+            CommitOp::Reset(mode) => {
+                let target = branch.map_or_else(|| "HEAD".to_string(), |b| format!("branch {b}"));
+                Some(format!("Reset {target} to {short}? Commits after it leave the branch and {}.", mode.keeps()))
+            }
+            _ => None,
+        }
+    }
+
+    /// What the menu says while it runs.
+    pub fn running(&self, short: &str) -> String {
+        match self {
+            CommitOp::Checkout => format!("Checking out {short}…"),
+            CommitOp::NewBranch { name, .. } => format!("Creating branch {name}…"),
+            CommitOp::NewTag { name } => format!("Creating tag {name}…"),
+            CommitOp::CherryPick => format!("Cherry-picking {short}…"),
+            CommitOp::Revert => format!("Reverting {short}…"),
+            CommitOp::Reset(mode) => format!("Resetting ({}) to {short}…", mode.name().to_lowercase()),
+        }
+    }
+
+    /// What it says when done.
+    pub fn done(&self, short: &str) -> String {
+        match self {
+            CommitOp::Checkout => format!("Checked out {short}"),
+            CommitOp::NewBranch { name, checkout: true } => format!("Created and checked out {name}"),
+            CommitOp::NewBranch { name, checkout: false } => format!("Created branch {name}"),
+            CommitOp::NewTag { name } => format!("Created tag {name}"),
+            CommitOp::CherryPick => format!("Cherry-picked {short}"),
+            CommitOp::Revert => format!("Reverted {short}"),
+            CommitOp::Reset(mode) => format!("Reset ({}) to {short}", mode.name().to_lowercase()),
+        }
+    }
+
+    /// After it, select the new HEAD (it moved), or keep the selected commit.
+    pub fn moves_head(&self) -> bool {
+        !matches!(self, CommitOp::NewBranch { checkout: false, .. } | CommitOp::NewTag { .. })
+    }
+}
+
+/// Run `op` on commit `id`. Git's own message is the error, including its
+/// hints when a cherry-pick or revert stops on conflicts.
+pub fn run(repo: &Path, op: &CommitOp, id: ObjectId, is_merge: bool) -> Result<()> {
+    let args = op.args(id, is_merge);
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    run_git(repo, &args, None).map(drop)
+}
+
+/// A quick check of a new branch or tag name, so the dialog can say what is
+/// wrong as you type. Git checks again (`git check-ref-format` rules).
+pub fn check_name(name: &str) -> Result<(), &'static str> {
+    if name.is_empty() {
+        return Err("Enter a name");
+    }
+    if name.chars().any(|c| c.is_whitespace() || c.is_control() || "~^:?*[\\".contains(c)) {
+        return Err("No spaces or any of ~ ^ : ? * [ \\");
+    }
+    if name.starts_with('-') || name.starts_with('/') || name.ends_with('/') || name.ends_with('.') {
+        return Err("Cannot start with - or /, or end with / or .");
+    }
+    if name.contains("..") || name.contains("//") || name.contains("@{") || name == "@" {
+        return Err("No .., //, @{ or a lone @");
+    }
+    if name.split('/').any(|part| part.starts_with('.') || part.ends_with(".lock")) {
+        return Err("No part may start with . or end with .lock");
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::worktree::tests_support::{git, temp_repo};
+
+    fn id(hex: &str) -> ObjectId {
+        ObjectId::from_hex(hex.as_bytes()).unwrap()
+    }
+
+    const A: &str = "1111111111111111111111111111111111111111";
+
+    #[test]
+    fn git_arguments() {
+        let a = id(A);
+        let args = |op: CommitOp, merge| op.args(a, merge).join(" ");
+        assert_eq!(args(CommitOp::Checkout, false), format!("switch --detach {A}"));
+        assert_eq!(args(CommitOp::NewBranch { name: "x".into(), checkout: false }, false), format!("branch -- x {A}"));
+        assert_eq!(args(CommitOp::NewBranch { name: "x".into(), checkout: true }, false), format!("switch -c x {A}"));
+        assert_eq!(args(CommitOp::NewTag { name: "v1".into() }, false), format!("tag -- v1 {A}"));
+        assert_eq!(args(CommitOp::CherryPick, false), format!("cherry-pick {A}"));
+        assert_eq!(args(CommitOp::CherryPick, true), format!("cherry-pick -m 1 {A}"));
+        assert_eq!(args(CommitOp::Revert, true), format!("revert --no-edit -m 1 {A}"));
+        assert_eq!(args(CommitOp::Reset(ResetMode::Hard), false), format!("reset --hard {A}"));
+    }
+
+    #[test]
+    fn which_ask_first() {
+        assert!(CommitOp::Checkout.confirmation("1a2b", Some("main")).is_some());
+        let hard = CommitOp::Reset(ResetMode::Hard).confirmation("1a2b", Some("main")).unwrap();
+        assert!(hard.contains("branch main") && hard.contains("dropped"));
+        assert!(CommitOp::Reset(ResetMode::Soft).confirmation("1a2b", None).unwrap().starts_with("Reset HEAD"));
+        assert!(CommitOp::CherryPick.confirmation("1a2b", Some("main")).is_none());
+        assert!(CommitOp::NewTag { name: "v1".into() }.confirmation("1a2b", None).is_none());
+        assert!(!CommitOp::NewTag { name: "v1".into() }.moves_head());
+        assert!(CommitOp::NewBranch { name: "x".into(), checkout: true }.moves_head());
+    }
+
+    #[test]
+    fn names() {
+        for good in ["feature/login", "v1.2.0", "fix-42", "user/a.b"] {
+            assert_eq!(check_name(good), Ok(()), "{good}");
+        }
+        for bad in ["", "has space", "a..b", "-x", "x/", "x.", "a//b", "x.lock", "a/.b", "a~1", "a^", "a:b", "@", "a@{1}"] {
+            assert!(check_name(bad).is_err(), "{bad}");
+        }
+    }
+
+    fn head(dir: &Path) -> String {
+        git(dir, &["rev-parse", "HEAD"]).trim().to_string()
+    }
+
+    fn commit(dir: &Path, file: &str, text: &str, message: &str) -> ObjectId {
+        std::fs::write(dir.join(file), text).unwrap();
+        git(dir, &["add", file]);
+        git(dir, &["commit", "-q", "-m", message]);
+        id(&head(dir))
+    }
+
+    /// Every operation against a real repository.
+    #[test]
+    fn runs_each_operation() {
+        let (_tmp, dir) = temp_repo();
+        let dir = dir.as_path();
+        let first = commit(dir, "a.txt", "one\n", "first");
+        let second = commit(dir, "b.txt", "two\n", "second");
+
+        run(dir, &CommitOp::NewTag { name: "v1".into() }, first, false).unwrap();
+        assert_eq!(git(dir, &["rev-parse", "v1"]).trim(), first.to_string());
+        run(dir, &CommitOp::NewBranch { name: "old".into(), checkout: false }, first, false).unwrap();
+        assert_eq!(git(dir, &["rev-parse", "old"]).trim(), first.to_string());
+        assert!(run(dir, &CommitOp::NewBranch { name: "old".into(), checkout: false }, first, false).is_err(), "exists");
+
+        // Revert the second commit: b.txt goes away in a new commit.
+        run(dir, &CommitOp::Revert, second, false).unwrap();
+        assert!(!dir.join("b.txt").exists());
+        // Cherry-pick it back onto a branch made at the first commit.
+        run(dir, &CommitOp::NewBranch { name: "pick".into(), checkout: true }, first, false).unwrap();
+        assert_eq!(git(dir, &["branch", "--show-current"]).trim(), "pick");
+        run(dir, &CommitOp::CherryPick, second, false).unwrap();
+        assert_eq!(std::fs::read_to_string(dir.join("b.txt")).unwrap(), "two\n");
+
+        // Resets on main: soft keeps the change staged, hard drops it.
+        git(dir, &["switch", "-q", "main"]);
+        run(dir, &CommitOp::Reset(ResetMode::Soft), second, false).unwrap();
+        assert_eq!(head(dir), second.to_string());
+        assert!(git(dir, &["status", "--porcelain"]).contains("D  b.txt"), "revert's change kept, staged");
+        run(dir, &CommitOp::Reset(ResetMode::Hard), first, false).unwrap();
+        assert_eq!(head(dir), first.to_string());
+        assert_eq!(git(dir, &["status", "--porcelain"]).trim(), "");
+
+        run(dir, &CommitOp::Checkout, second, false).unwrap();
+        assert_eq!(git(dir, &["branch", "--show-current"]).trim(), "", "detached");
+        assert_eq!(head(dir), second.to_string());
+    }
+}

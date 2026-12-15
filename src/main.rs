@@ -8,6 +8,7 @@ mod badges;
 mod config;
 mod branch_picker;
 mod branches;
+mod commit_ops;
 mod diff;
 mod file_tree;
 mod fuzzy;

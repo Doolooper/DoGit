@@ -27,6 +27,7 @@ use crate::remote_view::RemoteView;
 use crate::repo_picker::{RepoEvent, RepoPicker};
 use crate::repos::{self, RepoList};
 use crate::autostart;
+use crate::commit_ops::{self, CommitOp, ResetMode};
 use crate::config::{self, CloseToTray, Config, Theme};
 use crate::nav::{self, ListView, NavKeys, Pane, TreeCursor, TreeMove};
 use crate::shortcuts::{Action, Keymap, Scope};
@@ -102,6 +103,31 @@ impl Loaded {
             None => self.repo.index_of.get(&id).copied(),
         }
     }
+}
+
+/// A choice in the history's right-click menu.
+enum MenuPick {
+    CopyHash,
+    CopyMessage,
+    NewBranch,
+    NewTag,
+    Op(CommitOp),
+}
+
+/// A dialog opened from the history's right-click menu.
+struct CommitDialog {
+    id: ObjectId,
+    short: String,
+    summary: String,
+    is_merge: bool,
+    kind: DialogKind,
+}
+
+enum DialogKind {
+    /// A name for a new branch (`tag` false) or tag.
+    Name { tag: bool, name: String, checkout: bool, focused: bool },
+    /// Yes or no before a checkout or reset.
+    Confirm { op: CommitOp, text: String },
 }
 
 enum State {
@@ -232,6 +258,12 @@ pub struct DoGitApp {
     /// dropped on exit, which removes its `instance.txt`.
     instance: Option<Listener>,
     requests: Option<std::sync::mpsc::Receiver<Request>>,
+    /// The history's right-click menu: a dialog waiting for a name or a yes.
+    commit_dialog: Option<CommitDialog>,
+    /// A commit operation running (with the commit's short id).
+    commit_job: Option<Job<(CommitOp, String), ()>>,
+    /// The last commit operation's result, shown in the toolbar.
+    commit_result: Option<Result<String, String>>,
     /// Watches the open repository's `.git` for changes made elsewhere.
     watch: Option<RepoWatcher>,
     /// Start at sign-in: `None` until the check started in `new` is done.
@@ -292,6 +324,9 @@ impl DoGitApp {
             ask_close: false,
             instance,
             requests,
+            commit_dialog: None,
+            commit_job: None,
+            commit_result: None,
             watch: None,
             sign_in: None,
             // Off the main thread: on Windows it runs reg.exe.
@@ -357,6 +392,8 @@ impl DoGitApp {
         self.current_path = Some(repos::normalize(&path));
         self.head_view_job = None;
         self.watch = None;
+        self.commit_dialog = None;
+        self.commit_result = None;
         self.state = State::Loading { path, rx };
         self.reloading = None;
         self.selected = None;
@@ -525,6 +562,20 @@ impl DoGitApp {
             }
 
             ui.separator();
+            if let Some(job) = &self.commit_job {
+                ui.spinner();
+                ui.label(job.key.0.running(&job.key.1));
+                ui.separator();
+            } else if let Some(result) = &self.commit_result {
+                let shown = match result {
+                    Ok(done) => ui.label(format!("{} {done}", icons::CHECK)),
+                    Err(err) => ui.colored_label(ui.visuals().error_fg_color, err.lines().next().unwrap_or_default()).on_hover_text(err),
+                };
+                if shown.interact(Sense::click()).on_hover_text("Click to dismiss").clicked() {
+                    self.commit_result = None;
+                }
+                ui.separator();
+            }
             match &self.state {
                 State::Empty => {
                     ui.weak("No repository open.");
@@ -585,7 +636,7 @@ impl DoGitApp {
     /// that has the cursor.
     fn shortcuts(&mut self, ctx: &egui::Context) {
         self.worktree_keys = WorktreeKeys::default();
-        if self.repo_picker.is_open() || self.branch_picker.is_open() || self.show_shortcuts {
+        if self.repo_picker.is_open() || self.branch_picker.is_open() || self.show_shortcuts || self.commit_dialog.is_some() {
             self.pending_nav.clear();
             return;
         }
@@ -667,6 +718,7 @@ impl DoGitApp {
     fn pickers(&mut self, ctx: &egui::Context) {
         self.shortcuts_window(ctx);
         self.close_to_tray_window(ctx);
+        self.commit_dialog_window(ctx);
         match self.branch_picker.show(ctx, self.keymap.label(Action::SwitchBranch)) {
             Some(BranchEvent::CheckedOut) => self.refresh_history(false),
             Some(BranchEvent::Show(id)) => self.select(id),
@@ -719,14 +771,21 @@ impl DoGitApp {
         let hover = ui.visuals().widgets.hovered.weak_bg_fill;
         let palette = Palette::of(ui.visuals());
 
+        let mut menu_pick = None;
+        let writable = self.can_write();
         let output = scroll.show_rows(ui, ROW_HEIGHT, row_count, |ui, range| {
             for i in range {
                 let commit = &repo.commits[head_view.map_or(i, |v| v.rows[i])];
                 let (rect, response) =
                     ui.allocate_exact_size(Vec2::new(ui.available_width(), ROW_HEIGHT), Sense::click());
-                if response.clicked() {
+                if response.clicked() || response.secondary_clicked() {
                     clicked = Some(commit.id);
                 }
+                response.context_menu(|ui| {
+                    if let Some(pick) = commit_menu(ui, repo.head_id == Some(commit.id), writable) {
+                        menu_pick = Some((commit.id, pick));
+                    }
+                });
                 let painter = ui.painter_at(rect);
                 if self.selected == Some(commit.id) {
                     painter.rect_filled(rect, CornerRadius::ZERO, selection);
@@ -798,6 +857,151 @@ impl DoGitApp {
             && self.can_switch()
         {
             self.branch_picker.open_at(&loaded.repo, &name);
+        }
+        if let Some((id, pick)) = menu_pick {
+            self.menu_picked(ui.ctx(), id, pick);
+        }
+    }
+
+    /// Git writes from the history menu: not while loading or while git runs.
+    fn can_write(&self) -> bool {
+        matches!(self.state, State::Ready(_)) && !self.remote.is_running() && !self.worktree.is_busy() && self.commit_job.is_none()
+    }
+
+    fn menu_picked(&mut self, ctx: &egui::Context, id: ObjectId, pick: MenuPick) {
+        let State::Ready(loaded) = &self.state else {
+            return;
+        };
+        let Some(&index) = loaded.repo.index_of.get(&id) else {
+            return;
+        };
+        let commit = &loaded.repo.commits[index];
+        let short = id.to_hex_with_len(8).to_string();
+        let is_merge = commit.parents.len() > 1;
+        let dialog = |kind| CommitDialog { id, short: short.clone(), summary: commit.summary.clone(), is_merge, kind };
+        match pick {
+            MenuPick::CopyHash => ctx.copy_text(id.to_string()),
+            MenuPick::CopyMessage => {
+                if let Ok(text) = git::commit_text(&loaded.repo.handle.to_thread_local(), id) {
+                    ctx.copy_text(text.message.trim_end().to_string());
+                }
+            }
+            MenuPick::NewBranch => self.commit_dialog = Some(dialog(DialogKind::Name { tag: false, name: String::new(), checkout: true, focused: false })),
+            MenuPick::NewTag => self.commit_dialog = Some(dialog(DialogKind::Name { tag: true, name: String::new(), checkout: false, focused: false })),
+            MenuPick::Op(op) => match op.confirmation(&short, loaded.repo.head_branch.as_deref()) {
+                Some(text) => self.commit_dialog = Some(dialog(DialogKind::Confirm { op, text })),
+                None => self.start_commit_op(op, id, is_merge, short),
+            },
+        }
+    }
+
+    fn start_commit_op(&mut self, op: CommitOp, id: ObjectId, is_merge: bool, short: String) {
+        let State::Ready(loaded) = &self.state else {
+            return;
+        };
+        let path = self.worktree.repo_path().map_or_else(|| loaded.repo.path.clone(), Path::to_path_buf);
+        self.commit_result = None;
+        let job_op = op.clone();
+        self.commit_job = Some(Job::spawn((op, short), move || commit_ops::run(&path, &job_op, id, is_merge)));
+    }
+
+    /// A finished commit operation: show its result and read the history again.
+    fn poll_commit_op(&mut self, ctx: &egui::Context) {
+        let Some(job) = self.commit_job.as_mut() else {
+            return;
+        };
+        job.poll(ctx);
+        let (op, short) = &job.key;
+        let keep_selection = match &job.state {
+            JobState::Running(_) => return,
+            JobState::Done(()) => {
+                self.commit_result = Some(Ok(op.done(short)));
+                !op.moves_head()
+            }
+            JobState::Failed(err) => {
+                self.commit_result = Some(Err(err.clone()));
+                true // a failed cherry-pick may still have changed files
+            }
+        };
+        self.commit_job = None;
+        self.refresh_history(keep_selection);
+    }
+
+    /// A name for a new branch or tag, or a yes before a checkout or reset.
+    fn commit_dialog_window(&mut self, ctx: &egui::Context) {
+        let Some(dialog) = self.commit_dialog.as_mut() else {
+            return;
+        };
+        let mut confirmed = false;
+        let mut cancel = false;
+        let modal = egui::Modal::new(egui::Id::unique("commit_dialog")).show(ctx, |ui| {
+            ui.set_width(420.0);
+            match &mut dialog.kind {
+                DialogKind::Name { tag, name, checkout, focused } => {
+                    ui.heading(if *tag { "New tag" } else { "New branch" });
+                    ui.add_space(4.0);
+                    ui.weak(format!("At {} {}", dialog.short, dialog.summary));
+                    ui.add_space(8.0);
+                    let edit = ui.add(egui::TextEdit::singleline(name).hint_text(if *tag { "v1.0.0" } else { "feature/name" }).desired_width(f32::INFINITY));
+                    if !*focused {
+                        edit.request_focus();
+                        *focused = true;
+                    }
+                    let check = commit_ops::check_name(name.trim());
+                    if !*tag {
+                        ui.checkbox(checkout, "Check out the new branch");
+                    }
+                    match check {
+                        Err(problem) if !name.is_empty() => {
+                            ui.colored_label(ui.visuals().warn_fg_color, problem);
+                        }
+                        _ => {
+                            ui.label("");
+                        }
+                    }
+                    let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let create = ui.add_enabled(check.is_ok(), egui::Button::new("Create")).clicked();
+                        if ui.button("Cancel").clicked() {
+                            cancel = true;
+                        }
+                        confirmed = check.is_ok() && (create || enter);
+                    });
+                }
+                DialogKind::Confirm { op, text } => {
+                    ui.heading(match op {
+                        CommitOp::Reset(mode) => format!("Reset ({})", mode.name().to_lowercase()),
+                        _ => "Check out a commit".to_string(),
+                    });
+                    ui.add_space(6.0);
+                    ui.label(text.as_str());
+                    if matches!(op, CommitOp::Reset(ResetMode::Hard)) {
+                        ui.add_space(4.0);
+                        ui.colored_label(ui.visuals().warn_fg_color, "Uncommitted changes cannot be recovered.");
+                    }
+                    ui.add_space(10.0);
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let label = if matches!(op, CommitOp::Reset(_)) { "Reset" } else { "Check out" };
+                        confirmed = ui.button(label).clicked() || ui.input(|i| i.key_pressed(egui::Key::Enter));
+                        if ui.button("Cancel").clicked() {
+                            cancel = true;
+                        }
+                    });
+                }
+            }
+        });
+        if modal.should_close() || cancel {
+            self.commit_dialog = None;
+            return;
+        }
+        if confirmed && self.can_write() {
+            let dialog = self.commit_dialog.take().expect("checked above");
+            let op = match dialog.kind {
+                DialogKind::Name { tag: true, name, .. } => CommitOp::NewTag { name: name.trim().to_string() },
+                DialogKind::Name { tag: false, name, checkout, .. } => CommitOp::NewBranch { name: name.trim().to_string(), checkout },
+                DialogKind::Confirm { op, .. } => op,
+            };
+            self.start_commit_op(op, dialog.id, dialog.is_merge, dialog.short);
         }
     }
 
@@ -972,7 +1176,7 @@ impl DoGitApp {
         let Some(watch) = &self.watch else {
             return;
         };
-        let can_act = matches!(self.state, State::Ready(_)) && self.reloading.is_none() && !self.remote.is_running() && !self.worktree.is_busy();
+        let can_act = self.can_write() && self.reloading.is_none();
         match watch.poll(can_act) {
             watch::Poll::Idle => {}
             watch::Poll::Wait(after) => ctx.request_repaint_after(after),
@@ -1456,7 +1660,7 @@ impl eframe::App for DoGitApp {
     /// move through our lists instead of egui's focus between buttons. A text
     /// box with the cursor and the windows (which have their own list) keep them.
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
-        if self.repo_picker.is_open() || self.branch_picker.is_open() || self.show_shortcuts || ctx.text_edit_focused() {
+        if self.repo_picker.is_open() || self.branch_picker.is_open() || self.show_shortcuts || self.commit_dialog.is_some() || ctx.text_edit_focused() {
             return;
         }
         self.pending_nav.extend(NavKeys::take(&mut raw_input.events));
@@ -1468,6 +1672,7 @@ impl eframe::App for DoGitApp {
         // Here, not in `ui`, so a reload also finishes while hidden in the tray.
         self.poll_loading(ctx);
         self.poll_reloading(ctx);
+        self.poll_commit_op(ctx);
         self.watched_changes(ctx);
         // Here and not in `ui`: when the window is fully covered eframe runs
         // only `logic`, and closes unless `logic` sends CancelClose.
@@ -1715,4 +1920,50 @@ pub(crate) fn show_diff(
                 painter.text(Pos2::new(left + text_x, cy), Align2::LEFT_CENTER, &line.text, font.clone(), color);
             }
         });
+}
+
+/// The history's right-click menu for one commit. `is_head`: the commit is
+/// HEAD (nothing to check out, cherry-pick or reset to); `writable`: no git
+/// command is running.
+fn commit_menu(ui: &mut egui::Ui, is_head: bool, writable: bool) -> Option<MenuPick> {
+    let mut pick = None;
+    if ui.button("Copy hash").clicked() {
+        pick = Some(MenuPick::CopyHash);
+    }
+    if ui.button("Copy message").clicked() {
+        pick = Some(MenuPick::CopyMessage);
+    }
+    ui.separator();
+    ui.add_enabled_ui(writable, |ui| {
+        if ui.add_enabled(!is_head, egui::Button::new("Check out…")).on_hover_text("A detached HEAD at this commit").clicked() {
+            pick = Some(MenuPick::Op(CommitOp::Checkout));
+        }
+        if ui.button("New branch here…").clicked() {
+            pick = Some(MenuPick::NewBranch);
+        }
+        if ui.button("New tag here…").clicked() {
+            pick = Some(MenuPick::NewTag);
+        }
+        ui.separator();
+        if ui.add_enabled(!is_head, egui::Button::new("Cherry-pick")).on_hover_text("Apply this commit on the current branch").clicked() {
+            pick = Some(MenuPick::Op(CommitOp::CherryPick));
+        }
+        if ui.button("Revert").on_hover_text("A new commit that undoes this one").clicked() {
+            pick = Some(MenuPick::Op(CommitOp::Revert));
+        }
+        ui.separator();
+        ui.add_enabled_ui(!is_head, |ui| {
+            ui.menu_button("Reset current branch to here", |ui| {
+                for mode in ResetMode::ALL {
+                    if ui.button(format!("{}…", mode.name())).on_hover_text(format!("Later commits {}", mode.keeps())).clicked() {
+                        pick = Some(MenuPick::Op(CommitOp::Reset(mode)));
+                    }
+                }
+            });
+        });
+    });
+    if pick.is_some() {
+        ui.close();
+    }
+    pick
 }

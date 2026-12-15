@@ -49,6 +49,7 @@ UI-free modules:
 | `src/icons.rs` | Monochrome icons: the Phosphor glyphs we use, subset at compile time and added as a text-font fallback | Yes (egui fonts only) |
 | `src/shortcuts.rs` | The configurable actions and their default keys, parsing `Cmd+Shift+F`, conflicts, exact matching, labels (`⇧⌘F` on macOS, `Ctrl+Shift+F` elsewhere) | No (egui key types only) |
 | `src/nav.rs` | The fixed list keys (arrows, Page Up/Down, Home/End, Tab): list and folder-tree moves, panes, scrolling a row into view | No (egui key types only) |
+| `src/commit_ops.rs` | The history's right-click operations: git arguments, which ask first and their text, ref-name check (tested) | No |
 | `src/watch.rs` | Watches `.git` (notify): which changed paths mean history or status, waiting for quiet (tested) | No |
 | `src/instance.rs` | Single instance: hands a later launch's repository to the running copy over a localhost socket (tested) | No |
 | `src/autostart.rs` | Start at sign-in: macOS LaunchAgent, Windows Run value via `reg.exe`; their text formats (tested) | No |
@@ -67,8 +68,8 @@ math in a UI-free module with tests, and keep `app.rs` to drawing and input.
 
 Status: ✅ done · 🔄 in progress · ⬜ not started
 
-Ideas not yet scheduled as a step (a commit context menu, stash,
-conflicts and more) are in [LATER.md](LATER.md).
+Ideas not yet scheduled as a step (stash, conflicts, file history and
+more) are in [LATER.md](LATER.md).
 
 1. ✅ **Open a repository; show branches, remotes and tags in a sidebar.**
    Path box plus Open and Reload buttons, `dogit <path>` on the command line,
@@ -599,6 +600,46 @@ conflicts and more) are in [LATER.md](LATER.md).
     clients, D-Bus for accessibility and the file dialog portal;
     `cargo bloat` on Linux would show it); CI builds the code, it does not
     show that the window renders (the open item from step 7).
+
+17. ✅ **Commit context menu** (from LATER.md).
+    Right-click a commit in the history (it gets selected): Copy hash,
+    Copy message · Check out…, New branch here…, New tag here… ·
+    Cherry-pick, Revert · Reset current branch to here ▸ Soft… / Mixed… /
+    Hard…. Check out, cherry-pick and reset are disabled on HEAD; the git
+    items are disabled while git runs (fetch/pull/push, staging, another
+    commit operation).
+    - New branch / New tag: a dialog with the name (checked as you type
+      against git's ref-name rules; git checks again) and, for a branch,
+      "Check out the new branch" (on by default). Tags are lightweight.
+    - Check out and every reset ask first: check out explains the detached
+      HEAD; a reset names the branch and what happens to the later
+      commits' changes, and a hard reset warns that uncommitted changes
+      cannot be recovered. Enter confirms, Esc cancels.
+    - Cherry-pick and revert run at once; a merge commit uses its first
+      parent (`-m 1`). Revert uses `--no-edit`.
+    - While git runs, the toolbar shows a spinner and "Cherry-picking
+      1a2b3c4d…"; then "✓ Cherry-picked 1a2b3c4d" or git's error (first
+      line, all of it on hover, including its hints when a cherry-pick or
+      revert stops on conflicts). A click dismisses it. The history then
+      reloads, selecting the new HEAD when HEAD moved, else keeping the
+      selection.
+    How: `src/commit_ops.rs` (UI-free) holds the operations, their git
+    arguments (`switch --detach`, `branch`, `switch -c`, `tag`,
+    `cherry-pick`, `revert --no-edit`, `reset --soft/--mixed/--hard`),
+    which ones ask and what they say, and the name check; `app.rs` the
+    menu, the dialogs and the job. The `.git` watcher waits while it runs,
+    so it does not reload twice.
+    Tests: 86 → 90 (git arguments, which ones ask, name rules, and every
+    operation against a real repository).
+    Measured on macOS (arm64, release): binary 6,293,760 → 6,326,832
+    bytes (+33,072).
+    Checked on macOS: the menu opens on a right-click with every item, and
+    leaves the repository unchanged when closed. The dialogs and running the
+    operations from the menu were not driven by hand: the background test
+    tool cannot right-click into egui's menus.
+    Left for later: annotated tags (a message field); a keyboard way to
+    open the menu; conflicts after a cherry-pick or revert (LATER.md,
+    Conflicts); copy short hash; delete or move a branch from the menu.
 
 Check timings on any repo with:
 

@@ -399,6 +399,29 @@ branch shows (via `HEAD`, and via the main fallback); detached `HEAD`
 first; ordering; more than 3 badges fold into `+N`; prefix/name split.
 Truncation width is measured in `app.rs`, so it is checked by eye.
 
+### Right-click menu (step 17)
+
+On a history row, right-click selects the commit and opens:
+
+```
+Copy hash
+Copy message
+─────────────
+Check out…
+New branch here…
+New tag here…
+─────────────
+Cherry-pick
+Revert
+─────────────
+Reset current branch to here ▸   Soft… · Mixed… · Hard…
+```
+
+Items ending in … open a dialog first: a name (branch, tag) or a yes
+(check out, reset). On HEAD, Check out, Cherry-pick and Reset are
+disabled; all git items are disabled while git runs. Progress and the
+result show in the toolbar, before the commit count.
+
 ## 8. History and Changes modes
 
 The window has two modes, switched in the toolbar (**Ctrl+1** / **Ctrl+2**).
