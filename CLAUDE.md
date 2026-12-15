@@ -1,15 +1,17 @@
 # DoGit
 
 A small, fast desktop Git GUI in Rust (`eframe`/`egui` on glow, `gix` for
-reads, the `git` CLI for status and writes).
+reads, the `git` CLI for status and writes), for Windows, macOS and Linux.
 
 - `docs/STEPS.md` is the plan of record: the build steps, what is done and
   left, the file-by-file architecture table and measured numbers. Read it
   before starting a step, and update it with the work (status, what was
   done, new measurements, what is left) in the same commit.
-- `docs/UI.md` is the UI design that step 6 follows.
+- `docs/UI.md` is the UI design (step 6 and what grew from it).
 - `docs/LATER.md` holds unscheduled work; when an item is picked up, move
   it into `docs/STEPS.md` and remove it from `LATER.md`.
+- `README.md` lists the features, settings and default shortcuts; keep it
+  in step when one of those changes.
 
 ## Rules
 
@@ -20,22 +22,32 @@ reads, the `git` CLI for status and writes).
   go through the `git` CLI so the user's config, hooks and credentials
   apply.
 - Dependencies are trimmed on purpose (`default-features = false` for
-  `eframe` and `gix`, `opt-level = "s"`). If something does not compile,
-  add only the feature it needs, and note the binary size change.
+  `eframe`, `gix`, `tray-icon`, `notify`; `opt-level = "s"`). If something
+  does not compile, add only the feature it needs, and note the binary size
+  change.
 - Size and speed claims are measured, not guessed: compare before and
   after, and write the numbers into `docs/STEPS.md`.
+- Platform code (`#[cfg(windows)]`, `#[cfg(target_os = "macos")]`) must
+  build cleanly everywhere: code that one system does not use gets
+  `#[cfg_attr(not(...), allow(dead_code))]` on that item, not a blanket
+  allow. Linux has no tray; `Tray::new` returns `None` there.
+- Do not run `cargo fmt`: the code is not in rustfmt's style, and it would
+  reformat every file.
 
 ## Checking a change
 
-```powershell
+```sh
 cargo test --release
 ```
 
-```powershell
+```sh
 cargo clippy --release --all-targets
 ```
 
-Both must be clean. Git tests build throwaway repositories with
+Both must be clean. CI (`.github/workflows/ci.yml`) runs them on Windows,
+Linux and macOS for every push, with warnings as errors, and reports the
+release binary size; code for another system is only compiled there. Git
+tests build throwaway repositories with
 `worktree::tests_support::{temp_repo, git}`.
 
 Timings and a memory breakdown on a large repository (the numbers in
@@ -45,5 +57,12 @@ Timings and a memory breakdown on a large repository (the numbers in
 $env:DOGIT_TEST_REPO = "D:\path\to\large\repo"; cargo test --release load_real_repo -- --ignored --nocapture
 ```
 
-App memory: private working set in Task Manager after opening the same
-repository each time.
+```sh
+DOGIT_TEST_REPO=/path/to/large/repo cargo test --release load_real_repo -- --ignored --nocapture
+```
+
+App memory: private working set in Task Manager (Windows) or the Memory
+column of Activity Monitor (macOS), after opening the same repository each
+time.
+
+Binary size on macOS: `stat -f %z target/release/dogit`.

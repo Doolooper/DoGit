@@ -13,6 +13,11 @@ we switch later.
 | Git reads | `gix` (gitoxide) 0.91 | Pure Rust, fast history, refs and status |
 | Git writes and status | `git` CLI | Uses the user's own config, credentials, SSH keys and hooks |
 | Errors | `anyhow` | Simple error chains shown in the toolbar |
+| Config | Own small TOML reader (`src/config.rs`) | No `toml`/`serde` in the binary; rewrites one line and keeps comments |
+| Tray / menu bar | `tray-icon` 0.28 (with `muda` menus), Windows and macOS only; `objc2-app-kit` and `winit` on macOS for the Dock and reopen | No GTK; Linux has no tray |
+| Watching `.git` | `notify` 9 (FSEvents, ReadDirectoryChangesW, inotify) | Changes made in a terminal show up on their own |
+| Single instance, start at sign-in | Standard library only (localhost socket; LaunchAgent file, `reg.exe`) | No new crates |
+| CI | GitHub Actions on Windows, Linux and macOS | Tests, clippy, binary size |
 
 Release builds are size-optimized (`opt-level = "s"`, `lto`, `codegen-units = 1`, `strip`,
 `panic = "abort"`) in `Cargo.toml`.
@@ -33,7 +38,7 @@ UI-free modules:
 | `src/branches.rs` | Branch/tag tree by `/`, flat search, checkout plans and `git switch` | No |
 | `src/repos.rs` | Pinned / recent / last repository list in `repos.txt`, settings folder, current branch from `HEAD` | No |
 | `src/badges.rs` | Which badges a history row shows: upstream merging, important remotes, order, 3-badge limit, `+N` | No |
-| `src/app.rs` | egui panels, list virtualization, painting the graph, badges and diffs, the `Job` background helper | Yes (egui only) |
+| `src/app.rs` | egui panels, list virtualization, painting the graph, badges and diffs, the `Job` background helper; `App::logic` (runs while hidden too) for tray clicks, later launches, `.git` changes, loads and close-to-tray | Yes (egui only) |
 | `src/file_tree.rs` | Folder-tree rows for the changed-file lists: merged single-folder chains, collapsing, files per folder | No |
 | `src/worktree_view.rs` | egui working-copy panel: file lists, commit box, local diff | Yes (egui only) |
 | `src/remote_view.rs` | egui toolbar controls for fetch/pull/push: progress bar, Cancel, last result | Yes (egui only) |
@@ -44,15 +49,15 @@ UI-free modules:
 | `src/icons.rs` | Monochrome icons: the Phosphor glyphs we use, subset at compile time and added as a text-font fallback | Yes (egui fonts only) |
 | `src/shortcuts.rs` | The configurable actions and their default keys, parsing `Cmd+Shift+F`, conflicts, exact matching, labels (`⇧⌘F` on macOS, `Ctrl+Shift+F` elsewhere) | No (egui key types only) |
 | `src/nav.rs` | The fixed list keys (arrows, Page Up/Down, Home/End, Tab): list and folder-tree moves, panes, scrolling a row into view | No (egui key types only) |
-| `.github/workflows/ci.yml` | CI: tests, clippy and binary size on Windows, Linux and macOS | No |
 | `src/watch.rs` | Watches `.git` (notify): which changed paths mean history or status, waiting for quiet (tested) | No |
-| `src/autostart.rs` | Start at sign-in: macOS LaunchAgent, Windows Run value via `reg.exe`; their text formats (tested) | No |
 | `src/instance.rs` | Single instance: hands a later launch's repository to the running copy over a localhost socket (tested) | No |
+| `src/autostart.rs` | Start at sign-in: macOS LaunchAgent, Windows Run value via `reg.exe`; their text formats (tested) | No |
 | `src/tray.rs` | Tray / menu bar icon and menu (Windows, macOS): menu entries and ids (tested), events to the app, leaving the Dock while hidden on macOS | Platform only (no egui drawing) |
 | `src/branch_picker.rs` | The branch window (Ctrl+B) | Yes (egui only) |
 | `src/repo_picker.rs` | The repository window (Ctrl+O), folder picker | Yes (egui only) |
-| `src/main.rs` | Window setup and icon, command-line argument | Yes (eframe only) |
+| `src/main.rs` | Window setup and icon; the repository argument and `--hidden`; handing off to a running copy; on macOS, starting out of the Dock when hidden | Yes (eframe only) |
 | `build.rs` | Embeds `assets/icon/dogit.ico` in the Windows .exe | No |
+| `.github/workflows/ci.yml` | CI: tests, clippy and binary size on Windows, Linux and macOS | No |
 | `tools/make-icons` | Separate tool (not part of the app): renders `assets/icon/*.svg` into the PNGs and `dogit.ico` | No |
 
 New features should follow the same split: put the Git work and any layout
@@ -92,7 +97,8 @@ conflicts and more) are in [LATER.md](LATER.md).
    Stage all / Unstage all, and a commit box (Ctrl+Enter). Diffs of staged
    (HEAD → index) and unstaged (index → working tree) changes, ignoring CRLF
    in the working tree when the index uses LF, as `core.autocrlf` does.
-   Status refreshes after every action and when the window regains focus.
+   Status refreshes after every action, when the window regains focus,
+   and when `.git/index` changes (step 15).
    After a commit the history reloads and selects the new HEAD.
    Status and all writes use the `git` CLI (`src/worktree.rs`):
    `status --porcelain=v2 -z`, `add -A`, `restore --staged` (or
@@ -186,7 +192,8 @@ conflicts and more) are in [LATER.md](LATER.md).
    (full messages and emails), `index_of` ~14 MB, parents 6 MB.
 
    Left for later:
-   - Check on Linux and macOS that glow renders well.
+   - Check on Linux that glow renders well (macOS: fine, used there since
+     step 9; Linux: built and tested by CI since step 16, never run).
    - The full message and email are now read on selection (step 8), which
      brought the 252k-commit repository from 197 MB to 151 MB private.
 8. 🔄 **Speed pass for very large repositories.**
@@ -563,7 +570,7 @@ conflicts and more) are in [LATER.md](LATER.md).
     Linux not run (inotify needs a watch per folder under `refs/`, few in
     practice); a "N new commits" tooltip on the tray icon.
 
-16. 🔄 **CI on Windows, Linux and macOS** (from LATER.md).
+16. ✅ **CI on Windows, Linux and macOS** (from LATER.md).
     `.github/workflows/ci.yml`, on every push to `main`, every pull
     request and by hand: on `windows-latest`, `ubuntu-latest` and
     `macos-latest`, `cargo test --release`, then `cargo clippy --release
@@ -583,10 +590,14 @@ conflicts and more) are in [LATER.md](LATER.md).
     no tray there, the tray menu's commands, ids and labels were unused
     outside the tests. Those seven items are now `allow(dead_code)` on
     Linux only.
-    Release binary sizes from that run: Windows `dogit.exe` **7,150,592
-    bytes**, macOS (arm64) **6,293,760 bytes** (Linux stopped before
-    its size step).
-    Left: a green Linux run and its size; CI builds the code, it does not
+    Second run, with that fix: all three green (Windows 5 min, macOS 4 min,
+    Linux 14 min; Windows and Linux 85 tests, macOS 86 with the `plutil`
+    one).
+    Release binary sizes: Windows `dogit.exe` **7,150,592 bytes**, macOS
+    (arm64) **6,293,760 bytes**, Linux (x86-64) **10,932,216 bytes**.
+    Left: why Linux is 3.6–4.6 MB larger (likely the Wayland and X11
+    clients, D-Bus for accessibility and the file dialog portal;
+    `cargo bloat` on Linux would show it); CI builds the code, it does not
     show that the window renders (the open item from step 7).
 
 Check timings on any repo with:
@@ -621,6 +632,8 @@ API; check them against the version you pin.
 | Window focus check each frame (`viewport().focused`) | `window.observe_window_activation(...)` to refresh status on activation |
 | `RemoteView` progress: `mpsc` channel of lines drained each frame | `cx.spawn` task reading the channel and calling `cx.notify()` per line; `gpui-component` progress bar |
 | Immediate-mode "redraw every frame" | Re-render on `cx.notify()` only; keep state in entities |
+| `App::logic` running while the window is hidden (tray clicks, `.git` changes, later launches), woken by `request_repaint` | Entities and `cx.spawn` tasks keep running with the window hidden; notify them from the watcher, tray and socket threads over channels |
+| Tray / menu bar (`tray-icon`), Dock policy and reopen via `objc2-app-kit` | GPUI has no tray: keep `tray-icon`; GPUI's `cx.on_reopen` and `cx.hide()` cover the Dock reopen and hiding on macOS |
 
 Things to check before switching:
 
@@ -632,17 +645,24 @@ Things to check before switching:
 
 ## Running
 
-```powershell
-cargo run -- D:\path\to\some\repo
+```sh
+cargo run --release -- /path/to/some/repo
 ```
 
-```powershell
-cargo build --release
+```sh
+cargo run --release -- --hidden
 ```
 
-```powershell
-cargo test
+```sh
+cargo test --release
 ```
+
+`--hidden` starts in the tray or menu bar without a window (start at
+sign-in, step 14). A second launch hands its repository to the running
+copy (step 13). On macOS, a test `.app` bundle (an `Info.plist` plus the
+binary in `Contents/MacOS`) behaves like the real thing for the Dock,
+menu bar and reopen.
 
 Windows needs the Visual Studio "Desktop development with C++" workload (or
-the standalone Build Tools) for the Rust MSVC toolchain.
+the standalone Build Tools) for the Rust MSVC toolchain. Linux needs
+`libwayland-dev` and `libxkbcommon-dev` to build (as in CI).

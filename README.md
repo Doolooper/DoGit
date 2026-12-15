@@ -2,6 +2,8 @@
 
 # DoGit
 
+[![CI](https://github.com/Doolooper/DoGit/actions/workflows/ci.yml/badge.svg)](https://github.com/Doolooper/DoGit/actions/workflows/ci.yml)
+
 A small, fast desktop Git GUI written in Rust, for Windows, macOS and Linux.
 
 DoGit shows the history of a repository as a commit graph, lets you look at
@@ -35,7 +37,8 @@ as they do on the command line.
 - **Start at sign-in** (Windows, macOS): a checkbox in the settings menu
   starts DoGit hidden in the tray or menu bar when you sign in.
 - **Light and dark theme**, following the system by default.
-- **Small and quick**: about 6 MB as a single binary. On a 252k-commit
+- **Small and quick**: a single binary of 6.3 MB on macOS, 7.2 MB on
+  Windows and 10.9 MB on Linux. On a 252k-commit
   repository the history loads in about 0.6 s and the app uses about
   151 MB of private memory (measured on Windows, see
   [docs/STEPS.md](docs/STEPS.md)).
@@ -56,6 +59,11 @@ repository from the app, or pass its path:
 cargo run --release -- /path/to/repo
 ```
 
+`dogit [path]` opens that repository; with no path, the current folder if
+it is a repository, otherwise the last one used. If DoGit is already
+running, that copy comes forward and opens it instead. `--hidden` starts
+in the tray or menu bar without a window (what "start at sign-in" uses).
+
 On Windows, the Rust MSVC toolchain needs the Visual Studio "Desktop
 development with C++" workload (or the standalone Build Tools).
 
@@ -66,6 +74,11 @@ on first start, with every setting, its default and a comment. It reads the
 file again whenever its window comes to the front, so edits apply without a
 restart. The gear menu in the toolbar has **Edit config file**, and F1 lists
 every shortcut and any problems in the file.
+
+The settings menu also has **Keep running in the tray / menu bar when
+closed** (the `close_to_tray` line below) and **Open at login** (macOS) /
+**Start with Windows**, which is kept by the system itself (a LaunchAgent
+on macOS, the `Run` registry key on Windows), not in this file.
 
 ```toml
 [general]
@@ -124,8 +137,12 @@ keep the binary small.
 
 ## Status
 
-Early and in active development. Used on Windows and macOS; Linux is
-supported by the code but not tested yet.
+Early and in active development. Built on Windows through step 8 of
+[docs/STEPS.md](docs/STEPS.md) and on macOS since. The newer Windows code
+(tray, single instance, start at sign-in, repository watching) is built
+and tested by CI on Windows but not yet tried there by hand. CI builds and
+tests Linux too (no tray there: closing the window quits); the app itself
+has not been run on Linux yet.
 
 ## License
 

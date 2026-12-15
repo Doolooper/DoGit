@@ -32,10 +32,17 @@ view. Through the `git` CLI (`git blame --porcelain`) to keep `gix`'s
 
 ### 5. Packaging and updates
 
-A Windows installer (MSI or an `winget` manifest) with Start menu entry
-and file association for "Open folder in DoGit", a signed `.exe` so
-SmartScreen does not warn, the version shown in an About box, and an
-optional "new version available" check.
+- Windows: an installer (MSI or a `winget` manifest) with a Start menu
+  entry and "Open folder in DoGit", and a signed `.exe` so SmartScreen
+  does not warn.
+- macOS: a real `DoGit.app` (Info.plist, an `.icns` from the sprout icon,
+  `LSUIElement` not needed: the Dock policy is set at run time), signed
+  and notarized, in a DMG; a `dogit` command-line link. Start at sign-in
+  would then point at the bundle.
+- Linux: a `.desktop` file with the PNG icons (Wayland shows the icon from
+  it), and a tarball or AppImage.
+- All: the version in an About box, and an optional "new version
+  available" check. CI could build these artefacts.
 
 ### 6. Error log
 

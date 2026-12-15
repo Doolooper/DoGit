@@ -1,4 +1,4 @@
-# DoGit UI redesign (step 6)
+# DoGit UI design (from step 6 on)
 
 Goal: a calmer main window. Things you use now and then (switching
 repository, switching branch) move out of permanent panels into windows
@@ -22,8 +22,12 @@ decision changes.
 | Fetch / Pull / Push | Unchanged from step 5 | Unchanged |
 | Status text | Load time and commit count, or the error | — |
 | Current branch only | Right end, History mode only | Toggles the single-line history (section 7) |
+| ⚙ Settings | Far right; shows a count when `config.toml` has problems | Theme; keep running in the tray / menu bar when closed and start at sign-in (Windows, macOS, section 11); Keyboard shortcuts (**F1**); Edit config file |
 
-Icons come from the system fonts (eframe `system_fonts`), so they need no bundled font.
+Icons are Phosphor glyphs, subset into the binary at compile time (step 9
+in `STEPS.md`). Keys are shown as on each system (**⌘O** on macOS,
+**Ctrl+O** elsewhere) and every one can be changed in `config.toml`
+(step 11); this document writes the Windows form.
 
 Removed: the path text box, the Open button, the Reload text button, and
 the left sidebar (Branches / Remotes / Tags).
@@ -229,6 +233,11 @@ file means an empty list, never an error dialog.
 To make rule 3 exact, the file gets one more line, `last	<path>`,
 written whenever a repository opens.
 
+Since step 13 only one DoGit runs: a second `dogit [path]` hands the path
+from rules 1–2 (or nothing) to the running copy, which comes forward and
+opens it, and exits. With `--hidden` (start at sign-in, step 14) the
+window stays hidden in the tray or menu bar until it is shown.
+
 ## 5. Code layout
 
 Following the rule in `STEPS.md` (logic UI-free and tested; egui files only
@@ -262,26 +271,28 @@ New dependencies: `rfd` (native folder picker); build dependency `winresource` (
 
 ## 6. App icon
 
-Source: the red "G" set in `D:\Codes\Mine\IconGenerator\output\DoGit`
-(PNG at 16, 32, 48, 64, 128 and 256 px, plus `icon.ico`).
+A sprout: a commit dot at the root of a branch with two leaves, white on a
+green rounded tile (step 12 in `STEPS.md`; it replaced a red "G" that read
+as any Git tool and did not work in a menu bar).
 
-- Copy the PNGs into the repository as `assets/icon/icon-<size>.png`, so
-  the build does not depend on another folder.
-- The supplied `icon.ico` holds only a 32 × 32 image, which Windows would
-  scale up (blurry) for large Explorer icons and scale down for the title bar.
-  Build `assets/icon/dogit.ico` from the 16, 32, 48 and 256 PNGs instead
-  (an ICO can store PNG images directly, so this needs no image re-encoding).
-- **Window and taskbar icon (all systems):** `ViewportBuilder::with_icon`
-  with the 256 px PNG embedded via `include_bytes!` and decoded by
-  `eframe::icon_data::from_png_bytes`.
-- **Windows .exe icon (Explorer, pinned taskbar, Alt+Tab before the window
-  opens):** a `build.rs` that embeds `dogit.ico` as a Windows resource with
-  the `winresource` build dependency, only when building for Windows. It
-  uses `rc.exe` from the Windows SDK that the C++ workload already installed.
-- **Linux:** the window icon above works on X11. Wayland shows the icon of a
-  `.desktop` file instead; add `dogit.desktop` plus the PNGs when we package.
-- **macOS:** the Dock shows the window icon while running. A proper `.app`
-  bundle icon (`.icns`) comes with packaging, not this step.
+- Sources in `assets/icon/`: `dogit.svg` (the tile), `dogit-small.svg`
+  (16 px: thicker strokes, solid leaves), `dogit-mac.svg` (macOS: an 824 px
+  tile with a soft shadow on a 1024 canvas, Apple's grid, so the Dock icon
+  matches other apps), `tray.svg` / `tray-small.svg` (black outline for
+  the menu bar, which tints it).
+- `tools/make-icons` (a separate Cargo project) renders them into
+  `icon-{16..256}.png`, `icon-mac-512.png`, `tray-{16,32,64}.png` and
+  `dogit.ico` (PNG entries). Run it after changing an SVG:
+  `cargo run --release --manifest-path tools/make-icons/Cargo.toml`.
+- **Window, taskbar and Dock:** `ViewportBuilder::with_icon` with the 256 px
+  PNG, or `icon-mac-512.png` on macOS, embedded with `include_bytes!`.
+- **Windows .exe icon:** `build.rs` embeds `dogit.ico` with `winresource`
+  (Windows builds only).
+- **Tray / menu bar:** macOS uses `tray-64.png` as a template image drawn
+  at 16 pt; Windows the coloured 32 px app icon.
+- **Linux:** the window icon works on X11; Wayland shows the icon of a
+  `.desktop` file, which comes with packaging. A `.app` bundle `.icns`
+  also comes with packaging.
 
 ## 7. History badges
 
@@ -490,7 +501,30 @@ with hundreds of files.
 | Mode switch and per-mode layout | A segmented `ButtonGroup` and a `match` on the mode in `render` |
 | Commit details: fixed header, scrolling file tree | A flex column: header `div`s, then a `uniform_list` with `flex_grow` |
 
-## 11. Later
+## 11. Tray, menu bar and closing
+
+Windows and macOS (Linux has no tray: closing quits). Steps 12–14 in
+`STEPS.md`.
+
+- **Icon:** the sprout in the macOS menu bar or the Windows tray, with the
+  tooltip `DoGit · <repository>`. On Windows a left click shows the
+  window; the menu is on the right button. On macOS the menu opens on click.
+- **Menu:** Show DoGit · Open recent ▸ (pinned, then recent, up to 10; the
+  parent folder is added when two share a name) · Fetch · Quit DoGit.
+- **Closing the window:** the first time, a question: "Keep DoGit in the
+  menu bar?" (tray on Windows) with **Keep running** and **Quit**; Esc
+  keeps the window open and asks again next time. The answer is saved as
+  `close_to_tray` and can be changed with a checkbox in the settings menu.
+- **While hidden:** on macOS DoGit leaves the Dock and comes back when
+  shown; opening DoGit again from Finder, Spotlight or the Dock shows the
+  window. Tray clicks, a second launch and changes in `.git` are handled
+  while hidden.
+- **Quit:** Quit DoGit in the menu, **Ctrl+Q** / ⌘Q, and macOS's own Quit
+  always exit.
+- **Start at sign-in:** a checkbox in the settings menu (**Open at login**
+  on macOS, **Start with Windows** on Windows); DoGit then starts hidden.
+
+## 12. Later
 
 Further decluttering, to discuss after this lands:
 
