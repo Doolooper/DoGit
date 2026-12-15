@@ -30,21 +30,14 @@ History of one file (`git log --follow`) and blame for a file in the diff
 view. Through the `git` CLI (`git blame --porcelain`) to keep `gix`'s
 `blame` feature, and its size, out of the binary.
 
-### 5. CI on all three platforms
-
-A GitHub Actions (or other) workflow that builds and tests on Windows,
-Linux and macOS, runs clippy and reports the release binary size. Covers
-the open "check glow renders on Linux and macOS" item from step 7 for
-building, and catches size regressions.
-
-### 6. Packaging and updates
+### 5. Packaging and updates
 
 A Windows installer (MSI or an `winget` manifest) with Start menu entry
 and file association for "Open folder in DoGit", a signed `.exe` so
 SmartScreen does not warn, the version shown in an About box, and an
 optional "new version available" check.
 
-### 7. Error log
+### 6. Error log
 
 Write errors (failed git commands, load failures, panics) with
 timestamps to a log file next to `repos.txt`, with "Open log folder" in

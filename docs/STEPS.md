@@ -44,6 +44,7 @@ UI-free modules:
 | `src/icons.rs` | Monochrome icons: the Phosphor glyphs we use, subset at compile time and added as a text-font fallback | Yes (egui fonts only) |
 | `src/shortcuts.rs` | The configurable actions and their default keys, parsing `Cmd+Shift+F`, conflicts, exact matching, labels (`⇧⌘F` on macOS, `Ctrl+Shift+F` elsewhere) | No (egui key types only) |
 | `src/nav.rs` | The fixed list keys (arrows, Page Up/Down, Home/End, Tab): list and folder-tree moves, panes, scrolling a row into view | No (egui key types only) |
+| `.github/workflows/ci.yml` | CI: tests, clippy and binary size on Windows, Linux and macOS | No |
 | `src/watch.rs` | Watches `.git` (notify): which changed paths mean history or status, waiting for quiet (tested) | No |
 | `src/autostart.rs` | Start at sign-in: macOS LaunchAgent, Windows Run value via `reg.exe`; their text formats (tested) | No |
 | `src/instance.rs` | Single instance: hands a later launch's repository to the running copy over a localhost socket (tested) | No |
@@ -561,6 +562,24 @@ conflicts and more) are in [LATER.md](LATER.md).
     status read; not measured on the 252k-commit repository; Windows and
     Linux not run (inotify needs a watch per folder under `refs/`, few in
     practice); a "N new commits" tooltip on the tray icon.
+
+16. 🔄 **CI on Windows, Linux and macOS** (from LATER.md).
+    `.github/workflows/ci.yml`, on every push to `main`, every pull
+    request and by hand: on `windows-latest`, `ubuntu-latest` and
+    `macos-latest`, `cargo test --release`, then `cargo clippy --release
+    --all-targets -- -D warnings`, then a release build whose size goes
+    into the run summary. Compiler warnings fail the build too
+    (`RUSTFLAGS=-D warnings`). Linux installs `libwayland-dev` and
+    `libxkbcommon-dev` (the file dialog's Wayland support, winit). The
+    tests get a git identity and `main` as the default branch.
+    `Swatinem/rust-cache` keeps the dependency builds between runs.
+    Why now: steps 12–15 have Windows-only code (tray click, Run value
+    via `reg.exe`, `CREATE_NO_WINDOW`) that had never been compiled.
+    Checked locally on macOS: the YAML parses; the same commands with
+    warnings as errors pass.
+    Left: the first run on GitHub (Windows and Linux results, the three
+    binary sizes into this step); it builds the code, it does not show
+    that the window renders (the open item from step 7).
 
 Check timings on any repo with:
 

@@ -110,6 +110,9 @@ cargo test --release
 cargo clippy --release --all-targets
 ```
 
+[CI](.github/workflows/ci.yml) runs both on Windows, Linux and macOS for
+every push and pull request, and reports the release binary size.
+
 - [docs/STEPS.md](docs/STEPS.md): the build plan, the architecture (which
   file does what) and measured numbers.
 - [docs/UI.md](docs/UI.md): the UI design.

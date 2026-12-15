@@ -1,0 +1,66 @@
+# Build, test and lint DoGit on Windows, Linux and macOS, the checks from
+# CLAUDE.md, and report the release binary size of each in the run summary.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+# A newer push to the same branch replaces a run still going.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  # Compiler warnings fail the build, as clippy's do below.
+  RUSTFLAGS: -D warnings
+
+jobs:
+  check:
+    name: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      # The file dialog's Wayland support links libwayland; winit wants xkbcommon.
+      - name: Linux packages
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libwayland-dev libxkbcommon-dev
+
+      # The tests make throwaway repositories with the git CLI.
+      - name: Git identity for tests
+        run: |
+          git config --global user.name "DoGit CI"
+          git config --global user.email "ci@example.invalid"
+          git config --global init.defaultBranch main
+
+      - name: Test
+        run: cargo test --release
+
+      - name: Clippy
+        run: cargo clippy --release --all-targets -- -D warnings
+
+      - name: Binary size
+        run: |
+          bin=target/release/dogit
+          [ "$RUNNER_OS" = Windows ] && bin=target/release/dogit.exe
+          cargo build --release
+          size=$(wc -c < "$bin" | tr -d ' ')
+          echo "$RUNNER_OS: $bin is $size bytes"
+          echo "| ${{ matrix.os }} | \`$(basename "$bin")\` | $size bytes |" >> "$GITHUB_STEP_SUMMARY"
