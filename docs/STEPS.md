@@ -1139,7 +1139,18 @@ UI work (steps 23–25) is closed for now.
       so the download links work for winget.
     - To release: set `version` in Cargo.toml, commit, then
       `git tag v0.2.0 && git push origin v0.2.0`.
-    WINRUN
+    Checked on GitHub's Windows runner (runs 49559512150 and
+    49561591748, unsigned, version 0.1.0): the installer compiles in 7 s
+    (Inno Setup 6 is on the runner image), installs silently into
+    `C:\Users\runneradmin\AppData\Local\Programs\DoGit` with the Start
+    menu entry, the Explorer command `"...\dogit.exe" "%1"` and the
+    uninstall entry at version 0.1.0, and uninstalls leaving none of
+    them. `winget validate` passes the manifests (only the Git.Git
+    dependency is not checked offline). Sizes: installer 4,693,844 bytes,
+    zip 3,717,390 bytes (the .exe is 7,455,232). Not tried by hand: the
+    wizard, "Open in DoGit" in Explorer, an upgrade over a running DoGit,
+    `/ALLUSERS`, signing (no certificate yet), the winget pull request
+    (needs the first tag and `WINGET_TOKEN`).
     Left for later: a code-signing certificate (until then SmartScreen
     warns on first run; Azure Trusted Signing would need its own sign
     step); an ARM64 build (x64 runs emulated there); a top-level Windows

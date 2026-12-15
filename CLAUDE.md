@@ -64,6 +64,11 @@ $env:DOGIT_TEST_REPO = "D:\path\to\large\repo"; cargo test --release load_real_r
 DOGIT_TEST_REPO=/path/to/large/repo cargo test --release load_real_repo -- --ignored --nocapture
 ```
 
+Windows releases: `.github/workflows/release.yml` builds the installer
+(`packaging/windows/`), checks it on the runner and, on a `vX.Y.Z` tag
+matching Cargo.toml's version, publishes the GitHub Release and the winget
+pull request (step 27 in `docs/STEPS.md`).
+
 App memory: private working set in Task Manager (Windows) or the Memory
 column of Activity Monitor (macOS), after opening the same repository each
 time.
