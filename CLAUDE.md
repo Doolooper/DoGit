@@ -22,7 +22,8 @@ reads, the `git` CLI for status and writes), for Windows, macOS and Linux.
   go through the `git` CLI so the user's config, hooks and credentials
   apply.
 - Dependencies are trimmed on purpose (`default-features = false` for
-  `eframe`, `gix`, `tray-icon`, `notify`; `opt-level = "s"`). If something
+  `eframe`, `gix`, `tray-icon`, `notify`, `fontique`, `skrifa`, `harfrust`;
+  `opt-level = "s"`). If something
   does not compile, add only the feature it needs, and note the binary size
   change.
 - Size and speed claims are measured, not guessed: compare before and

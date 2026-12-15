@@ -126,7 +126,9 @@ packaging and updates; more custom theming, on hold) are in
 5. 🔄 **Fetch, pull, push.**
    Done: Fetch, Pull and Push buttons in the toolbar. Pull shows `↓N` and Push
    `↑N` from the last known ahead/behind counts; a branch without an upstream
-   gets Publish (`push --set-upstream origin HEAD`). While git runs, the
+   gets Publish (`push --set-upstream origin HEAD`). (Since step 25 the
+   three are icons with the counts beside them and the names in the
+   tooltips.) While git runs, the
    toolbar shows a spinner, a progress bar with git's live progress line
    (percent parsed from it) and Cancel, which kills git. The result shows as
    "✓ Pull done" (git's summary on hover) or the error's first line (full

@@ -456,8 +456,9 @@ commit diff at the bottom, as before.
 
 - Left: a resizable column with the unstaged and staged lists and the
   commit box: the existing `WorktreeView::panel`. It has no status line
-  ("On branch ↑0 ↓0 upstream" and Refresh): the branch button, Pull ↓N /
-  Push ↑N (upstream on hover) and 🔄 already show and do that. A spinner
+  ("On branch ↑0 ↓0 upstream" and Refresh): the branch button, the Pull
+  and Push icons with the commits behind and ahead (upstream on hover,
+  step 25) and 🔄 already show and do that. A spinner
   next to "Unstaged" shows a status refresh; a status error shows at the
   top only when there is one.
 - Both lists are folder trees (`src/file_tree.rs`, UI-free and tested):
