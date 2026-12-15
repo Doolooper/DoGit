@@ -462,10 +462,25 @@ the repository and more) are in [LATER.md](LATER.md).
     become first (the last one owns the file); Windows may refuse to bring
     the window forward from a background process (flashes the taskbar
     button; `AllowSetForegroundWindow` in the second launch would fix it);
-    macOS: opening the app again from Finder or the Dock while it is
-    hidden in the menu bar does not show it (LaunchServices sends a reopen
-    event to the running app, which winit does not pass on); check on
-    Windows.
+    check on Windows.
+    Then, macOS reopen: opening DoGit again from Finder, Spotlight or the
+    Dock while it is hidden in the menu bar did nothing, because macOS
+    sends the running app a "reopen" event (not a second launch) and
+    winit does not pass it on. `tray::watch_reopen` adds
+    `applicationShouldHandleReopen:hasVisibleWindows:` to winit's app
+    delegate class at startup (with `class_addMethod`, then sets the
+    delegate again so AppKit sees it); the handler sets a flag and wakes
+    egui, and `App::logic` shows the window if it is hidden. It returns
+    YES, so AppKit still un-minimizes a window from the Dock.
+    Found while testing it, and fixed: closing the window quit DoGit
+    instead of hiding it when the window was fully covered by other
+    windows. eframe then runs only `App::logic` (not `ui`) and closes
+    unless `logic` sends `CancelClose`; the close check was in `ui`. It
+    is now in `logic`, which runs in both cases.
+    Binary unchanged at 6,242,016 bytes (fits in existing padding).
+    Checked on macOS, twice: close hid the window and left the Dock
+    (same process), `open DoGit.app` brought it back on screen and into
+    the Dock.
 
 Check timings on any repo with:
 

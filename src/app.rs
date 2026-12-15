@@ -233,6 +233,7 @@ pub struct DoGitApp {
 impl DoGitApp {
     /// Opens `initial_path`, else the last repository used, else shows the repository window.
     pub fn new(ctx: &egui::Context, initial_path: Option<PathBuf>, instance: Option<Listener>) -> Self {
+        tray::watch_reopen(ctx);
         let wake = ctx.clone();
         let requests = instance.as_ref().and_then(|l| l.serve(move || wake.request_repaint()));
         let config = Config::load();
@@ -1401,6 +1402,11 @@ impl eframe::App for DoGitApp {
     /// Runs before every `ui`, and also while the window is hidden in the tray
     /// whenever something asks for a repaint (a tray click, a running fetch).
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // Here and not in `ui`: when the window is fully covered eframe runs
+        // only `logic`, and closes unless `logic` sends CancelClose.
+        if ctx.input(|i| i.viewport().close_requested()) {
+            self.on_close_requested(ctx);
+        }
         // After fetch, pull or push: branches and the working copy may have changed.
         if let Some(finished) = self.remote.poll(ctx) {
             self.worktree.refresh();
@@ -1410,6 +1416,10 @@ impl eframe::App for DoGitApp {
         }
         self.tray_commands(ctx);
         self.launch_requests(ctx);
+        // macOS: opened again from Finder or the Dock while hidden in the menu bar.
+        if tray::take_reopen() && self.hidden {
+            self.show_window(ctx);
+        }
     }
 
     /// macOS ends the process after this without returning from `main`.
@@ -1419,9 +1429,6 @@ impl eframe::App for DoGitApp {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
-        if ctx.input(|i| i.viewport().close_requested()) {
-            self.on_close_requested(&ctx);
-        }
         self.poll_loading(&ctx);
         self.poll_reloading(&ctx);
         self.sync_changes(&ctx);
