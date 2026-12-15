@@ -11,7 +11,7 @@ use gix::ObjectId;
 use crate::app::{Job, JobState};
 use crate::branches::{self, Catalog, Checkout, Row};
 use crate::git::RepoData;
-use crate::picker::{self, ROW_HEIGHT};
+use crate::picker;
 use crate::shortcuts::cmd;
 
 pub enum BranchEvent {
@@ -109,6 +109,7 @@ impl BranchPicker {
         if !self.open {
             return None;
         }
+        let row_height = picker::row_height(ctx);
         // A running checkout: wait for it, ignore input.
         if let Some(job) = &mut self.job {
             job.poll(ctx);
@@ -127,7 +128,7 @@ impl BranchPicker {
         let busy = self.job.is_some();
 
         self.refresh_rows();
-        let page = (picker::list_height(ctx) / ROW_HEIGHT) as i32 - 1;
+        let page = (picker::list_height(ctx) / row_height) as i32 - 1;
         let keys = if busy { picker::Keys::default() } else { picker::take_keys(ctx, self.query.is_empty(), page) };
         let mut event = None;
         let mut close = false;
@@ -322,6 +323,7 @@ impl BranchPicker {
     }
 
     fn list(&mut self, ui: &mut egui::Ui) -> Option<BranchEvent> {
+        let row_height = picker::row_height(ui.ctx());
         let height = picker::list_height(ui.ctx());
         if self.rows.is_empty() {
             ui.allocate_ui(Vec2::new(ui.available_width(), height), |ui| {
@@ -334,7 +336,7 @@ impl BranchPicker {
         let mut scroll = ScrollArea::vertical().auto_shrink([false, false]).min_scrolled_height(height).max_height(height);
         if self.reveal {
             self.reveal = false;
-            if let Some(offset) = selected.and_then(|i| crate::nav::scroll_into_view(i, ROW_HEIGHT, self.scroll_offset, height)) {
+            if let Some(offset) = selected.and_then(|i| crate::nav::scroll_into_view(i, row_height, self.scroll_offset, height)) {
                 scroll = scroll.vertical_scroll_offset(offset);
             }
         }
@@ -347,11 +349,11 @@ impl BranchPicker {
         let visuals = ui.visuals().clone();
         let now = self.now;
 
-        let output = scroll.show_rows(ui, ROW_HEIGHT, self.rows.len(), |ui, range| {
+        let output = scroll.show_rows(ui, row_height, self.rows.len(), |ui, range| {
             ui.spacing_mut().item_spacing.y = 0.0;
             for i in range {
                 let row = &self.rows[i];
-                let (rect, response) = ui.allocate_exact_size(Vec2::new(ui.available_width(), ROW_HEIGHT), Sense::click());
+                let (rect, response) = ui.allocate_exact_size(Vec2::new(ui.available_width(), row_height), Sense::click());
                 let painter = ui.painter_at(rect);
                 let cy = rect.center().y;
                 let is_selected = selected == Some(i);
@@ -404,7 +406,7 @@ impl BranchPicker {
                         painter.with_clip_rect(text_clip).galley(Pos2::new(x, cy - galley.size().y / 2.0), galley, color);
 
                         if is_selected {
-                            let show = Rect::from_min_size(Pos2::new(rect.right() - 58.0, rect.top() + 2.0), Vec2::new(52.0, ROW_HEIGHT - 4.0));
+                            let show = Rect::from_min_size(Pos2::new(rect.right() - 58.0, rect.top() + 2.0), Vec2::new(52.0, row_height - 4.0));
                             let checkout = Rect::from_min_size(Pos2::new(show.left() - 82.0, show.top()), Vec2::new(76.0, show.height()));
                             if ui.put(checkout, egui::Button::new("Checkout").small()).on_hover_text("Enter").clicked() && !r.is_head {
                                 button = Some((i, false));

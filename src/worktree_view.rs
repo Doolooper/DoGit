@@ -500,7 +500,7 @@ impl WorktreeView {
         let mut history = None;
         let mut flip_folder = None;
         let mut clicked = false;
-        let row_height = ui.spacing().interact_size.y;
+        let row_height = crate::fonts::row_height(ui.ctx(), crate::fonts::Row::File { base: ui.spacing().interact_size.y });
         let indent = 14.0;
         let symbol = if staged_side { "−" } else { "+" };
         let view = staged_side as usize;

@@ -802,11 +802,13 @@ impl Scanner<'_> {
         let next = self.next_non_space(end);
         match lang.keys {
             Keys::Equals if self.line_start(i) && next == Some(b'=') => return Some(Token::Keyword),
-            Keys::Colon if self.b.get(end) == Some(&b':') || (next == Some(b':') && self.line_start(i)) => {
-                // YAML/CSS keys, not `a::b` or URLs.
-                if self.b.get(end + 1) != Some(&b':') && self.b.get(end + 1) != Some(&b'/') {
-                    return Some(Token::Keyword);
-                }
+            // YAML/CSS keys, not `a::b` or URLs.
+            Keys::Colon
+                if (self.b.get(end) == Some(&b':') || (next == Some(b':') && self.line_start(i)))
+                    && self.b.get(end + 1) != Some(&b':')
+                    && self.b.get(end + 1) != Some(&b'/') =>
+            {
+                return Some(Token::Keyword);
             }
             _ => {}
         }

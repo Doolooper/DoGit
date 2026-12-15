@@ -19,6 +19,7 @@ use crate::branches;
 use crate::code_view;
 use crate::diff::{self, FileChange, FileDiff, LineKind};
 use crate::file_tree::{self, TreeRow};
+use crate::fonts::{self, Row};
 use crate::git::{self, RepoData};
 use crate::instance::{Listener, Request};
 use crate::graph::{self, Graph, GraphRow, Y};
@@ -33,12 +34,12 @@ use crate::file_history::{self, Blame};
 use crate::config::{self, CloseToTray, Config, Theme};
 use crate::nav::{self, ListView, NavKeys, Pane, TreeCursor, TreeMove};
 use crate::stash_view::StashView;
+use crate::themes::Preset;
 use crate::shortcuts::{Action, Keymap, Scope};
 use crate::tray::{self, Tray, TrayCommand};
 use crate::watch::{self, GitDirs, RepoWatcher};
 use crate::worktree_view::{Event, WorktreeView};
 
-const ROW_HEIGHT: f32 = 22.0;
 const LANE_WIDTH: f32 = 14.0;
 const MAX_GRAPH_LANES: usize = 24;
 const DOT_RADIUS: f32 = 4.0;
@@ -270,6 +271,12 @@ pub struct DoGitApp {
     keymap: Keymap,
     /// Problems in the config file, shown in the shortcuts window.
     config_problems: Vec<String>,
+    /// Fonts from the config being looked up (step 24).
+    font_loading: Option<fonts::Loading>,
+    /// The fonts in use, what they were found for, and the code size they have.
+    fonts_found: fonts::Found,
+    font_request: fonts::Request,
+    code_size: f32,
     /// The list that gets the arrow keys.
     focus: Pane,
     /// Show the focus outline: after a list key, until the next click.
@@ -327,14 +334,17 @@ pub struct DoGitApp {
 
 impl DoGitApp {
     /// Opens `initial_path`, else the last repository used, else shows the repository window.
-    pub fn new(ctx: &egui::Context, initial_path: Option<PathBuf>, instance: Option<Listener>, hidden: bool) -> Self {
+    pub fn new(ctx: &egui::Context, config: Config, fonts: fonts::Loading, initial_path: Option<PathBuf>, instance: Option<Listener>, hidden: bool) -> Self {
         tray::watch_reopen(ctx);
         let wake = ctx.clone();
         let requests = instance.as_ref().and_then(|l| l.serve(move || wake.request_repaint()));
-        let config = Config::load();
         let (keymap, key_problems) = Keymap::new(&config.keys, cfg!(target_os = "macos"));
         let config_problems = config.problems.iter().cloned().chain(key_problems).collect();
         apply_config(ctx, &config);
+        // The built-in fonts and the icons until the config's fonts are found.
+        ctx.set_fonts(fonts::definitions(&fonts::Found::default(), config.code_size));
+        let font_request = fonts.request.clone();
+        let code_size = config.code_size;
         let list = RepoList::load();
         let initial_path = initial_path.or_else(|| list.startup());
         let mut app = Self {
@@ -362,6 +372,10 @@ impl DoGitApp {
             config,
             keymap,
             config_problems,
+            font_loading: Some(fonts),
+            fonts_found: fonts::Found::default(),
+            font_request,
+            code_size,
             focus: Pane::History,
             show_focus: false,
             details_cursor: None,
@@ -396,6 +410,9 @@ impl DoGitApp {
             Some(path) => app.open(path),
             None => app.repo_picker.open(None),
         }
+        // Fonts named in the config: wait a little for them (the lookup started
+        // with the window), so the first frame mostly has them already.
+        app.poll_fonts(ctx, Duration::from_millis(500));
         // Started at sign-in: stay in the tray; with no tray, show the window after all.
         if hidden {
             app.hidden = true;
@@ -899,24 +916,25 @@ impl DoGitApp {
             self.focus = Pane::cycle(changes_mode)[0];
         }
         match self.focus {
-            Pane::History => self.history_keys(&nav),
+            Pane::History => self.history_keys(ctx, &nav),
             Pane::CommitFiles => self.details_nav = nav,
             Pane::Unstaged | Pane::Staged => self.worktree_keys.nav = nav,
         }
     }
 
     /// Up/Down/Page/Home/End in the history select the commit there.
-    fn history_keys(&mut self, nav: &NavKeys) {
+    fn history_keys(&mut self, ctx: &egui::Context, nav: &NavKeys) {
         let State::Ready(loaded) = &self.state else {
             return;
         };
+        let row_height = fonts::row_height(ctx, Row::History);
         let (head_view, _, count) = loaded.view(self.head_only);
         let at = self.selected.and_then(|id| loaded.row_of(self.head_only, id));
-        if let Some(row) = nav::list_target(at, count, nav, self.history_view.page(ROW_HEIGHT))
+        if let Some(row) = nav::list_target(at, count, nav, self.history_view.page(row_height))
             && Some(row) != at
         {
             self.selected = Some(loaded.repo.commits[head_view.map_or(row, |v| v.rows[row])].id);
-            self.history_view.reveal(row, ROW_HEIGHT);
+            self.history_view.reveal(row, row_height);
         }
     }
 
@@ -959,11 +977,12 @@ impl DoGitApp {
         let (head_view, graph, row_count) = loaded.view(self.head_only);
         let graph_lanes = graph.max_width().clamp(1, MAX_GRAPH_LANES);
         let graph_width = graph_lanes as f32 * LANE_WIDTH + LANE_WIDTH / 2.0;
+        let row_height = fonts::row_height(ui.ctx(), Row::History);
 
         let mut scroll = ScrollArea::vertical().auto_shrink(false);
         if let Some(row) = self.scroll_to_row.take() {
             // Keep the row a few lines below the top edge so its context is visible.
-            let offset = (row.saturating_sub(3)) as f32 * ROW_HEIGHT;
+            let offset = (row.saturating_sub(3)) as f32 * row_height;
             scroll = scroll.vertical_scroll_offset(offset);
         } else if let Some(offset) = self.history_view.pending.take() {
             scroll = scroll.vertical_scroll_offset(offset);
@@ -982,11 +1001,11 @@ impl DoGitApp {
 
         let mut menu_pick = None;
         let writable = self.can_write();
-        let output = scroll.show_rows(ui, ROW_HEIGHT, row_count, |ui, range| {
+        let output = scroll.show_rows(ui, row_height, row_count, |ui, range| {
             for i in range {
                 let commit = &repo.commits[head_view.map_or(i, |v| v.rows[i])];
                 let (rect, response) =
-                    ui.allocate_exact_size(Vec2::new(ui.available_width(), ROW_HEIGHT), Sense::click());
+                    ui.allocate_exact_size(Vec2::new(ui.available_width(), row_height), Sense::click());
                 if response.clicked() || response.secondary_clicked() {
                     clicked = Some(commit.id);
                 }
@@ -1325,6 +1344,8 @@ impl DoGitApp {
     /// Settings menu at the right end of the toolbar.
     fn settings_menu(&mut self, ui: &mut egui::Ui) {
         let mut theme = self.config.theme;
+        let mut light = self.config.light_theme;
+        let mut dark = self.config.dark_theme;
         let mut accent = self.config.accent;
         let mut open_shortcuts = false;
         let mut open_file = false;
@@ -1343,6 +1364,18 @@ impl DoGitApp {
             ui.weak("Theme");
             for choice in Theme::ALL {
                 ui.radio_value(&mut theme, choice, choice.name());
+            }
+            ui.add_space(4.0);
+            ui.weak("Light and dark colours");
+            let mut picked = None;
+            for (slot, is_dark) in [(&mut light, false), (&mut dark, true)] {
+                ui.horizontal(|ui| picked = preset_swatches(ui, slot, is_dark).or(picked));
+            }
+            // A preset of the mode not showing: switch to it, so the click shows.
+            if let Some(preset) = picked
+                && theme != Theme::System
+            {
+                theme = if preset.is_dark() { Theme::Dark } else { Theme::Light };
             }
             ui.add_space(4.0);
             ui.weak("Accent colour");
@@ -1372,8 +1405,10 @@ impl DoGitApp {
         })
         .0
         .on_hover_text(if problems > 0 { "Settings: the config file has problems; see Keyboard shortcuts" } else { "Settings" });
-        if theme != self.config.theme || accent != self.config.accent {
+        if theme != self.config.theme || light != self.config.light_theme || dark != self.config.dark_theme || accent != self.config.accent {
             self.config.set_theme(theme);
+            self.config.set_preset(light);
+            self.config.set_preset(dark);
             self.config.set_accent(accent);
             apply_config(ui.ctx(), &self.config);
         }
@@ -1570,9 +1605,41 @@ impl DoGitApp {
         if self.config.reload_if_changed() {
             let (keymap, key_problems) = Keymap::new(&self.config.keys, cfg!(target_os = "macos"));
             self.keymap = keymap;
-            self.config_problems = self.config.problems.iter().cloned().chain(key_problems).collect();
+            self.config_problems = self.config.problems.iter().cloned().chain(key_problems).chain(self.fonts_found.problems.iter().cloned()).collect();
             apply_config(ctx, &self.config);
+            self.config_fonts(ctx);
         }
+    }
+
+    /// Look the fonts up again when the config names others, or resize the code font.
+    fn config_fonts(&mut self, ctx: &egui::Context) {
+        let request = fonts::Request::of(&self.config);
+        if request != self.font_request {
+            self.font_request = request;
+            self.font_loading = Some(fonts::Loading::start(&self.config));
+            self.poll_fonts(ctx, Duration::ZERO);
+        } else if self.code_size != self.config.code_size && self.font_loading.is_none() {
+            self.code_size = self.config.code_size;
+            ctx.set_fonts(fonts::definitions(&self.fonts_found, self.code_size));
+        }
+    }
+
+    /// Use the config's fonts once they are found, waiting up to `wait`.
+    fn poll_fonts(&mut self, ctx: &egui::Context, wait: Duration) {
+        let Some(loading) = &mut self.font_loading else {
+            return;
+        };
+        let Some(found) = loading.take(wait) else {
+            ctx.request_repaint_after(Duration::from_millis(50));
+            return;
+        };
+        self.font_loading = None;
+        let old = std::mem::take(&mut self.fonts_found.problems);
+        self.config_problems.retain(|problem| !old.contains(problem));
+        self.config_problems.extend(found.problems.iter().cloned());
+        self.fonts_found = found;
+        self.code_size = self.config.code_size;
+        ctx.set_fonts(fonts::definitions(&self.fonts_found, self.code_size));
     }
 
     fn zoom(&mut self, ctx: &egui::Context, action: Action) {
@@ -1808,7 +1875,7 @@ impl DoGitApp {
                 }
                 let paths: Vec<&str> = files.iter().map(|f| f.path.as_str()).collect();
                 let rows = file_tree::rows(&paths, &self.details_collapsed);
-                let row_height = ui.spacing().interact_size.y;
+                let row_height = fonts::row_height(ui.ctx(), Row::File { base: ui.spacing().interact_size.y });
                 let indent = 14.0;
 
                 let nav = std::mem::take(&mut self.details_nav);
@@ -1976,6 +2043,7 @@ impl eframe::App for DoGitApp {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         // Here, not in `ui`, so a reload also finishes while hidden in the tray.
         self.poll_loading(ctx);
+        self.poll_fonts(ctx, Duration::ZERO);
         self.poll_reloading(ctx);
         self.poll_commit_op(ctx);
         self.poll_file_history(ctx);
@@ -2123,6 +2191,31 @@ impl eframe::App for DoGitApp {
     }
 }
 
+/// The presets of light or dark mode in the settings menu, each drawn in
+/// its own colours. Returns the one clicked.
+fn preset_swatches(ui: &mut egui::Ui, chosen: &mut Preset, dark: bool) -> Option<Preset> {
+    let mut clicked = None;
+    ui.spacing_mut().item_spacing.x = 6.0;
+    for preset in Preset::of_mode(dark) {
+        let (rect, response) = ui.allocate_exact_size(Vec2::new(64.0, 24.0), Sense::click());
+        let visuals = preset.visuals();
+        let painter = ui.painter();
+        painter.rect(rect, CornerRadius::same(5), preset.panel(), Stroke::new(1.0, visuals.widgets.noninteractive.bg_stroke.color), StrokeKind::Inside);
+        painter.text(rect.center(), Align2::CENTER_CENTER, preset.name(), FontId::proportional(12.5), visuals.text_color());
+        if *chosen == preset {
+            painter.rect_stroke(rect.expand(2.0), CornerRadius::same(7), Stroke::new(1.5, ui.visuals().text_color()), StrokeKind::Inside);
+        } else if response.hovered() {
+            painter.rect_stroke(rect.expand(2.0), CornerRadius::same(7), Stroke::new(1.0, ui.visuals().weak_text_color()), StrokeKind::Inside);
+        }
+        let mode = if dark { "dark" } else { "light" };
+        if response.on_hover_text(format!("{}: {}. Used when the theme is {mode}.", preset.name(), preset.description())).clicked() {
+            *chosen = preset;
+            clicked = Some(preset);
+        }
+    }
+    clicked
+}
+
 /// The accent choices in the settings menu: the theme's own, the presets,
 /// and a colour from the config file when it is none of them.
 fn accent_swatches(ui: &mut egui::Ui, accent: &mut Option<[u8; 3]>) {
@@ -2136,7 +2229,7 @@ fn accent_swatches(ui: &mut egui::Ui, accent: &mut Option<[u8; 3]>) {
         let fill = match choice {
             Some([r, g, b]) => Color32::from_rgb(r, g, b),
             // The theme's selection colour, which "no accent" keeps.
-            None => if ui.visuals().dark_mode { egui::Visuals::dark() } else { egui::Visuals::light() }.selection.bg_fill,
+            None => Preset::of(ui.visuals()).visuals().selection.bg_fill,
         };
         let painter = ui.painter();
         painter.circle_filled(rect.center(), 7.0, fill);
@@ -2178,8 +2271,9 @@ fn fill_panel(ui: &mut egui::Ui) {
     ui.expand_to_include_rect(full);
 }
 
-/// Theme, accent and zoom from the config. egui's own zoom keys are turned
-/// off: zooming is an action with keys from the config, and its level is saved.
+/// Theme, its light and dark presets, accent and zoom from the config.
+/// egui's own zoom keys are turned off: zooming is an action with keys from
+/// the config, and its level is saved.
 fn apply_config(ctx: &egui::Context, config: &Config) {
     ctx.set_theme(match config.theme {
         Theme::System => egui::ThemePreference::System,
@@ -2187,7 +2281,8 @@ fn apply_config(ctx: &egui::Context, config: &Config) {
         Theme::Dark => egui::ThemePreference::Dark,
     });
     crate::palette::set_accent(config.accent);
-    for (theme, visuals) in [(egui::Theme::Dark, egui::Visuals::dark()), (egui::Theme::Light, egui::Visuals::light())] {
+    for (theme, preset) in [(egui::Theme::Dark, config.dark_theme), (egui::Theme::Light, config.light_theme)] {
+        let visuals = preset.visuals();
         ctx.set_visuals_of(theme, config.accent.map_or(visuals.clone(), |accent| crate::palette::with_accent(visuals, accent)));
     }
     ctx.options_mut(|o| o.zoom_with_keyboard = false);
@@ -2298,7 +2393,7 @@ fn diff_body(ui: &mut egui::Ui, state: Option<&JobState<FileDiff>>, id_salt: imp
     let text_color = visuals.text_color();
     let weak_color = visuals.weak_text_color();
     let palette = Palette::of(visuals);
-    let row_height = ROW_HEIGHT - 4.0;
+    let row_height = fonts::row_height(ui.ctx(), Row::Code);
 
     ui.spacing_mut().item_spacing.y = 0.0;
     ScrollArea::both()

@@ -1,8 +1,8 @@
-//! The app's own colours, one palette per theme: graph lanes, change
-//! letters (A/M/D/R), diff line backgrounds, history badges and code
-//! highlighting. Everything
-//! else comes from egui's `Visuals`. Pick one with `Palette::of`, which
-//! follows `Visuals::dark_mode`.
+//! The app's own colours, one palette per theme preset (`themes.rs`):
+//! graph lanes, change letters (A/M/D/R), diff line backgrounds, history
+//! badges and code highlighting. Everything else comes from egui's
+//! `Visuals`. Pick one with `Palette::of`, which finds the preset the
+//! visuals were made from.
 //!
 //! The accent colour from the config (step 23) replaces the selection
 //! colours and the current-branch badge. It keeps its hue but takes the
@@ -94,9 +94,60 @@ pub const LIGHT: Palette = Palette {
     code: [rgb(0xcf222e), rgb(0x0a3069), rgb(0x57606a), rgb(0x0550ae), rgb(0x6639ba), rgb(0x953800)],
 };
 
+/// Warm versions for the Paper preset, darker to read on its cream panel.
+pub const PAPER: Palette = Palette {
+    lanes: [
+        rgb(0x1d5fa6),
+        rgb(0x2f6b14),
+        rgb(0xb04a0c),
+        rgb(0x7442b8),
+        rgb(0xb8222c),
+        rgb(0x16717a),
+        rgb(0x865a00),
+        rgb(0xa63478),
+    ],
+    added: rgb(0x2f6b14),
+    deleted: rgb(0xb3261e),
+    modified: rgb(0x825700),
+    renamed: rgb(0x1d5fa6),
+    diff_added_bg: rgb(0xe3ebcc),
+    diff_removed_bg: rgb(0xf5dcd3),
+    diff_hunk_bg: rgb(0xdfe5ec),
+    badge_current: rgb(0x8f5a1e),
+    badge_local: rgb(0x2f6b14),
+    badge_tag: rgb(0x865a00),
+    code: [rgb(0xa12a2a), rgb(0x2f6b14), rgb(0x6a5e4f), rgb(0x1d5fa6), rgb(0x6b3fa0), rgb(0x8a4d00)],
+};
+
+/// Softer versions for the Dim preset (as GitHub's dark dimmed).
+pub const DIM: Palette = Palette {
+    lanes: [
+        rgb(0x539bf5),
+        rgb(0x57ab5a),
+        rgb(0xe0823d),
+        rgb(0xb083f0),
+        rgb(0xf47067),
+        rgb(0x39c5cf),
+        rgb(0xc69026),
+        rgb(0xe275ad),
+    ],
+    added: rgb(0x57ab5a),
+    deleted: rgb(0xf47067),
+    modified: rgb(0xc69026),
+    renamed: rgb(0x539bf5),
+    diff_added_bg: Color32::from_rgba_unmultiplied_const(87, 171, 90, 32),
+    diff_removed_bg: Color32::from_rgba_unmultiplied_const(229, 83, 75, 32),
+    diff_hunk_bg: Color32::from_rgba_unmultiplied_const(65, 132, 228, 26),
+    badge_current: rgb(0x316dca),
+    badge_local: rgb(0x57ab5a),
+    badge_tag: rgb(0xc69026),
+    code: [rgb(0xf8857d), rgb(0x96d0ff), rgb(0x9fabb7), rgb(0x6cb6ff), rgb(0xdcbdfb), rgb(0xf69d50)],
+};
+
 impl Palette {
+    /// The palette of the preset `visuals` were made from.
     pub fn of(visuals: &Visuals) -> &'static Palette {
-        if visuals.dark_mode { &DARK } else { &LIGHT }
+        crate::themes::Preset::of(visuals).palette()
     }
 
     /// Fill of the checked-out branch's badge: the accent if one is set.
@@ -185,6 +236,11 @@ fn luminance(c: Color32) -> f64 {
 /// `color` mixed with black (to darken) or white (to lighten) until its
 /// luminance is `target`. Darkening keeps the hue exactly; lightening
 /// keeps it and lowers the saturation.
+///
+/// Whole channel steps rarely hit `target` exactly, so the result is the
+/// nearest colour on the far side of it from mid-gray (lighter for a light
+/// colour, darker for a dark one): whatever is drawn on it or around it
+/// keeps at least the contrast `target` gives.
 fn with_luminance(color: Color32, target: f64) -> Color32 {
     let darken = luminance(color) > target;
     let toward = if darken { 0.0 } else { 255.0 };
@@ -192,20 +248,24 @@ fn with_luminance(color: Color32, target: f64) -> Color32 {
         let channel = |v: u8| (v as f64 + (toward - v as f64) * t).round() as u8;
         Color32::from_rgb(channel(color.r()), channel(color.g()), channel(color.b()))
     };
-    // Luminance moves one way as `t` grows, so halve the range; 16 rounds is below a channel step.
+    // Luminance moves one way as `t` grows, so halve the range; 16 rounds is
+    // below a channel step. `low` stays on the starting side of `target`.
     let (mut low, mut high) = (0.0, 1.0);
     for _ in 0..16 {
         let mid = (low + high) / 2.0;
         if (luminance(mix(mid)) > target) == darken { low = mid } else { high = mid }
     }
-    mix(high)
+    // Mid-gray: the luminance with equal contrast to black and to white.
+    let lighter = target > (1.05f64 * 0.05).sqrt() - 0.05;
+    if lighter == darken { mix(low) } else { mix(high) }
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+    use crate::themes::Preset;
 
-    fn contrast(a: Color32, b: Color32) -> f64 {
+    pub(crate) fn contrast(a: Color32, b: Color32) -> f64 {
         let (la, lb) = (luminance(a), luminance(b));
         (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
     }
@@ -249,18 +309,20 @@ mod tests {
         assert!(current >= 4.5, "white on the current-branch badge: {current:.2}");
     }
 
+    /// Every preset's palette on its panel; Light also on white (text fields).
     #[test]
-    fn dark_palette_contrast() {
-        let visuals = Visuals::dark();
-        // egui's dark body text is a dim gray 140: on the green rows it reaches
-        // 4.07, and no tint that still reads as green gets it to 4.5.
-        check(&DARK, &visuals, &[visuals.panel_fill], 4.0);
-    }
-
-    #[test]
-    fn light_palette_contrast() {
-        let visuals = Visuals::light();
-        check(&LIGHT, &visuals, &[visuals.panel_fill, Color32::WHITE], 4.5);
+    fn palette_contrast() {
+        for preset in Preset::ALL {
+            let visuals = preset.visuals();
+            let mut backgrounds = vec![visuals.panel_fill];
+            if preset == Preset::Light {
+                backgrounds.push(Color32::WHITE);
+            }
+            // egui's dark body text is a dim gray 140: on the green rows it reaches
+            // 4.07, and no tint that still reads as green gets it to 4.5.
+            let diff_text = if preset == Preset::Dark { 4.0 } else { 4.5 };
+            check(preset.palette(), &visuals, &backgrounds, diff_text);
+        }
     }
 
     #[test]
@@ -275,7 +337,8 @@ mod tests {
     fn accents_keep_the_contrast() {
         let extremes = [[0xff, 0xff, 0x00], [0xff, 0xff, 0xff], [0, 0, 0], [0x80, 0x80, 0x80], [0xe0, 0x1b, 0x24], [0x00, 0xff, 0x00], [0x00, 0x00, 0xff], [0xff, 0x00, 0xff]];
         let accents: Vec<[u8; 3]> = ACCENTS.iter().map(|&(_, rgb)| rgb).chain(extremes).collect();
-        for (base, palette) in [(Visuals::dark(), &DARK), (Visuals::light(), &LIGHT)] {
+        for preset in Preset::ALL {
+            let (base, palette) = (preset.visuals(), preset.palette());
             let bg = base.panel_fill;
             let text = base.text_color();
             let old_text = contrast(base.selection.stroke.color, base.selection.bg_fill);
@@ -283,7 +346,7 @@ mod tests {
                 let visuals = with_accent(base.clone(), accent);
                 let fill = visuals.selection.bg_fill;
                 let stroke = visuals.selection.stroke.color;
-                let name = format!("{accent:02x?} in {}", if base.dark_mode { "dark" } else { "light" });
+                let name = format!("{accent:02x?} in {preset:?}");
                 assert!(contrast(text, fill) >= contrast(text, base.selection.bg_fill) - 0.05, "text on the selection, {name}");
                 assert!(contrast(stroke, fill) >= old_text - 0.05, "selected text on the selection, {name}");
                 assert!(contrast(stroke, bg) >= 3.0, "selection outline on the panel, {name}: {:.2}", contrast(stroke, bg));
@@ -294,6 +357,12 @@ mod tests {
         // Darkening keeps the hue: a pure red stays a red.
         let red = with_luminance(Color32::from_rgb(255, 0, 0), 0.05);
         assert!(red.r() > 0 && red.g() == 0 && red.b() == 0, "{red:?}");
+        // Rounded away from mid-gray: a light target is met or passed upward,
+        // a dark one downward.
+        for (target, from) in [(0.7, Color32::from_rgb(255, 255, 0)), (0.7, Color32::from_rgb(0, 0, 255)), (0.05, Color32::WHITE), (0.05, Color32::BLACK)] {
+            let got = luminance(with_luminance(from, target));
+            assert!(if target > 0.18 { got >= target } else { got <= target }, "{from:?} to {target}: {got}");
+        }
         assert_eq!(DARK.badge_with(None), DARK.badge_current);
     }
 

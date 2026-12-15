@@ -22,7 +22,7 @@ decision changes.
 | Fetch / Pull / Push | Unchanged from step 5 | Unchanged |
 | Status text | Load time and commit count, or the error | — |
 | Current branch only | Right end, History mode only | Toggles the single-line history (section 7) |
-| ⚙ Settings | Far right; shows a count when `config.toml` has problems | Theme and accent colour (step 23; the menu stays open while trying them); keep running in the tray / menu bar when closed and start at sign-in (Windows, macOS, section 11); Keyboard shortcuts (**F1**); Edit config file; Open log folder (step 21) |
+| ⚙ Settings | Far right; shows a count when `config.toml` has problems | Theme, the light and dark presets as swatches (Light, Paper; Dark, Dim; step 24) and accent colour (step 23; the menu stays open while trying them); keep running in the tray / menu bar when closed and start at sign-in (Windows, macOS, section 11); Keyboard shortcuts (**F1**); Edit config file; Open log folder (step 21) |
 
 On macOS the toolbar is the title bar (step 23): the window draws under a
 transparent title bar, the toolbar starts after the close, minimise and
@@ -635,5 +635,6 @@ Windows and macOS (Linux has no tray: closing quits). Steps 12–14 in
 Further decluttering, to discuss after this lands:
 
 - More custom theming (our own title bar on Windows and Linux, theme
-  colours in `config.toml`): see `docs/LATER.md`.
+  colours in `config.toml`): see `docs/LATER.md`. Fonts and theme presets
+  are step 24.
 - Branch window extras: new branch from here, delete, rename.

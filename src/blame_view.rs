@@ -9,8 +9,6 @@ use crate::file_history::Blame;
 use crate::palette::Palette;
 use crate::{branches, git};
 
-const ROW_HEIGHT: f32 = 18.0;
-
 /// The blame of one file. Lines written by `current` (the commit shown) are
 /// tinted. Returns the commit whose column was clicked.
 pub fn show(ui: &mut egui::Ui, blame: &Blame, current: Option<ObjectId>, id_salt: impl std::hash::Hash + std::fmt::Debug) -> Option<ObjectId> {
@@ -20,6 +18,7 @@ pub fn show(ui: &mut egui::Ui, blame: &Blame, current: Option<ObjectId>, id_salt
     }
     let mono = FontId::monospace(12.5);
     let small = FontId::proportional(12.0);
+    let row_height = crate::fonts::row_height(ui.ctx(), crate::fonts::Row::Code);
     let char_width = ui.painter().layout_no_wrap("0".repeat(10), mono.clone(), Color32::WHITE).size().x / 10.0;
     let hash_w = char_width * 9.0;
     let author_w = 120.0;
@@ -40,13 +39,13 @@ pub fn show(ui: &mut egui::Ui, blame: &Blame, current: Option<ObjectId>, id_salt
     let mut clicked = None;
 
     ui.spacing_mut().item_spacing.y = 0.0;
-    ScrollArea::both().auto_shrink(false).id_salt(id_salt).show_rows(ui, ROW_HEIGHT, blame.lines.len(), |ui, range| {
+    ScrollArea::both().auto_shrink(false).id_salt(id_salt).show_rows(ui, row_height, blame.lines.len(), |ui, range| {
         let width = content_width.max(ui.available_width());
         ui.set_min_width(width);
         for i in range {
             let line = &blame.lines[i];
             let commit = &blame.commits[line.commit];
-            let (rect, _) = ui.allocate_exact_size(Vec2::new(width, ROW_HEIGHT), Sense::hover());
+            let (rect, _) = ui.allocate_exact_size(Vec2::new(width, row_height), Sense::hover());
             let painter = ui.painter_at(rect);
             let left = rect.left();
             let cy = rect.center().y;
@@ -54,7 +53,7 @@ pub fn show(ui: &mut egui::Ui, blame: &Blame, current: Option<ObjectId>, id_salt
                 painter.rect_filled(rect, CornerRadius::ZERO, tint);
             }
             // The commit column, written once per run of lines from the same commit.
-            let gutter_rect = Rect::from_min_size(rect.min, Vec2::new(gutter, ROW_HEIGHT));
+            let gutter_rect = Rect::from_min_size(rect.min, Vec2::new(gutter, row_height));
             let response = ui.interact(gutter_rect, ui.scope_id().with(("blame_gutter", i)), Sense::click());
             if response.hovered() {
                 painter.rect_filled(gutter_rect, CornerRadius::ZERO, hover);

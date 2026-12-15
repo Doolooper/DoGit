@@ -17,6 +17,7 @@ mod errlog;
 mod file_history;
 mod highlight;
 mod file_tree;
+mod fonts;
 mod fuzzy;
 mod git;
 mod instance;
@@ -33,6 +34,7 @@ mod shortcuts;
 mod stash;
 mod stash_view;
 mod title_bar;
+mod themes;
 mod tray;
 mod watch;
 mod worktree;
@@ -95,8 +97,10 @@ fn main() -> eframe::Result {
             builder.with_activation_policy(ActivationPolicy::Accessory);
         }));
     }
+    // Fonts named in the config are looked up while the window opens (step 24).
+    let config = config::Config::load();
+    let fonts = fonts::Loading::start(&config);
     eframe::run_native("DoGit", options, Box::new(|cc| {
-        icons::install(&cc.egui_ctx);
-        Ok(Box::new(app::DoGitApp::new(&cc.egui_ctx, initial, listener, hidden)))
+        Ok(Box::new(app::DoGitApp::new(&cc.egui_ctx, config, fonts, initial, listener, hidden)))
     }))
 }

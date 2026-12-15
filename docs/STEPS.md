@@ -44,10 +44,12 @@ UI-free modules:
 | `src/remote_view.rs` | egui toolbar controls for fetch/pull/push: progress bar, Cancel, last result | Yes (egui only) |
 | `src/picker.rs` | Shared window pieces: key handling, selection movement, highlighted text, scrolling | Yes (egui only) |
 | `src/badge_view.rs` | Painting history badges, marks and the `+N` chip | Yes (egui only) |
-| `src/palette.rs` | The app's own colours per theme (graph lanes, change letters, diff rows, badges, code), the accent colour applied to egui's visuals, with contrast tests | No (egui colour types only) |
+| `src/palette.rs` | The app's own colours per theme preset (graph lanes, change letters, diff rows, badges, code), the accent colour applied to egui's visuals, with contrast tests | No (egui colour types only) |
+| `src/themes.rs` | Theme presets (Light, Paper, Dark, Dim): egui visuals and palette of each, which preset some visuals are, with contrast tests | No (egui colour and style types only) |
+| `src/fonts.rs` | Fonts from the config: finding an installed font by name (fontique) or reading a file, checking it as egui will, taking the private-use area out of a UI font, egui's font definitions with the icons and the code size, row heights for taller fonts (tested) | Yes (egui fonts only) |
 | `src/title_bar.rs` | Room the toolbar leaves for the macOS window buttons when it is the title bar (tested) | No |
-| `src/config.rs` | The config file `~/.config/DoGit/config.toml`: created with defaults, a small TOML reader, theme, accent, zoom and `[keys]`, rewriting one line on change, reload when it changes | No |
-| `src/icons.rs` | Monochrome icons: the Phosphor glyphs we use, subset at compile time and added as a text-font fallback | Yes (egui fonts only) |
+| `src/config.rs` | The config file `~/.config/DoGit/config.toml`: created with defaults, a small TOML reader, theme and its presets, accent, zoom, fonts and `[keys]`, rewriting one line on change, reload when it changes | No |
+| `src/icons.rs` | Monochrome icons: the Phosphor glyphs we use, subset at compile time and added as a text-font fallback (by `fonts.rs`) | Yes (egui fonts only) |
 | `src/shortcuts.rs` | The configurable actions and their default keys, parsing `Cmd+Shift+F`, conflicts, exact matching, labels (`⇧⌘F` on macOS, `Ctrl+Shift+F` elsewhere) | No (egui key types only) |
 | `src/nav.rs` | The fixed list keys (arrows, Page Up/Down, Home/End, Tab): list and folder-tree moves, panes, scrolling a row into view | No (egui key types only) |
 | `src/highlight.rs` | Syntax highlighting: languages by file name, a scanner per line with the state carried between lines (tested) | No |
@@ -78,7 +80,7 @@ math in a UI-free module with tests, and keep `app.rs` to drawing and input.
 Status: ✅ done · 🔄 in progress · ⬜ not started
 
 Ideas not yet scheduled as a step (more custom theming, profiling after
-steps 17–23, packaging and updates) are in [LATER.md](LATER.md).
+steps 17–24, packaging and updates) are in [LATER.md](LATER.md).
 
 1. ✅ **Open a repository; show branches, remotes and tags in a sidebar.**
    Path box plus Open and Reload buttons, `dogit <path>` on the command line,
@@ -926,6 +928,80 @@ steps 17–23, packaging and updates) are in [LATER.md](LATER.md).
     Left for later (in LATER.md): our own title bar on Windows and Linux,
     theme colours in `config.toml`, following macOS's double-click
     setting.
+24. ✅ **Fonts and theme presets** (from LATER.md's custom theming; the
+    rest stays there).
+    - Theme presets: besides egui's Light and Dark, **Paper** (warm,
+      cream panels, amber selection, brown current-branch badge) and
+      **Dim** (softer blue-gray, as GitHub's dark dimmed). `theme` still
+      picks system, light or dark; `light_theme = "light" | "paper"` and
+      `dark_theme = "dark" | "dim"` in `config.toml` pick their colours.
+      The settings menu shows the four as swatches in their own colours,
+      under the theme; a preset of the other mode also switches an
+      explicit Light or Dark theme to it, so the click shows (with System
+      it waits for the system). The accent colour applies on top.
+    - Fonts: `ui_font` and `code_font` in `config.toml`, each an installed
+      font's name (`"Inter"`, `"JetBrains Mono"`) or a font file's path
+      (`~/` works; Windows paths in single quotes, which the config reader
+      now takes as TOML literal strings), `""` for the built-in fonts.
+      `code_font` is for diffs, blame and hashes. `code_size` (8 to 24,
+      default 12.5) sizes code text at zoom 1.0, apart from zoom. A name
+      that is not installed, a file that cannot be read or is not a font,
+      or a font without Latin letters is listed with the config's problems
+      (gear count, F1) and the built-in font is used. Changes apply when
+      the file is saved, like the rest of the config.
+    - List rows (history, stashes, diff, blame, file trees, the branch and
+      repository windows) grow when a font is taller; with the built-in
+      fonts every row keeps its height.
+    How: `src/themes.rs` (UI-free) has the presets as egui `Visuals`
+    (egui's light or dark with the panels, fields, separators, buttons,
+    selection, links and warning colours replaced) and a `Palette` each
+    (`PAPER`, `DIM` in `palette.rs`); `Palette::of` finds the preset from
+    the panel colour, which differs for each, so nothing global is kept.
+    `src/fonts.rs`: fontique, skrifa and harfrust were already in the
+    binary through eframe's `system_fonts` (egui's fallback for scripts
+    its fonts lack) and are now direct dependencies at the same versions.
+    fontique lists the installed fonts and finds the family's regular
+    face; skrifa and harfrust are the two parsers egui runs on a font, and
+    egui panics (the app aborts) if either fails, so DoGit runs them first.
+    The user's fonts go first in their egui families, with the built-in
+    fonts after them for missing characters; the code font (the user's or
+    Hack) gets egui's `FontTweak::scale` of `code_size / 12.5`, which also
+    scales its row height. Phosphor's icons are in Unicode's private-use
+    area, after the UI font, and some UI fonts have glyphs there (Inter
+    showed letters for the folder, branch and gear icons): such a font is
+    passed to egui with a new `cmap` (one format-12 subtable) without
+    U+E000–U+F8FF and its other tables copied. The lookup by name runs on
+    a thread started before the window opens; the app waits up to 0.5 s
+    for it, then carries on with the built-in fonts and swaps when it
+    arrives. `fonts::row_height` gives a row's height for its fonts:
+    the built-in height, or the tallest font's row height plus the room
+    the built-in fonts get. `with_luminance` (accent colours) now rounds a
+    channel step away from mid-gray, so the contrast tests hold for every
+    accent on every preset instead of passing within 0.05 by luck.
+    Also: a clippy warning of the latest stable in `highlight.rs` (an `if`
+    that belonged in the match guard), which would fail CI.
+    Tests: 115 → 124 (presets: keys, found from their visuals, contrast of
+    text, buttons, selection, links and outlines, every palette and every
+    accent on every preset; config: presets, fonts, code size, literal
+    strings; fonts: paths and names, files and bad files, private-use
+    glyphs taken out and the icons resolving to Phosphor, the `cmap`
+    writer, the families' order and the code scale, row heights). An
+    ignored test times a lookup by name:
+    `DOGIT_TEST_FONT=Inter cargo test --release installed_font -- --ignored --nocapture`.
+    Measured on Linux (x86-64, release, this container): binary
+    11,291,768 → 11,344,760 bytes (+52,992), the font lookup by name
+    15–19 ms with 119 installed fonts (fontconfig). macOS and Windows not
+    measured here; CI reports their sizes.
+    Checked on Linux (Xvfb) on this repository: Paper with Inter and
+    DejaVu Sans Mono at 14 (taller code rows, icons back after the
+    private-use fix); Dim with the built-in fonts (rows as before) and the
+    settings menu; clicking Paper while Dark switched to Light and wrote
+    both lines; an unknown font, a broken font file and `code_size = 30`
+    gave three problems and the built-in fonts. Not tried: macOS and
+    Windows, a `.ttc` collection, changing fonts while running.
+    Left for later: choosing fonts in the settings menu (a list of the
+    installed fonts), a font weight or style, shapes per preset (corner
+    radius, flat buttons, shadows), more presets.
 
 Check timings on any repo with:
 

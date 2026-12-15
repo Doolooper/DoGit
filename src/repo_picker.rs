@@ -9,7 +9,7 @@ use eframe::egui::{self, Align2, CornerRadius, FontId, Pos2, Rect, ScrollArea, S
 
 use crate::app::Job;
 use crate::fuzzy::fuzzy_match;
-use crate::picker::{self, ROW_HEIGHT};
+use crate::picker;
 use crate::repos::{self, RepoList};
 use crate::shortcuts::cmd;
 
@@ -125,11 +125,12 @@ impl RepoPicker {
         if !self.open {
             return None;
         }
+        let row_height = picker::row_height(ctx);
         if let Some(job) = &mut self.branches {
             job.poll(ctx);
         }
         let mut rows = self.rows();
-        let page = (picker::list_height(ctx) / ROW_HEIGHT) as i32 - 1;
+        let page = (picker::list_height(ctx) / row_height) as i32 - 1;
         let keys = picker::take_keys(ctx, self.query.is_empty(), page);
         let mut event = None;
         let mut close = false;
@@ -256,10 +257,11 @@ impl RepoPicker {
     }
 
     fn list(&mut self, ui: &mut egui::Ui, rows: &[Row], current: Option<&Path>) -> Option<RepoEvent> {
-        let height = picker::list_height(ui.ctx()).min(ROW_HEIGHT * 16.0);
+        let row_height = picker::row_height(ui.ctx());
+        let height = picker::list_height(ui.ctx()).min(row_height * 16.0);
         if rows.is_empty() {
-            ui.allocate_ui(Vec2::new(ui.available_width(), ROW_HEIGHT * 3.0), |ui| {
-                ui.set_min_height(ROW_HEIGHT * 3.0);
+            ui.allocate_ui(Vec2::new(ui.available_width(), row_height * 3.0), |ui| {
+                ui.set_min_height(row_height * 3.0);
                 ui.weak(if self.query.trim().is_empty() {
                     "No repositories yet. Use Add… or paste a folder path above."
                 } else {
@@ -272,7 +274,7 @@ impl RepoPicker {
         let mut scroll = ScrollArea::vertical().auto_shrink([false, true]).max_height(height);
         if self.reveal {
             self.reveal = false;
-            if let Some(offset) = selected.and_then(|i| crate::nav::scroll_into_view(i, ROW_HEIGHT, self.scroll_offset, height)) {
+            if let Some(offset) = selected.and_then(|i| crate::nav::scroll_into_view(i, row_height, self.scroll_offset, height)) {
                 scroll = scroll.vertical_scroll_offset(offset);
             }
         }
@@ -285,11 +287,11 @@ impl RepoPicker {
         let mut toggle_pin = None;
         let mut remove = None;
 
-        let output = scroll.show_rows(ui, ROW_HEIGHT, rows.len(), |ui, range| {
+        let output = scroll.show_rows(ui, row_height, rows.len(), |ui, range| {
             ui.spacing_mut().item_spacing.y = 0.0;
             for i in range {
                 let row = &rows[i];
-                let (rect, response) = ui.allocate_exact_size(Vec2::new(ui.available_width(), ROW_HEIGHT), Sense::click());
+                let (rect, response) = ui.allocate_exact_size(Vec2::new(ui.available_width(), row_height), Sense::click());
                 let painter = ui.painter_at(rect);
                 let cy = rect.center().y;
                 if let Row::Header(title) = row {

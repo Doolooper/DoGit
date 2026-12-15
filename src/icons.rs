@@ -20,11 +20,9 @@ pub use phosphor::regular::{
     GEAR_SIX as SETTINGS, GIT_BRANCH as BRANCH, KEYBOARD, MAGNIFYING_GLASS as SEARCH, OPTION, PUSH_PIN as PIN, X as CLOSE,
 };
 
-/// Make the icons available as a fallback of the normal text font.
-pub fn install(ctx: &eframe::egui::Context) {
-    let mut fonts = eframe::egui::FontDefinitions::default();
-    phosphor::regular::add_to_fonts(&mut fonts);
-    ctx.set_fonts(fonts);
+/// Make the icons a fallback of the normal text font (`fonts.rs` builds the rest).
+pub fn add_to(fonts: &mut eframe::egui::FontDefinitions) {
+    phosphor::regular::add_to_fonts(fonts);
 }
 
 #[cfg(test)]
@@ -34,7 +32,9 @@ mod tests {
     #[test]
     fn icons_and_shortcut_signs_have_glyphs() {
         let ctx = Context::default();
-        super::install(&ctx);
+        let mut fonts = eframe::egui::FontDefinitions::default();
+        super::add_to(&mut fonts);
+        ctx.set_fonts(fonts);
         let _ = ctx.run_ui(RawInput::default(), |_| {});
         let all = [
             super::ARROW_DOWN,

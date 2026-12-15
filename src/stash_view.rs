@@ -16,7 +16,6 @@ use crate::palette::Palette;
 use crate::stash::{self, Include, Stash, StashOp};
 use crate::{branches, git};
 
-const ROW_HEIGHT: f32 = 22.0;
 
 /// A git command started here.
 enum Running {
@@ -196,12 +195,13 @@ impl StashView {
         }
 
         // Arrow keys move the selection.
+        let row_height = crate::fonts::row_height(ui.ctx(), crate::fonts::Row::History);
         let at = self.selected.and_then(|id| self.stashes.iter().position(|s| s.id == id));
-        if let Some(row) = nav::list_target(at, self.stashes.len(), nav, self.list_view.page(ROW_HEIGHT))
+        if let Some(row) = nav::list_target(at, self.stashes.len(), nav, self.list_view.page(row_height))
             && Some(row) != at
         {
             self.selected = Some(self.stashes[row].id);
-            self.list_view.reveal(row, ROW_HEIGHT);
+            self.list_view.reveal(row, row_height);
         }
 
         let font = FontId::proportional(13.0);
@@ -217,9 +217,9 @@ impl StashView {
         if let Some(offset) = self.list_view.pending.take() {
             scroll = scroll.vertical_scroll_offset(offset);
         }
-        let output = scroll.show_rows(ui, ROW_HEIGHT, self.stashes.len(), |ui, range| {
+        let output = scroll.show_rows(ui, row_height, self.stashes.len(), |ui, range| {
             for stash in &self.stashes[range] {
-                let (rect, response) = ui.allocate_exact_size(Vec2::new(ui.available_width(), ROW_HEIGHT), Sense::click());
+                let (rect, response) = ui.allocate_exact_size(Vec2::new(ui.available_width(), row_height), Sense::click());
                 if response.clicked() || response.secondary_clicked() {
                     clicked = Some(stash.id);
                 }
@@ -326,7 +326,7 @@ impl StashView {
                 });
                 let paths: Vec<&str> = files.iter().map(|f| f.path.as_str()).collect();
                 let rows = file_tree::rows(&paths, &self.collapsed);
-                let row_height = ui.spacing().interact_size.y;
+                let row_height = crate::fonts::row_height(ui.ctx(), crate::fonts::Row::File { base: ui.spacing().interact_size.y });
                 let indent = 14.0;
                 ScrollArea::vertical().id_salt("stash_files").auto_shrink(false).show_rows(ui, row_height, rows.len(), |ui, range| {
                     for row in &rows[range] {

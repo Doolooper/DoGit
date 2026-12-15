@@ -3,7 +3,6 @@
 
 use eframe::egui::{self, Color32, FontId, Key, Modifiers, Pos2, Shape, Stroke, Vec2, text::LayoutJob};
 
-pub const ROW_HEIGHT: f32 = 24.0;
 pub const WIDTH: f32 = 620.0;
 
 /// Keys the window handles itself, taken before the search box sees them.
@@ -128,9 +127,14 @@ pub fn dropdown_button(ui: &mut egui::Ui, enabled: bool, text: &str) -> egui::Re
     response
 }
 
+/// Height of a row in the lists: 24 points, more for a taller font (step 24).
+pub fn row_height(ctx: &egui::Context) -> f32 {
+    crate::fonts::row_height(ctx, crate::fonts::Row::Picker)
+}
+
 /// Height for the list so the whole window is about 70 % of the main window.
 pub fn list_height(ctx: &egui::Context) -> f32 {
-    (ctx.content_rect().height() * 0.7 - 110.0).max(ROW_HEIGHT * 5.0)
+    (ctx.content_rect().height() * 0.7 - 110.0).max(row_height(ctx) * 5.0)
 }
 
 #[cfg(test)]

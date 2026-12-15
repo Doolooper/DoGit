@@ -3,8 +3,9 @@
 //! and comments when missing; read again when it changes on disk.
 //!
 //! The file is TOML. To keep dependencies out, only the part of TOML the
-//! file needs is read: `[section]` lines, `key = "text"`, `key = number` and
-//! one-line lists `key = ["a", "b"]`, with `#` comments. Anything else is
+//! file needs is read: `[section]` lines, `key = "text"` (or `'text'`, taken
+//! as written, for Windows paths), `key = number` and one-line lists
+//! `key = ["a", "b"]`, with `#` comments. Anything else is
 //! reported as a problem and skipped. When the app changes a value (theme,
 //! zoom) it rewrites only that line, so comments and edits stay. UI-free.
 
@@ -12,6 +13,7 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use crate::shortcuts::Action;
+use crate::themes::Preset;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub enum Theme {
@@ -70,13 +72,26 @@ impl CloseToTray {
 
 pub const ZOOM_RANGE: std::ops::RangeInclusive<f32> = 0.5..=3.0;
 
+/// Diff and blame text at zoom 1.0, in points; `code_size` scales the code font from it.
+pub const CODE_SIZE: f32 = 12.5;
+pub const CODE_SIZE_RANGE: std::ops::RangeInclusive<f32> = 8.0..=24.0;
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Config {
     pub theme: Theme,
+    /// The colours of light and of dark mode.
+    pub light_theme: Preset,
+    pub dark_theme: Preset,
     /// Accent colour for selections and the current branch; `None` keeps the theme's.
     pub accent: Option<[u8; 3]>,
     /// UI scale; 1.0 is actual size.
     pub zoom: f32,
+    /// Font for everything but code, and for code: an installed font's
+    /// name or a font file's path, as written; `""` for the built-in one.
+    pub ui_font: String,
+    pub code_font: String,
+    /// Size of code text at zoom 1.0, in points.
+    pub code_size: f32,
     pub close_to_tray: CloseToTray,
     /// `[keys]` entries as written: action name and its keys.
     pub keys: Vec<(String, Vec<String>)>,
@@ -90,7 +105,21 @@ pub struct Config {
 
 impl Default for Config {
     fn default() -> Self {
-        Self { theme: Theme::System, accent: None, zoom: 1.0, close_to_tray: CloseToTray::Ask, keys: Vec::new(), problems: Vec::new(), text: String::new(), file: None, modified: None }
+        Self {
+            theme: Theme::System,
+            light_theme: Preset::Light,
+            dark_theme: Preset::Dark,
+            accent: None,
+            zoom: 1.0,
+            ui_font: String::new(),
+            code_font: String::new(),
+            code_size: CODE_SIZE,
+            close_to_tray: CloseToTray::Ask, keys: Vec::new(),
+            problems: Vec::new(),
+            text: String::new(),
+            file: None,
+            modified: None,
+        }
     }
 }
 
@@ -174,6 +203,24 @@ impl Config {
                     Some(theme) => config.theme = theme,
                     None => config.problems.push(problem(format!("theme: \"{t}\" is not system, light or dark"))),
                 },
+                ("general", key @ ("light_theme" | "dark_theme"), Value::Text(t)) => {
+                    let dark = key == "dark_theme";
+                    match Preset::parse(&t).filter(|p| p.is_dark() == dark) {
+                        Some(preset) if dark => config.dark_theme = preset,
+                        Some(preset) => config.light_theme = preset,
+                        None => config.problems.push(problem(format!("{key}: \"{t}\" is not {}", preset_list(dark)))),
+                    }
+                }
+                ("general", key @ ("light_theme" | "dark_theme"), _) => {
+                    config.problems.push(problem(format!("{key}: in quotes, {}", preset_list(key == "dark_theme"))));
+                }
+                ("general", "ui_font", Value::Text(t)) => config.ui_font = t.trim().to_string(),
+                ("general", "code_font", Value::Text(t)) => config.code_font = t.trim().to_string(),
+                ("general", key @ ("ui_font" | "code_font"), _) => {
+                    config.problems.push(problem(format!("{key}: a font name or file in quotes, like \"Inter\"")));
+                }
+                ("general", "code_size", Value::Number(n)) if CODE_SIZE_RANGE.contains(&(n as f32)) => config.code_size = n as f32,
+                ("general", "code_size", _) => config.problems.push(problem("code_size: a number from 8 to 24".to_string())),
                 ("general", "accent", Value::Text(t)) => match parse_color(&t) {
                     Some(accent) => config.accent = accent,
                     None => config.problems.push(problem(format!("accent: \"{t}\" is not a colour like \"#2f6fd6\", or \"\""))),
@@ -197,6 +244,15 @@ impl Config {
         if self.theme != theme {
             self.theme = theme;
             self.set_value("general", "theme", &format!("\"{}\"", theme.key()));
+        }
+    }
+
+    /// Use `preset` for its mode (light or dark).
+    pub fn set_preset(&mut self, preset: Preset) {
+        let (slot, key) = if preset.is_dark() { (&mut self.dark_theme, "dark_theme") } else { (&mut self.light_theme, "light_theme") };
+        if *slot != preset {
+            *slot = preset;
+            self.set_value("general", key, &format!("\"{}\"", preset.key()));
         }
     }
 
@@ -240,6 +296,13 @@ enum Value {
 }
 
 fn parse_value(value: &str) -> Result<Value, String> {
+    if let Some(body) = value.strip_prefix('\'') {
+        let (text, rest) = body.split_once('\'').ok_or("text in quotes is not closed")?;
+        if !rest.trim().is_empty() {
+            return Err(format!("unexpected \"{}\" after the text", rest.trim()));
+        }
+        return Ok(Value::Text(text.to_string()));
+    }
     if value.starts_with('"') {
         let (text, rest) = parse_string(value)?;
         if !rest.trim().is_empty() {
@@ -272,6 +335,11 @@ fn parse_value(value: &str) -> Result<Value, String> {
         _ => {}
     }
     value.parse::<f64>().map(Value::Number).map_err(|_| format!("cannot read \"{value}\"; put text in quotes"))
+}
+
+/// The presets of light or dark mode, for messages: `"light" or "paper"`.
+fn preset_list(dark: bool) -> String {
+    Preset::of_mode(dark).map(|p| format!("\"{}\"", p.key())).collect::<Vec<_>>().join(" or ")
 }
 
 /// `#rrggbb` or `#rgb` (the `#` optional) as a colour; `""` as no colour.
@@ -319,6 +387,7 @@ fn parse_string(text: &str) -> Result<(String, &str), String> {
 /// The line without a `#` comment; a `#` inside quotes is kept.
 fn strip_comment(line: &str) -> &str {
     let mut in_quotes = false;
+    let mut in_literal = false;
     let mut escaped = false;
     for (i, c) in line.char_indices() {
         match c {
@@ -326,8 +395,9 @@ fn strip_comment(line: &str) -> &str {
                 escaped = true;
                 continue;
             }
-            '"' if !escaped => in_quotes = !in_quotes,
-            '#' if !in_quotes => return &line[..i],
+            '"' if !escaped && !in_literal => in_quotes = !in_quotes,
+            '\'' if !in_quotes => in_literal = !in_literal,
+            '#' if !in_quotes && !in_literal => return &line[..i],
             _ => {}
         }
         escaped = false;
@@ -380,10 +450,19 @@ pub fn default_text(theme: Theme, mac: bool) -> String {
          # \"system\" follows the operating system; or \"light\" or \"dark\".\n",
     );
     out += &format!("theme = \"{}\"\n", theme.key());
+    out += "# Colours of the light and the dark theme: light_theme \"light\" or \"paper\"\n\
+            # (warm); dark_theme \"dark\" or \"dim\" (softer blue-gray).\n\
+            light_theme = \"light\"\ndark_theme = \"dark\"\n";
     out += "# Accent colour for selections, outlines and the current-branch badge,\n\
             # like \"#2f6fd6\"; \"\" keeps the theme's own. It is made lighter or darker\n\
             # to stay readable.\naccent = \"\"\n";
     out += "# Size of everything; 1.0 is actual size (0.5 to 3.0).\nzoom = 1.0\n";
+    out += "# Fonts: an installed font's name, like \"Inter\" or \"JetBrains Mono\", or the\n\
+            # path of a .ttf, .otf or .ttc file (on Windows in single quotes, like\n\
+            # 'C:\\Fonts\\x.ttf'); \"\" for the built-in font. ui_font is for everything\n\
+            # but code; code_font for diffs, blame and commit hashes.\n\
+            ui_font = \"\"\ncode_font = \"\"\n\
+            # Size of code text in points at zoom 1.0 (8 to 24).\ncode_size = 12.5\n";
     out += "# Closing the window keeps DoGit running in the tray (Windows) or menu bar\n\
             # (macOS): \"ask\" the first time, then true or false. Linux always quits.\n\
             close_to_tray = \"ask\"\n\n[keys]\n";
@@ -504,6 +583,43 @@ mod tests {
         assert_eq!(Config::from_text(&config.text).accent, Some([0xe0, 0x1b, 0x24]));
         config.set_accent(None);
         assert!(config.text.contains("accent = \"\"\n"));
+    }
+
+    #[test]
+    fn reads_and_writes_theme_presets() {
+        let config = Config::from_text("[general]\nlight_theme = \"paper\"\ndark_theme = \"dim\"\n");
+        assert!(config.problems.is_empty(), "{:?}", config.problems);
+        assert_eq!((config.light_theme, config.dark_theme), (Preset::Paper, Preset::Dim));
+        // A dark preset is not a light theme, and the other way round.
+        let wrong = Config::from_text("[general]\nlight_theme = \"dim\"\ndark_theme = \"paper\"\nlight_theme = 2\n");
+        assert_eq!((wrong.light_theme, wrong.dark_theme), (Preset::Light, Preset::Dark));
+        assert_eq!(wrong.problems.len(), 3, "{:?}", wrong.problems);
+        assert!(wrong.problems[0].contains("\"light\" or \"paper\""), "{:?}", wrong.problems);
+
+        let mut config = Config::from_text(&default_text(Theme::System, false));
+        assert_eq!((config.light_theme, config.dark_theme), (Preset::Light, Preset::Dark));
+        config.set_preset(Preset::Dim);
+        config.set_preset(Preset::Paper);
+        assert!(config.text.contains("\nlight_theme = \"paper\"\ndark_theme = \"dim\"\n"), "{}", config.text);
+        let again = Config::from_text(&config.text);
+        assert_eq!((again.light_theme, again.dark_theme), (Preset::Paper, Preset::Dim));
+    }
+
+    #[test]
+    fn reads_fonts_and_code_size() {
+        let text = "[general]\nui_font = \" Inter \"\ncode_font = 'C:\\Fonts\\Mono #2.ttf' # mine\ncode_size = 14\n";
+        let config = Config::from_text(text);
+        assert!(config.problems.is_empty(), "{:?}", config.problems);
+        assert_eq!(config.ui_font, "Inter");
+        assert_eq!(config.code_font, "C:\\Fonts\\Mono #2.ttf");
+        assert_eq!(config.code_size, 14.0);
+        let defaults = Config::from_text(&default_text(Theme::System, true));
+        assert_eq!((defaults.ui_font.as_str(), defaults.code_font.as_str(), defaults.code_size), ("", "", CODE_SIZE));
+        for bad in ["code_size = 30", "code_size = \"big\"", "ui_font = 3", "code_font = 'open", "ui_font = 'a' b"] {
+            let config = Config::from_text(&format!("[general]\n{bad}\n"));
+            assert_eq!(config.problems.len(), 1, "{bad}: {:?}", config.problems);
+            assert_eq!((config.ui_font.as_str(), config.code_font.as_str(), config.code_size), ("", "", CODE_SIZE), "{bad}");
+        }
     }
 
     #[test]

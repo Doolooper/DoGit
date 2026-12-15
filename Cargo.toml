@@ -15,6 +15,13 @@ rfd = "0.18.0"
 egui-phosphor = { version = "0.15.0", default-features = false, features = ["subset"] }
 # Watch `.git` so commits, checkouts and fetches made elsewhere show up.
 notify = { version = "9.0.0", default-features = false, features = ["macos_fsevent"] }
+# Fonts from the config (step 24). All three are already in the binary through
+# eframe's `system_fonts` (the same versions): fontique finds an installed font
+# by name; skrifa and harfrust are egui's font parsers, used to check a font
+# before egui loads it, as egui stops the app on a font it cannot read.
+fontique = { version = "0.13.0", default-features = false, features = ["system"] }
+skrifa = { version = "0.49.0", default-features = false, features = ["std"] }
+harfrust = { version = "0.15.0", default-features = false, features = ["std"] }
 
 # OpenGL (glow) instead of wgpu: several MB smaller and far less memory.
 [dependencies.eframe]
