@@ -49,6 +49,8 @@ UI-free modules:
 | `src/icons.rs` | Monochrome icons: the Phosphor glyphs we use, subset at compile time and added as a text-font fallback | Yes (egui fonts only) |
 | `src/shortcuts.rs` | The configurable actions and their default keys, parsing `Cmd+Shift+F`, conflicts, exact matching, labels (`⇧⌘F` on macOS, `Ctrl+Shift+F` elsewhere) | No (egui key types only) |
 | `src/nav.rs` | The fixed list keys (arrows, Page Up/Down, Home/End, Tab): list and folder-tree moves, panes, scrolling a row into view | No (egui key types only) |
+| `src/file_history.rs` | One file's commits across renames (`git log --follow`) and its blame (`git blame --porcelain`), parsed (tested) | No |
+| `src/blame_view.rs` | Draws a file's blame beside the history | Yes (egui only) |
 | `src/conflicts.rs` | A merge, cherry-pick, revert or rebase in progress (gix), conflict kinds, take a side, mark resolved, continue, abort, merge tool (tested) | No |
 | `src/stash.rs` | Stash list from the `refs/stash` reflog, a stash's files, `git stash push/apply/pop/drop` (tested) | No |
 | `src/stash_view.rs` | The Stashes mode: list, details, files, diff and dialogs | Yes (egui only) |
@@ -71,8 +73,8 @@ math in a UI-free module with tests, and keep `app.rs` to drawing and input.
 
 Status: ✅ done · 🔄 in progress · ⬜ not started
 
-Ideas not yet scheduled as a step (file history and blame, packaging,
-an error log) are in [LATER.md](LATER.md).
+Ideas not yet scheduled as a step (packaging and updates, an error log)
+are in [LATER.md](LATER.md).
 
 1. ✅ **Open a repository; show branches, remotes and tags in a sidebar.**
    Path box plus Open and Reload buttons, `dogit <path>` on the command line,
@@ -749,6 +751,48 @@ an error log) are in [LATER.md](LATER.md).
     message before Continue; keyboard for the conflicts list; telling the
     user about conflicts from History (only the Changes button's color
     does now).
+
+20. ✅ **File history and blame** (from LATER.md).
+    - **Show file history**: right-click a file in a commit's files (or in
+      the Changes lists, for a tracked file). The History list then shows
+      only the commits that changed it, following renames (`git log
+      --follow`, from the commit it was opened on back; from HEAD for
+      Changes), laid out like "Current branch only" (`graph::layout_subset`).
+      A bar above the list says "History of src/app.rs · 12 commits" with
+      ✕ All commits (also Esc) to go back; the status reads "12 of 33
+      commits"; "Current branch only" is hidden meanwhile. Selecting a
+      commit opens that file in its files and diff, under the name it had
+      then. A reload reads the file's history again.
+    - **Blame**: a Diff | Blame switch in the History diff header, or Blame
+      in a file's right-click menu. The panel shows the file as it is in
+      the selected commit, each run of lines with the commit that last
+      changed it (short hash, author, age; summary and date on hover);
+      lines from the selected commit are tinted. Clicking the column
+      selects that commit. The switch stays on while browsing commits.
+      Deleted files and submodules say there is no blame.
+    - Copy path in both file menus.
+    How: `src/file_history.rs` (UI-free) runs `git log --follow
+    --name-status` and `git blame --porcelain` through the CLI (gix's
+    blame would add its size) and parses both; `src/blame_view.rs` draws
+    the blame; `app.rs` keeps the file view next to the HEAD view, and
+    `show_diff` is split into `diff_header` and `diff_body` for the switch.
+    The X icon (Phosphor) joins the embedded subset as `icons::CLOSE`.
+    Tests: 99 → 102 (log parsing with a rename and a merge, blame
+    porcelain with time zones and tabs, and both against a real repository
+    with a rename).
+    Measured on macOS (arm64, release): binary 6,426,176 → 6,475,808
+    bytes (+49,632).
+    Checked on macOS on this repository: the history of `src/watch.rs`
+    showed the same 3 commits as `git log --follow`, opened `watch.rs` in
+    each, and blamed it, tinting all lines in the commit that added it. The
+    background test tool cannot right-click, and its clicks on the Blame
+    switch went to a history row hidden under it in the accessibility tree.
+    So both views were opened with a throwaway test build, which was not
+    kept. Not tried by hand: the menus themselves, Esc, and clicking the
+    blame column.
+    Left for later: blame of the working copy (Changes); history of a
+    folder; keyboard for the blame; showing only the followed file's
+    changes in a commit's files.
 
 Check timings on any repo with:
 

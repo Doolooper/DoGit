@@ -21,6 +21,9 @@ as they do on the command line.
   folder tree, and a diff for each file. Right-click a commit to copy its
   hash or message, check it out, put a branch or tag on it, cherry-pick or
   revert it, or reset the current branch to it.
+- **File history and blame**: right-click a file for its history across
+  renames; the Diff | Blame switch shows who last changed each line, and
+  clicking a line's commit goes there.
 - **Changes**: unstaged and staged files as folder trees; stage or unstage
   a file, a folder or everything; commit with a summary and details.
 - **Conflicts**: when a merge, pull, cherry-pick, revert or rebase stops on

@@ -517,6 +517,29 @@ Unstaged (0) …
   ours and theirs are on hover (they swap in a rebase); Open in editor;
   Open in <merge tool> when git has one configured.
 - Clicking a name shows its diff against HEAD, markers included.
+
+**File history and blame** (step 20): right-click a file in a commit's
+files (or in the Changes lists) for Show file history, Blame and Copy
+path. File history narrows the History list to the commits that changed
+it, across renames:
+
+```
+History of src/app.rs · 12 commits                  [✕ All commits]
+● Step 19: resolve conflicts …   Mahdi   2026-12-14   37037b73
+● Step 18: Stashes mode          Mahdi   2026-12-14   d7aa2d25
+…
+───────────────────────────────────────────────────────────────────
+M src/app.rs  +88 −3                                  [Diff|Blame]
+37037b73 Mahdi Harati  2 h │ 1  //! The window: toolbar, history…
+                           │ 2  …
+```
+
+- Esc or ✕ All commits goes back to the whole history, keeping the
+  selected commit. "Current branch only" is hidden meanwhile.
+- Each selected commit opens the followed file in its files and diff.
+- Blame shows the file as of the selected commit; each run of lines
+  names its commit once; lines of the selected commit are tinted; a click
+  on the commit column selects it.
 - Switching to Changes refreshes the status.
 
 ## 9. Commit details

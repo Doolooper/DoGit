@@ -10,14 +10,14 @@ egui_phosphor::subset! {
     pub mod phosphor {
         use regular::{
             ARROW_DOWN, ARROW_FAT_UP, ARROW_UP, ARROWS_CLOCKWISE, CHECK, COMMAND, CONTROL, FOLDER_SIMPLE, GEAR_SIX, GIT_BRANCH, KEYBOARD,
-            MAGNIFYING_GLASS, OPTION, PUSH_PIN,
+            MAGNIFYING_GLASS, OPTION, PUSH_PIN, X,
         };
     }
 }
 
 pub use phosphor::regular::{
     ARROW_DOWN, ARROW_FAT_UP as SHIFT, ARROW_UP, ARROWS_CLOCKWISE as RELOAD, CHECK, COMMAND, CONTROL, FOLDER_SIMPLE as FOLDER,
-    GEAR_SIX as SETTINGS, GIT_BRANCH as BRANCH, KEYBOARD, MAGNIFYING_GLASS as SEARCH, OPTION, PUSH_PIN as PIN,
+    GEAR_SIX as SETTINGS, GIT_BRANCH as BRANCH, KEYBOARD, MAGNIFYING_GLASS as SEARCH, OPTION, PUSH_PIN as PIN, X as CLOSE,
 };
 
 /// Make the icons available as a fallback of the normal text font.
@@ -51,6 +51,7 @@ mod tests {
             super::CONTROL,
             super::OPTION,
             super::KEYBOARD,
+            super::CLOSE,
         ];
         ctx.fonts_mut(|fonts| {
             for icon in all {

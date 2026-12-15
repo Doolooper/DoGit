@@ -7,13 +7,7 @@ step's "Still to do" / "Left for later" list in STEPS.md.
 
 ## Recommended
 
-### 1. File history and blame
-
-History of one file (`git log --follow`) and blame for a file in the diff
-view. Through the `git` CLI (`git blame --porcelain`) to keep `gix`'s
-`blame` feature, and its size, out of the binary.
-
-### 2. Packaging and updates
+### 1. Packaging and updates
 
 - Windows: an installer (MSI or a `winget` manifest) with a Start menu
   entry and "Open folder in DoGit", and a signed `.exe` so SmartScreen
@@ -27,7 +21,7 @@ view. Through the `git` CLI (`git blame --porcelain`) to keep `gix`'s
 - All: the version in an About box, and an optional "new version
   available" check. CI could build these artefacts.
 
-### 3. Error log
+### 2. Error log
 
 Write errors (failed git commands, load failures, panics) with
 timestamps to a log file next to `repos.txt`, with "Open log folder" in

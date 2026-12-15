@@ -28,6 +28,7 @@ use crate::repo_picker::{RepoEvent, RepoPicker};
 use crate::repos::{self, RepoList};
 use crate::autostart;
 use crate::commit_ops::{self, CommitOp, ResetMode};
+use crate::file_history::{self, Blame};
 use crate::config::{self, CloseToTray, Config, Theme};
 use crate::nav::{self, ListView, NavKeys, Pane, TreeCursor, TreeMove};
 use crate::stash_view::StashView;
@@ -47,6 +48,8 @@ struct Loaded {
     graph: Graph,
     /// The first-parent line of HEAD, for "Current branch only"; built on demand.
     head_view: Option<HeadView>,
+    /// The commits that changed one file, when its history is shown.
+    file_view: Option<FileView>,
     /// Badges for every commit that has refs, decided once per load.
     badges: HashMap<ObjectId, RowBadges>,
     took: Duration,
@@ -72,6 +75,31 @@ struct HeadView {
     row_of: HashMap<ObjectId, usize>,
 }
 
+/// One file's history: its commits as a view, and its path in each.
+struct FileView {
+    view: HeadView,
+    paths: HashMap<ObjectId, String>,
+}
+
+impl FileView {
+    /// From `git log --follow` entries, keeping the commits in the loaded history.
+    fn build(repo: &RepoData, entries: Vec<(ObjectId, String)>) -> Self {
+        let mut rows: Vec<usize> = entries.iter().filter_map(|(id, _)| repo.index_of.get(id).copied()).collect();
+        rows.sort_unstable();
+        rows.dedup();
+        let graph = graph::layout_subset(&repo.commits, &rows);
+        let row_of = rows.iter().enumerate().map(|(row, &i)| (repo.commits[i].id, row)).collect();
+        FileView { view: HeadView { rows, graph, row_of }, paths: entries.into_iter().collect() }
+    }
+}
+
+/// "Show file history" asked for this file, followed back from this commit.
+#[derive(Clone, PartialEq, Eq)]
+struct FileHistory {
+    path: String,
+    from: ObjectId,
+}
+
 impl HeadView {
     fn build(repo: &RepoData) -> Option<Self> {
         let head = repo.head_id?;
@@ -88,11 +116,15 @@ impl Loaded {
         let graph = graph::layout(&repo.commits);
         let head_view = if head_only { HeadView::build(&repo) } else { None };
         let badges = BadgeRules::new(&repo).all(&repo.labels);
-        Loaded { repo: Arc::new(repo), graph, head_view, badges, took: start.elapsed() }
+        Loaded { repo: Arc::new(repo), graph, head_view, file_view: None, badges, took: start.elapsed() }
     }
 
-    /// Rows the history shows: the HEAD view when requested and ready, else everything.
+    /// Rows the history shows: one file's commits when its history is open,
+    /// the HEAD view when requested and ready, else everything.
     fn view(&self, head_only: bool) -> (Option<&HeadView>, &Graph, usize) {
+        if let Some(file) = &self.file_view {
+            return (Some(&file.view), &file.view.graph, file.view.rows.len());
+        }
         match (&self.head_view, head_only) {
             (Some(v), true) => (Some(v), &v.graph, v.rows.len()),
             _ => (None, &self.graph, self.repo.commits.len()),
@@ -106,6 +138,12 @@ impl Loaded {
             None => self.repo.index_of.get(&id).copied(),
         }
     }
+}
+
+/// A choice in a commit file's right-click menu.
+enum FileMenu {
+    History,
+    Blame,
 }
 
 /// A choice in the history's right-click menu.
@@ -261,6 +299,13 @@ pub struct DoGitApp {
     /// dropped on exit, which removes its `instance.txt`.
     instance: Option<Listener>,
     requests: Option<std::sync::mpsc::Receiver<Request>>,
+    /// The file whose history the History list shows.
+    file_history: Option<FileHistory>,
+    file_history_job: Option<Job<FileHistory, Vec<(ObjectId, String)>>>,
+    /// The diff panel shows the blame of the file instead of its diff.
+    blame: bool,
+    /// Blame of (commit, path).
+    blame_job: Option<Job<(ObjectId, String), Blame>>,
     /// The Stashes mode.
     stash: StashView,
     /// List keys for the stash list, taken in `shortcuts`.
@@ -331,6 +376,10 @@ impl DoGitApp {
             ask_close: false,
             instance,
             requests,
+            file_history: None,
+            file_history_job: None,
+            blame: false,
+            blame_job: None,
             stash: StashView::default(),
             stash_nav: NavKeys::default(),
             commit_dialog: None,
@@ -404,6 +453,9 @@ impl DoGitApp {
         self.commit_dialog = None;
         self.commit_result = None;
         self.stash.clear();
+        self.file_history = None;
+        self.file_history_job = None;
+        self.blame_job = None;
         if self.mode == Mode::Stashes {
             self.mode = Mode::History;
         }
@@ -445,11 +497,27 @@ impl DoGitApp {
         };
 
         if self.selected_file.is_none() && !files.is_empty() {
-            self.selected_file = Some(0);
+            // In a file's history, open that file (under its name in this commit).
+            let followed = loaded.file_view.as_ref().and_then(|f| f.paths.get(&commit));
+            let at = followed.and_then(|p| files.iter().position(|f| &f.path == p || f.old_path.as_ref() == Some(p)));
+            self.selected_file = Some(at.unwrap_or(0));
         }
         let Some(file_index) = self.selected_file else {
             return;
         };
+        if self.blame
+            && let Some(file) = files.get(file_index).filter(|f| f.new_id.is_some() && !f.is_submodule)
+        {
+            let key = (commit, file.path.clone());
+            if self.blame_job.as_ref().is_none_or(|job| job.key != key) {
+                let repo = self.worktree.repo_path().map_or_else(|| loaded.repo.path.clone(), Path::to_path_buf);
+                let path = file.path.clone();
+                self.blame_job = Some(Job::spawn(key, move || file_history::blame(&repo, commit, &path)));
+            }
+            if let Some(job) = self.blame_job.as_mut() {
+                job.poll(ctx);
+            }
+        }
         let key = (commit, file_index);
         if self.file_diff.as_ref().is_none_or(|job| job.key != key) {
             let handle = loaded.repo.handle.clone();
@@ -486,6 +554,105 @@ impl DoGitApp {
         // The HEAD view job belongs to the old history.
         self.head_view_job = None;
         self.state = State::Ready(Box::new(loaded));
+        // A shown file history is read again for the new history.
+        if let Some(request) = self.file_history.take() {
+            self.show_file_history(request.path, request.from);
+        }
+    }
+
+    /// Show only the commits that changed `path` (following renames), from `from` back.
+    fn show_file_history(&mut self, path: String, from: ObjectId) {
+        let State::Ready(loaded) = &self.state else {
+            return;
+        };
+        let from = if loaded.repo.index_of.contains_key(&from) { from } else { loaded.repo.head_id.unwrap_or(from) };
+        let repo = self.worktree.repo_path().map_or_else(|| loaded.repo.path.clone(), Path::to_path_buf);
+        let request = FileHistory { path, from };
+        let job = request.clone();
+        self.file_history_job = Some(Job::spawn(request.clone(), move || file_history::log(&repo, job.from, &job.path)));
+        self.file_history = Some(request);
+        self.mode = Mode::History;
+    }
+
+    /// Back to the whole history, keeping the selected commit.
+    fn close_file_history(&mut self) {
+        self.file_history = None;
+        self.file_history_job = None;
+        if let State::Ready(loaded) = &mut self.state {
+            loaded.file_view = None;
+        }
+        self.scroll_to_selected();
+    }
+
+    fn poll_file_history(&mut self, ctx: &egui::Context) {
+        let Some(job) = self.file_history_job.as_mut() else {
+            return;
+        };
+        job.poll(ctx);
+        if matches!(job.state, JobState::Running(_)) {
+            return;
+        }
+        let job = self.file_history_job.take().expect("checked above");
+        let State::Ready(loaded) = &mut self.state else {
+            return;
+        };
+        match job.state {
+            JobState::Done(entries) => {
+                let view = FileView::build(&loaded.repo, entries);
+                let first = view.view.rows.first().map(|&i| loaded.repo.commits[i].id);
+                let keep = self.selected.filter(|id| view.view.row_of.contains_key(id));
+                loaded.file_view = Some(view);
+                self.selected = keep.or(first);
+                // The diff should open on this file in the selected commit.
+                self.selected_file = None;
+                self.changes = None;
+                self.scroll_to_selected();
+            }
+            JobState::Failed(err) => {
+                self.commit_result = Some(Err(err));
+                self.file_history = None;
+            }
+            JobState::Running(_) => {}
+        }
+    }
+
+    /// The bar above the history while it shows one file's commits.
+    fn file_history_bar(&mut self, ui: &mut egui::Ui) {
+        let Some(request) = &self.file_history else {
+            return;
+        };
+        let count = match &self.state {
+            State::Ready(loaded) => loaded.file_view.as_ref().map(|f| f.view.rows.len()),
+            _ => None,
+        };
+        let mut close = false;
+        ui.horizontal(|ui| {
+            ui.label("History of");
+            ui.strong(&request.path).on_hover_text("Following renames, from the commit it was opened on back");
+            match count {
+                Some(n) => {
+                    ui.weak(if n == 1 { "· 1 commit".to_string() } else { format!("· {n} commits") });
+                }
+                None => {
+                    ui.spinner();
+                }
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                close = ui.button(format!("{} All commits", icons::CLOSE)).on_hover_text("Show the whole history again (Esc)").clicked();
+            });
+        });
+        let window_open = self.repo_picker.is_open()
+            || self.branch_picker.is_open()
+            || self.show_shortcuts
+            || self.commit_dialog.is_some()
+            || ui.ctx().text_edit_focused();
+        if !window_open && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            close = true;
+        }
+        ui.separator();
+        if close {
+            self.close_file_history();
+        }
     }
 
     fn poll_reloading(&mut self, ctx: &egui::Context) {
@@ -615,7 +782,7 @@ impl DoGitApp {
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 self.settings_menu(ui);
-                if self.mode == Mode::History && matches!(self.state, State::Ready(_)) {
+                if self.mode == Mode::History && matches!(self.state, State::Ready(_)) && self.file_history.is_none() {
                     self.head_only_toggle(ui);
                 }
             });
@@ -768,6 +935,7 @@ impl DoGitApp {
     }
 
     fn history(&mut self, ui: &mut egui::Ui) {
+        self.file_history_bar(ui);
         let State::Ready(loaded) = &self.state else {
             return;
         };
@@ -1520,6 +1688,7 @@ impl DoGitApp {
         };
         let mut clicked_parent = None;
         let mut clicked_file = None;
+        let mut file_menu = None;
         let mut clicked_folder = None;
         let mut flip_folder = None;
 
@@ -1657,9 +1826,24 @@ impl DoGitApp {
                                 };
                                 let on_cursor = cursor.as_ref() == Some(&TreeCursor::File(*index));
                                 let response = ui.selectable_label(on_cursor, label).on_hover_text(&file.path);
-                                if response.clicked() {
+                                if response.clicked() || response.secondary_clicked() {
                                     clicked_file = Some(*index);
                                 }
+                                response.context_menu(|ui| {
+                                    if ui.button("Show file history").clicked() {
+                                        file_menu = Some((file.path.clone(), FileMenu::History));
+                                        ui.close();
+                                    }
+                                    let can_blame = file.new_id.is_some() && !file.is_submodule;
+                                    if ui.add_enabled(can_blame, egui::Button::new("Blame")).clicked() {
+                                        file_menu = Some((file.path.clone(), FileMenu::Blame));
+                                        ui.close();
+                                    }
+                                    if ui.button("Copy path").clicked() {
+                                        ui.ctx().copy_text(file.path.clone());
+                                        ui.close();
+                                    }
+                                });
                             }
                         });
                     }
@@ -1684,6 +1868,11 @@ impl DoGitApp {
         if let Some(parent) = clicked_parent {
             self.select(parent);
         }
+        match file_menu {
+            Some((path, FileMenu::History)) => self.show_file_history(path, id),
+            Some((_, FileMenu::Blame)) => self.blame = true,
+            None => {}
+        }
         if let Some(i) = clicked_file {
             self.selected_file = Some(i);
             self.details_cursor = Some(TreeCursor::File(i));
@@ -1704,14 +1893,33 @@ impl DoGitApp {
             Some(old) => format!("{old} → {}", file.path),
             None => file.path.clone(),
         };
-        show_diff(
-            ui,
-            file.kind.letter(),
-            Palette::of(ui.visuals()).change(file.kind),
-            &label,
-            self.file_diff.as_ref().map(|job| &job.state),
-            ("diff", self.selected, i),
-        );
+        let state = self.file_diff.as_ref().map(|job| &job.state);
+        diff_header(ui, file.kind.letter(), Palette::of(ui.visuals()).change(file.kind), &label, state, Some(&mut self.blame));
+        if !self.blame {
+            diff_body(ui, state, ("diff", self.selected, i));
+            return;
+        }
+        if file.new_id.is_none() || file.is_submodule {
+            ui.weak(if file.is_submodule { "A submodule has no blame." } else { "The file was deleted in this commit." });
+            return;
+        }
+        let jump = match self.blame_job.as_ref().map(|job| &job.state) {
+            None | Some(JobState::Running(_)) => {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.weak("Running git blame…");
+                });
+                None
+            }
+            Some(JobState::Failed(err)) => {
+                ui.colored_label(ui.visuals().error_fg_color, err);
+                None
+            }
+            Some(JobState::Done(blame)) => crate::blame_view::show(ui, blame, self.selected, ("blame", &file.path)),
+        };
+        if let Some(id) = jump {
+            self.select(id);
+        }
     }
 }
 
@@ -1739,6 +1947,7 @@ impl eframe::App for DoGitApp {
         self.poll_loading(ctx);
         self.poll_reloading(ctx);
         self.poll_commit_op(ctx);
+        self.poll_file_history(ctx);
         if self.stash.poll(ctx) {
             self.worktree.refresh();
             if let State::Ready(loaded) = &self.state {
@@ -1828,6 +2037,12 @@ impl eframe::App for DoGitApp {
                     self.show_focus = false;
                 }
             });
+            if let Some(path) = self.worktree.take_history_request()
+                && let State::Ready(loaded) = &self.state
+                && let Some(head) = loaded.repo.head_id
+            {
+                self.show_file_history(path, head);
+            }
             let clean = self.worktree.status().is_some_and(|s| s.entries.is_empty());
             egui::CentralPanel::default_margins().show(ui, |ui| {
                 if clean {
@@ -1934,6 +2149,13 @@ pub(crate) fn show_diff(
     state: Option<&JobState<FileDiff>>,
     id_salt: impl std::hash::Hash + std::fmt::Debug,
 ) {
+    diff_header(ui, letter, letter_color, label, state, None);
+    diff_body(ui, state, id_salt);
+}
+
+/// The line above a diff: change letter, file, +/− counts, and with `blame`
+/// a Diff | Blame switch at the right.
+fn diff_header(ui: &mut egui::Ui, letter: &str, letter_color: Color32, label: &str, state: Option<&JobState<FileDiff>>, blame: Option<&mut bool>) {
     ui.horizontal(|ui| {
         ui.colored_label(letter_color, egui::RichText::new(letter).monospace().strong());
         ui.strong(label);
@@ -1944,9 +2166,22 @@ pub(crate) fn show_diff(
             ui.colored_label(palette.added, format!("+{}", diff.additions));
             ui.colored_label(palette.deleted, format!("−{}", diff.deletions));
         }
+        if let Some(blame) = blame {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 0.0;
+                if ui.add(egui::Button::selectable(*blame, "Blame")).on_hover_text("Who last changed each line").clicked() {
+                    *blame = true;
+                }
+                if ui.add(egui::Button::selectable(!*blame, "Diff")).on_hover_text("What this commit changed").clicked() {
+                    *blame = false;
+                }
+            });
+        }
     });
     ui.separator();
+}
 
+fn diff_body(ui: &mut egui::Ui, state: Option<&JobState<FileDiff>>, id_salt: impl std::hash::Hash + std::fmt::Debug) {
     let diff = match state {
         None | Some(JobState::Running(_)) => {
             ui.spinner();

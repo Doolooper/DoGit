@@ -63,6 +63,8 @@ pub struct WorktreeView {
     views: [ListView; 2],
     /// "Abort…" was clicked: ask before aborting.
     confirm_abort: bool,
+    /// "Show file history" was picked for this path; the app takes it.
+    history_request: Option<String>,
 }
 
 impl WorktreeView {
@@ -88,6 +90,11 @@ impl WorktreeView {
         };
         self.generation += 1;
         self.status_job = Some(Job::spawn(self.generation, move || worktree::status(&path)));
+    }
+
+    /// A file whose history should be shown, picked from a list's right-click menu.
+    pub fn take_history_request(&mut self) -> Option<String> {
+        self.history_request.take()
     }
 
     pub fn is_busy(&self) -> bool {
@@ -490,6 +497,7 @@ impl WorktreeView {
         let rows = file_tree::rows(&paths, &collapsed);
 
         let mut toggled = None;
+        let mut history = None;
         let mut flip_folder = None;
         let mut clicked = false;
         let row_height = ui.spacing().interact_size.y;
@@ -578,6 +586,17 @@ impl WorktreeView {
                         if response.double_clicked() && !busy {
                             toggled = Some(vec![entry]);
                         }
+                        response.context_menu(|ui| {
+                            let tracked = !entry.untracked && entry.staged != Some(ChangeKind::Added);
+                            if ui.add_enabled(tracked, egui::Button::new("Show file history")).clicked() {
+                                history = Some(entry.orig_path.clone().unwrap_or_else(|| entry.path.clone()));
+                                ui.close();
+                            }
+                            if ui.button("Copy path").clicked() {
+                                ui.ctx().copy_text(entry.path.clone());
+                                ui.close();
+                            }
+                        });
                     }
                 });
             }
@@ -586,6 +605,9 @@ impl WorktreeView {
         self.views[view].height = output.inner_rect.height();
         if keys.outline {
             focus_outline(ui, output.inner_rect);
+        }
+        if history.is_some() {
+            self.history_request = history;
         }
         if let Some(key) = flip_folder {
             let key = (staged_side, key);
