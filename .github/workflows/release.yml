@@ -1,0 +1,152 @@
+# Build the Windows installer and a portable zip (step 27 in docs/STEPS.md).
+# - A tag `vX.Y.Z` (matching Cargo.toml's version) also publishes them as a
+#   GitHub Release.
+# - Run by hand, or on a pull request that changes the packaging, it only
+#   keeps them as the run's artifact.
+# Before uploading, the installer is installed and uninstalled silently on
+# the runner, and the files, Start menu entry and registry keys are checked.
+#
+# Signing: set the repository secrets WINDOWS_CERT_PFX (the code-signing
+# certificate's .pfx file, base64) and WINDOWS_CERT_PASSWORD, and dogit.exe,
+# the installer and its uninstaller are signed. Without them, unsigned.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  pull_request:
+    paths: ["packaging/**", ".github/workflows/release.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: write # create the GitHub Release
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      WINDOWS_CERT_PFX: ${{ secrets.WINDOWS_CERT_PFX }}
+      WINDOWS_CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Version
+        run: |
+          $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
+          if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -ne "v$version") {
+            throw "Tag $env:GITHUB_REF_NAME does not match Cargo.toml's version $version"
+          }
+          "VERSION=$version" >> $env:GITHUB_ENV
+          "Version $version"
+
+      - name: Build
+        run: cargo build --release
+
+      # Import the certificate into the user's store, so the password is not
+      # on any command line, and sign by its thumbprint.
+      - name: Signing certificate
+        if: env.WINDOWS_CERT_PFX != ''
+        run: |
+          $pfx = Join-Path $env:RUNNER_TEMP cert.pfx
+          [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:WINDOWS_CERT_PFX))
+          $password = ConvertTo-SecureString $env:WINDOWS_CERT_PASSWORD -AsPlainText -Force
+          $cert = Import-PfxCertificate -FilePath $pfx -CertStoreLocation Cert:\CurrentUser\My -Password $password
+          Remove-Item $pfx
+          $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" | Sort-Object FullName -Descending | Select-Object -First 1
+          "SIGNTOOL=$($signtool.FullName)" >> $env:GITHUB_ENV
+          "THUMBPRINT=$($cert.Thumbprint)" >> $env:GITHUB_ENV
+
+      - name: Sign dogit.exe
+        if: env.WINDOWS_CERT_PFX != ''
+        run: |
+          & $env:SIGNTOOL sign /sha1 $env:THUMBPRINT /fd sha256 /tr http://timestamp.digicert.com /td sha256 target\release\dogit.exe
+          if ($LASTEXITCODE) { throw "signtool failed" }
+
+      - name: Inno Setup
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup --yes --no-progress
+            if ($LASTEXITCODE) { throw "installing Inno Setup failed" }
+          }
+          "ISCC=$iscc" >> $env:GITHUB_ENV
+
+      - name: Installer
+        run: |
+          $iss = 'packaging\windows\dogit.iss'
+          if ($env:THUMBPRINT) {
+            # Inno Setup runs this for the installer and the uninstaller; $f is the file, $q a quote.
+            $sign = 'signtool=$q' + $env:SIGNTOOL + '$q sign /sha1 ' + $env:THUMBPRINT + ' /fd sha256 /tr http://timestamp.digicert.com /td sha256 $f'
+            & $env:ISCC "/DVersion=$env:VERSION" /DSign "/S$sign" $iss
+          } else {
+            & $env:ISCC "/DVersion=$env:VERSION" $iss
+          }
+          if ($LASTEXITCODE) { throw "ISCC failed" }
+
+      - name: Install, check and uninstall
+        run: |
+          $setup = "target\installer\DoGit-$env:VERSION-setup-x64.exe"
+          $app = Join-Path $env:LOCALAPPDATA 'Programs\DoGit'
+          $uninstallKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{71ED1285-653D-4585-93F1-E6BC532A0A43}_is1'
+          $menuKey = 'HKCU:\Software\Classes\Directory\shell\DoGit\command'
+          $shortcut = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\DoGit.lnk'
+
+          $p = Start-Process $setup -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/TASKS=explorer', "/LOG=$env:RUNNER_TEMP\install.log" -Wait -PassThru
+          if ($p.ExitCode) { Get-Content "$env:RUNNER_TEMP\install.log"; throw "setup exited with $($p.ExitCode)" }
+          foreach ($file in "$app\dogit.exe", "$app\LICENSE.txt", "$app\unins000.exe", $shortcut) {
+            if (-not (Test-Path $file)) { throw "missing after install: $file" }
+          }
+          $command = (Get-ItemProperty $menuKey).'(default)'
+          if ($command -ne "`"$app\dogit.exe`" `"%1`"") { throw "Open in DoGit runs: $command" }
+          $entry = Get-ItemProperty $uninstallKey
+          if ($entry.DisplayVersion -ne $env:VERSION) { throw "installed version: $($entry.DisplayVersion)" }
+          "Installed $($entry.DisplayName) $($entry.DisplayVersion) in $app; Open in DoGit: $command"
+
+          # The uninstaller copies itself to a temporary folder and returns at once: wait for the folder to go.
+          Start-Process "$app\unins000.exe" -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -Wait
+          $deadline = (Get-Date).AddSeconds(60)
+          while ((Test-Path "$app\dogit.exe") -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 500 }
+          Start-Sleep -Seconds 2
+          foreach ($left in "$app\dogit.exe", $shortcut, $menuKey, $uninstallKey) {
+            if (Test-Path $left) { throw "left after uninstall: $left" }
+          }
+          "Uninstalled cleanly"
+
+      - name: Portable zip and checksums
+        run: |
+          $zip = "target\installer\DoGit-$env:VERSION-windows-x64.zip"
+          Compress-Archive -Path target\release\dogit.exe, LICENSE -DestinationPath $zip -Force
+          Get-ChildItem target\installer\DoGit-* | ForEach-Object {
+            "$((Get-FileHash $_ -Algorithm SHA256).Hash.ToLower())  $($_.Name)"
+          } | Set-Content target\installer\SHA256SUMS.txt
+          Get-Content target\installer\SHA256SUMS.txt
+          Get-ChildItem target\installer | ForEach-Object { "| ``$($_.Name)`` | $($_.Length) bytes |" } >> $env:GITHUB_STEP_SUMMARY
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: DoGit-${{ env.VERSION }}-windows
+          path: target/installer/*
+
+      - name: GitHub Release
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $files = Get-ChildItem target\installer | ForEach-Object FullName
+          gh release view $env:GITHUB_REF_NAME 2>$null
+          if ($LASTEXITCODE) {
+            gh release create $env:GITHUB_REF_NAME @files --title "DoGit $env:VERSION" --generate-notes
+          } else {
+            gh release upload $env:GITHUB_REF_NAME @files --clobber
+          }
+          if ($LASTEXITCODE) { throw "gh release failed" }
