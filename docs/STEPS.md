@@ -577,9 +577,17 @@ conflicts and more) are in [LATER.md](LATER.md).
     via `reg.exe`, `CREATE_NO_WINDOW`) that had never been compiled.
     Checked locally on macOS: the YAML parses; the same commands with
     warnings as errors pass.
-    Left: the first run on GitHub (Windows and Linux results, the three
-    binary sizes into this step); it builds the code, it does not show
-    that the window renders (the open item from step 7).
+    First run on GitHub: Windows passed (the Windows-only code from steps
+    12–15 compiles, 85 tests, clippy clean; 12.5 min without a cache);
+    macOS passed (3.5 min); Linux passed its tests but failed clippy: with
+    no tray there, the tray menu's commands, ids and labels were unused
+    outside the tests. Those seven items are now `allow(dead_code)` on
+    Linux only.
+    Release binary sizes from that run: Windows `dogit.exe` **7,150,592
+    bytes**, macOS (arm64) **6,293,760 bytes** (Linux stopped before
+    its size step).
+    Left: a green Linux run and its size; CI builds the code, it does not
+    show that the window renders (the open item from step 7).
 
 Check timings on any repo with:
 

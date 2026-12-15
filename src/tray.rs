@@ -13,6 +13,7 @@ use std::path::PathBuf;
 use crate::repos;
 
 /// What a tray menu item (or a click on the icon) asks the app to do.
+#[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))] // no tray on Linux
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TrayCommand {
     Show,
@@ -24,9 +25,15 @@ pub enum TrayCommand {
 /// At most this many repositories in "Open recent".
 pub const MAX_RECENT: usize = 10;
 
+// Menu item ids. No tray on Linux, so there these and the menu helpers
+// below are used only by the tests.
+#[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
 const SHOW: &str = "show";
+#[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
 const FETCH: &str = "fetch";
+#[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
 const QUIT: &str = "quit";
+#[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
 const RECENT: &str = "recent:";
 
 /// Where DoGit stays when its window is closed, as the user calls it.
@@ -50,6 +57,7 @@ pub fn recent_entries(pinned: &[PathBuf], recent: &[PathBuf]) -> Vec<PathBuf> {
 
 /// Menu labels for `paths`: the folder name, with its parent folder when
 /// two repositories share a name.
+#[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
 pub fn labels(paths: &[PathBuf]) -> Vec<String> {
     let names: Vec<String> = paths.iter().map(|p| repos::display_name(p)).collect();
     names
@@ -66,6 +74,7 @@ pub fn labels(paths: &[PathBuf]) -> Vec<String> {
 }
 
 /// The command for a menu item id, given the repositories the menu shows.
+#[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
 fn command(id: &str, repos: &[PathBuf]) -> Option<TrayCommand> {
     match id {
         SHOW => Some(TrayCommand::Show),
