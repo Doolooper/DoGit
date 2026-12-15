@@ -16,6 +16,7 @@ use crate::badge_view;
 use crate::badges::{BadgeRules, RowBadges};
 use crate::branch_picker::{BranchEvent, BranchPicker};
 use crate::branches;
+use crate::code_view;
 use crate::diff::{self, FileChange, FileDiff, LineKind};
 use crate::file_tree::{self, TreeRow};
 use crate::git::{self, RepoData};
@@ -2178,7 +2179,10 @@ pub(crate) fn show_diff(
 fn diff_header(ui: &mut egui::Ui, letter: &str, letter_color: Color32, label: &str, state: Option<&JobState<FileDiff>>, blame: Option<&mut bool>) {
     ui.horizontal(|ui| {
         ui.colored_label(letter_color, egui::RichText::new(letter).monospace().strong());
-        ui.strong(label);
+        let label = ui.strong(label);
+        if let Some(JobState::Done(FileDiff { lang: Some(lang), .. })) = state {
+            label.on_hover_text(format!("Highlighted as {}", lang.name));
+        }
         if let Some(JobState::Done(diff)) = state
             && diff.note.is_none()
         {
@@ -2264,8 +2268,12 @@ fn diff_body(ui: &mut egui::Ui, state: Option<&JobState<FileDiff>>, id_salt: imp
                     font.clone(),
                     weak_color,
                 );
-                let color = if line.kind == LineKind::Hunk { weak_color } else { text_color };
-                painter.text(Pos2::new(left + text_x, cy), Align2::LEFT_CENTER, &line.text, font.clone(), color);
+                let at = Pos2::new(left + text_x, cy);
+                if line.kind == LineKind::Hunk {
+                    painter.text(at, Align2::LEFT_CENTER, &line.text, font.clone(), weak_color);
+                } else {
+                    code_view::paint_line(&painter, at, &line.text, diff.lang, line.state, &font, text_color, palette);
+                }
             }
         });
 }

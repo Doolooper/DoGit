@@ -319,7 +319,7 @@ pub fn entry_diff(repo: &gix::Repository, entry: &StatusEntry, staged: bool) -> 
         if file.is_none() {
             return Ok(FileDiff { note: Some(format!("In conflict: {}. The file is not in the working copy.", kind.describe())), ..FileDiff::default() });
         }
-        let mut diff = diff_bytes_eol(head_blob(repo, &entry.path)?.as_deref(), file.as_deref());
+        let mut diff = diff_bytes_eol(&entry.path, head_blob(repo, &entry.path)?.as_deref(), file.as_deref());
         diff.note = diff.note.or_else(|| diff.lines.is_empty().then(|| format!("In conflict: {}.", kind.describe())));
         return Ok(diff);
     }
@@ -327,7 +327,7 @@ pub fn entry_diff(repo: &gix::Repository, entry: &StatusEntry, staged: bool) -> 
         let source = entry.orig_path.as_deref().unwrap_or(&entry.path);
         let old = head_blob(repo, source)?;
         let new = index_blob(repo, &entry.path)?;
-        Ok(diff::diff_bytes(old.as_deref().unwrap_or_default(), new.as_deref().unwrap_or_default()))
+        Ok(diff::diff_file(&entry.path, old.as_deref().unwrap_or_default(), new.as_deref().unwrap_or_default()))
     } else {
         let old = if entry.untracked { None } else { index_blob(repo, &entry.path)? };
         let full = workdir.join(&entry.path);
@@ -335,20 +335,20 @@ pub fn entry_diff(repo: &gix::Repository, entry: &StatusEntry, staged: bool) -> 
             return Ok(FileDiff { note: Some("Submodule or nested repository.".into()), ..FileDiff::default() });
         }
         let new = read_worktree(workdir, &entry.path)?;
-        Ok(diff_bytes_eol(old.as_deref(), new.as_deref()))
+        Ok(diff_bytes_eol(&entry.path, old.as_deref(), new.as_deref()))
     }
 }
 
 /// Like `diff::diff_bytes`, but ignores CRLF in the working-tree side when the
 /// index side uses LF, as Git does with `core.autocrlf`.
-fn diff_bytes_eol(index: Option<&[u8]>, worktree: Option<&[u8]>) -> FileDiff {
+fn diff_bytes_eol(path: &str, index: Option<&[u8]>, worktree: Option<&[u8]>) -> FileDiff {
     let index = index.unwrap_or_default();
     let worktree = worktree.unwrap_or_default();
     if !index.contains_str("\r\n") && worktree.contains_str("\r\n") {
         let normalized = worktree.replace("\r\n", "\n");
-        return diff::diff_bytes(index, &normalized);
+        return diff::diff_file(path, index, &normalized);
     }
-    diff::diff_bytes(index, worktree)
+    diff::diff_file(path, index, worktree)
 }
 
 fn head_blob(repo: &gix::Repository, path: &str) -> Result<Option<Vec<u8>>> {
@@ -420,8 +420,8 @@ mod tests {
 
     #[test]
     fn crlf_worktree_matches_lf_index() {
-        assert!(diff_bytes_eol(Some(b"a\nb\n"), Some(b"a\r\nb\r\n")).note.is_some());
-        assert_eq!(diff_bytes_eol(Some(b"a\nb\n"), Some(b"a\r\nc\r\n")).additions, 1);
+        assert!(diff_bytes_eol("a.txt", Some(b"a\nb\n"), Some(b"a\r\nb\r\n")).note.is_some());
+        assert_eq!(diff_bytes_eol("a.txt", Some(b"a\nb\n"), Some(b"a\r\nc\r\n")).additions, 1);
     }
 
     /// Stage, unstage and commit in a throwaway repository.

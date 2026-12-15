@@ -4,6 +4,7 @@
 use eframe::egui::{self, Align2, Color32, CornerRadius, FontId, Pos2, Rect, ScrollArea, Sense, Stroke, Vec2};
 use gix::ObjectId;
 
+use crate::code_view;
 use crate::file_history::Blame;
 use crate::palette::Palette;
 use crate::{branches, git};
@@ -33,7 +34,8 @@ pub fn show(ui: &mut egui::Ui, blame: &Blame, current: Option<ObjectId>, id_salt
     let weak_color = visuals.weak_text_color();
     let rule = visuals.widgets.noninteractive.bg_stroke.color;
     let hover = visuals.widgets.hovered.weak_bg_fill;
-    let tint = Palette::of(visuals).diff_added_bg;
+    let palette = Palette::of(visuals);
+    let tint = palette.diff_added_bg;
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
     let mut clicked = None;
 
@@ -84,7 +86,7 @@ pub fn show(ui: &mut egui::Ui, blame: &Blame, current: Option<ObjectId>, id_salt
                 clicked = Some(commit.id);
             }
             painter.text(Pos2::new(left + gutter + number_width, cy), Align2::RIGHT_CENTER, (i + 1).to_string(), mono.clone(), weak_color);
-            painter.text(Pos2::new(left + text_x, cy), Align2::LEFT_CENTER, &line.text, mono.clone(), text_color);
+            code_view::paint_line(&painter, Pos2::new(left + text_x, cy), &line.text, blame.lang, line.state, &mono, text_color, palette);
         }
     });
     clicked

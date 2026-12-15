@@ -540,6 +540,11 @@ M src/app.rs  +88 −3                                  [Diff|Blame]
 - Blame shows the file as of the selected commit; each run of lines
   names its commit once; lines of the selected commit are tinted; a click
   on the commit column selects it.
+
+**Syntax highlighting** (step 22): diff and blame lines are coloured by
+the file's language (keywords, strings, comments, constants, functions,
+types) on top of the row colours; hunk headers stay plain. The file name's
+tooltip names the language. Markdown colours only headings and code.
 - Switching to Changes refreshes the status.
 
 ## 9. Commit details
@@ -623,6 +628,6 @@ Windows and macOS (Linux has no tray: closing quits). Steps 12–14 in
 
 Further decluttering, to discuss after this lands:
 
-- Syntax highlighting in the diff and blame, and a little custom theming
-  (for example our own title bar): see `docs/LATER.md`.
+- A little custom theming (for example our own title bar): see
+  `docs/LATER.md`.
 - Branch window extras: new branch from here, delete, rename.

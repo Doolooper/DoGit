@@ -24,6 +24,9 @@ as they do on the command line.
 - **File history and blame**: right-click a file for its history across
   renames; the Diff | Blame switch shows who last changed each line, and
   clicking a line's commit goes there.
+- **Syntax highlighting** in diffs and blame for about two dozen languages
+  (Rust, C/C++, C#, Java, Kotlin, Swift, Go, JavaScript/TypeScript, Python,
+  Ruby, PHP, shell, SQL, config files, HTML/XML, CSS, Markdown and more).
 - **Changes**: unstaged and staged files as folder trees; stage or unstage
   a file, a folder or everything; commit with a summary and details.
 - **Conflicts**: when a merge, pull, cherry-pick, revert or rebase stops on
@@ -52,8 +55,8 @@ as they do on the command line.
   crashes are written to a log file, for reporting a problem after its
   message is gone (see Configuration).
 - **Light and dark theme**, following the system by default.
-- **Small and quick**: a single binary of 6.5 MB on macOS, 7.2 MB on
-  Windows and 10.9 MB on Linux. On a 252k-commit
+- **Small and quick**: a single binary of 6.5 MB on macOS, 7.4 MB on
+  Windows and 11.2 MB on Linux. On a 252k-commit
   repository the history loads in about 0.6 s and the app uses about
   151 MB of private memory (measured on Windows, see
   [docs/STEPS.md](docs/STEPS.md)).

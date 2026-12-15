@@ -1,5 +1,6 @@
 //! The app's own colours, one palette per theme: graph lanes, change
-//! letters (A/M/D/R), diff line backgrounds and history badges. Everything
+//! letters (A/M/D/R), diff line backgrounds, history badges and code
+//! highlighting. Everything
 //! else comes from egui's `Visuals`. Pick one with `Palette::of`, which
 //! follows `Visuals::dark_mode`.
 //!
@@ -9,6 +10,7 @@
 use eframe::egui::{Color32, Visuals};
 
 use crate::diff::ChangeKind;
+use crate::highlight::Token;
 
 pub struct Palette {
     /// Graph lines and dots, picked by lane number.
@@ -26,6 +28,9 @@ pub struct Palette {
     pub badge_local: Color32,
     /// Outline and mark of tag badges.
     pub badge_tag: Color32,
+    /// Code highlighting, in `Token` order: keyword, string, comment,
+    /// constant, function, type.
+    pub code: [Color32; 6],
 }
 
 const fn rgb(hex: u32) -> Color32 {
@@ -54,6 +59,7 @@ pub const DARK: Palette = Palette {
     badge_current: rgb(0x2f6fd6),
     badge_local: rgb(0x3fb950),
     badge_tag: rgb(0xd29922),
+    code: [rgb(0xff7b72), rgb(0xa5d6ff), rgb(0x8b949e), rgb(0x79c0ff), rgb(0xd2a8ff), rgb(0xffa657)],
 };
 
 /// Darker versions of the same hues, readable on white.
@@ -78,6 +84,7 @@ pub const LIGHT: Palette = Palette {
     badge_current: rgb(0x2f6fd6),
     badge_local: rgb(0x1a7f37),
     badge_tag: rgb(0x9a6700),
+    code: [rgb(0xcf222e), rgb(0x0a3069), rgb(0x57606a), rgb(0x0550ae), rgb(0x6639ba), rgb(0x953800)],
 };
 
 impl Palette {
@@ -87,6 +94,17 @@ impl Palette {
 
     pub fn lane(&self, lane: usize) -> Color32 {
         self.lanes[lane % self.lanes.len()]
+    }
+
+    pub fn token(&self, token: Token) -> Color32 {
+        self.code[match token {
+            Token::Keyword => 0,
+            Token::String => 1,
+            Token::Comment => 2,
+            Token::Constant => 3,
+            Token::Function => 4,
+            Token::Type => 5,
+        }]
     }
 
     pub fn change(&self, kind: ChangeKind) -> Color32 {
@@ -143,6 +161,13 @@ mod tests {
                 // plain panel (about 2.7 dark, 2.9 light), so only body text is checked.
                 let text = contrast(over(visuals.text_color(), row), row);
                 assert!(text >= diff_text, "text on the {name} diff row: {text:.2}");
+                for (i, &code) in palette.code.iter().enumerate() {
+                    let c = contrast(code, row);
+                    assert!(c >= diff_text, "code colour {i} {code:?} on the {name} diff row: {c:.2}");
+                }
+            }
+            for (i, &code) in palette.code.iter().enumerate() {
+                assert!(contrast(code, bg) >= 4.5, "code colour {i} {code:?} on {bg:?}: {:.2}", contrast(code, bg));
             }
         }
         let current = contrast(Color32::WHITE, palette.badge_current);

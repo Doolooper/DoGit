@@ -49,6 +49,8 @@ UI-free modules:
 | `src/icons.rs` | Monochrome icons: the Phosphor glyphs we use, subset at compile time and added as a text-font fallback | Yes (egui fonts only) |
 | `src/shortcuts.rs` | The configurable actions and their default keys, parsing `Cmd+Shift+F`, conflicts, exact matching, labels (`⇧⌘F` on macOS, `Ctrl+Shift+F` elsewhere) | No (egui key types only) |
 | `src/nav.rs` | The fixed list keys (arrows, Page Up/Down, Home/End, Tab): list and folder-tree moves, panes, scrolling a row into view | No (egui key types only) |
+| `src/highlight.rs` | Syntax highlighting: languages by file name, a scanner per line with the state carried between lines (tested) | No |
+| `src/code_view.rs` | Paints one line of code in its highlighting colours | Yes (egui only) |
 | `src/errlog.rs` | The error log: failed git commands, load failures and panics appended to `dogit.log` with the time, moved aside past 1 MB (tested) | No |
 | `src/file_history.rs` | One file's commits across renames (`git log --follow`) and its blame (`git blame --porcelain`), parsed (tested) | No |
 | `src/blame_view.rs` | Draws a file's blame beside the history | Yes (egui only) |
@@ -74,9 +76,8 @@ math in a UI-free module with tests, and keep `app.rs` to drawing and input.
 
 Status: ✅ done · 🔄 in progress · ⬜ not started
 
-Ideas not yet scheduled as a step (syntax highlighting, custom theming,
-profiling after steps 17–21, packaging and updates) are in
-[LATER.md](LATER.md).
+Ideas not yet scheduled as a step (custom theming, profiling after steps
+17–22, packaging and updates) are in [LATER.md](LATER.md).
 
 1. ✅ **Open a repository; show branches, remotes and tags in a sidebar.**
    Path box plus Open and Reload buttons, `dogit <path>` on the command line,
@@ -831,6 +832,53 @@ profiling after steps 17–21, packaging and updates) are in
     Not tried: a panic or a failed load in the app.
     Left for later: a "Show log" view inside DoGit; logging the toasts of
     actions that fail without running git.
+
+22. ✅ **Syntax highlighting** (from LATER.md).
+    - Diffs (History, Changes, Stashes) and blame color code by language:
+      keywords, strings, comments, constants (numbers, `true`, `ALL_CAPS`,
+      shell variables), function names (a name before `(`, Rust macros,
+      decorators) and type names (capitalized, where languages name types
+      that way). Picked by file name or extension; the file name's tooltip
+      says "Highlighted as Rust".
+    - 24 language families: Rust, C/C++/Objective-C, C#, Java (also
+      Groovy, Gradle, Scala), Kotlin, Swift, Go, JavaScript/TypeScript,
+      Python, Ruby, PHP, shell, PowerShell, SQL, Lua, TOML, INI (and git
+      config), YAML, JSON, HTML/XML, CSS, Markdown (headings, code spans
+      and blocks only), Dockerfile, Makefile.
+    - Block comments and multi-line strings are right in the middle of a
+      hunk: each diff line gets the state its whole file (old or new) is in
+      at that line.
+    - Colours per theme in `palette.rs` (GitHub's, two darkened in light
+      mode), held by the contrast tests to 4.5:1 on the panel and to the
+      body-text rule on the diff rows.
+    How: chosen after measuring the options in small binaries with this
+    release profile, on `src/app.rs` (2,317 lines): a small scanner like
+    egui_extras' built-in one +33 KB and 3 ms; syntect +0.9 MB (C regex) or
+    +1.5 MB (fancy-regex), 82 or 310 ms, +3.7 or +19 MB of memory;
+    tree-sitter +2.1 MB for Rust alone (about +0.4 MB per more language),
+    21 ms, +10 MB; giallo +2.8 MB, 24 ms, +51 MB.
+    `src/highlight.rs` (UI-free) has the languages as data (comment
+    markers, quotes, keywords and a few switches) and the scanner:
+    `line_states` gives the state at the start of each line (a block
+    comment, a quote, a Rust raw string), `line` splits one line into
+    coloured pieces. `FileDiff::highlight` and `file_history::blame` store
+    the states; `src/code_view.rs` paints the lines on screen.
+    Tests: 105 → 111 (the languages, carrying states over lines, Rust
+    chars against lifetimes and raw strings, config and markup languages,
+    char boundaries with non-ASCII text, diff lines getting their file's
+    state; palette contrast for the new colours).
+    Measured on macOS (arm64, release): binary 6,475,840 → 6,509,264
+    bytes (+33,424). On `src/app.rs` (2,325 lines) the states take 1.9 ms
+    (in the diff's background job) and the 60 lines on screen 37 µs a
+    frame.
+    Checked on macOS on this repository: a Rust file and a Markdown file
+    in commit diffs, in the dark and light themes, and the blame of a
+    Rust file (opened with a throwaway test build, as in step 20; not
+    kept). Not tried: the language tooltip, Changes and Stashes diffs (the
+    same painter), Windows and Linux.
+    Left for later: a setting to turn it off; nested block comments
+    (Rust, Swift); C++ raw strings; JS regex literals; more languages
+    (Dart, Zig, Elixir, Haskell, …).
 
 Check timings on any repo with:
 

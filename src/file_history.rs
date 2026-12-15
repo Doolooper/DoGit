@@ -9,6 +9,7 @@ use std::path::Path;
 use anyhow::{Context, Result};
 use gix::ObjectId;
 
+use crate::highlight::{self, Language, State};
 use crate::worktree::run_git;
 
 /// The commits that changed a file, newest first, each with the file's path
@@ -65,6 +66,8 @@ pub struct BlameCommit {
 pub struct BlameLine {
     pub commit: usize,
     pub text: String,
+    /// Where the file is at the start of this line, for highlighting.
+    pub state: State,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -73,13 +76,23 @@ pub struct Blame {
     pub lines: Vec<BlameLine>,
     /// The longest line, in characters, for the horizontal scroll width.
     pub max_chars: usize,
+    /// The file's language, when it is highlighted.
+    pub lang: Option<&'static Language>,
 }
 
 /// Blame `path` as it is in commit `at`.
 pub fn blame(repo: &Path, at: ObjectId, path: &str) -> Result<Blame> {
     let at = at.to_string();
     let out = run_git(repo, &["blame", "--porcelain", &at, "--", path], None).context("git blame failed")?;
-    Ok(parse_blame(&out))
+    let mut blame = parse_blame(&out);
+    if let Some(lang) = highlight::language(path) {
+        let states = highlight::line_states(lang, blame.lines.iter().map(|l| l.text.as_str()));
+        for (line, state) in blame.lines.iter_mut().zip(states) {
+            line.state = state;
+        }
+        blame.lang = Some(lang);
+    }
+    Ok(blame)
 }
 
 /// Parse `git blame --porcelain`: per line a header `<sha> <orig> <final>
@@ -94,7 +107,7 @@ pub fn parse_blame(out: &str) -> Blame {
             if let Some(commit) = current {
                 let text = text.replace('\t', "    ");
                 blame.max_chars = blame.max_chars.max(text.chars().count());
-                blame.lines.push(BlameLine { commit, text });
+                blame.lines.push(BlameLine { commit, text, state: State::Code });
             }
             continue;
         }

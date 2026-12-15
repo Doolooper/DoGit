@@ -9,6 +9,8 @@ use gix::bstr::ByteSlice;
 use gix::diff::blob::{Algorithm, Diff, InternedInput, sources::byte_lines};
 use gix::object::tree::diff::ChangeDetached;
 
+use crate::highlight::{self, Language, State};
+
 /// Lines of unchanged text shown around each change, like `git diff`.
 pub const CONTEXT_LINES: u32 = 3;
 /// Files larger than this are not diffed.
@@ -69,6 +71,8 @@ pub struct DiffLine {
     /// 1-based line number in the new file.
     pub new_no: Option<u32>,
     pub text: String,
+    /// Where the file is at the start of this line, for highlighting.
+    pub state: State,
 }
 
 #[derive(Debug, Default)]
@@ -80,6 +84,32 @@ pub struct FileDiff {
     pub max_chars: usize,
     /// Set instead of `lines` when the file can't be shown as text.
     pub note: Option<String>,
+    /// The file's language, when it is highlighted.
+    pub lang: Option<&'static Language>,
+}
+
+impl FileDiff {
+    /// Highlight the lines as code of `path`'s language: each line gets the
+    /// state its file (`old` or `new`) is in there.
+    pub fn highlight(&mut self, path: &str, old: &[u8], new: &[u8]) {
+        let Some(lang) = highlight::language(path) else {
+            return;
+        };
+        if self.note.is_some() {
+            return;
+        }
+        let states = |text: &[u8]| highlight::line_states(lang, text.lines().map(String::from_utf8_lossy));
+        let (old_states, new_states) = (states(old), states(new));
+        let at = |states: &[State], no: Option<u32>| no.and_then(|n| states.get(n as usize - 1)).copied().unwrap_or_default();
+        for line in &mut self.lines {
+            line.state = match line.kind {
+                LineKind::Hunk => State::Code,
+                LineKind::Added => at(&new_states, line.new_no),
+                LineKind::Removed | LineKind::Context => at(&old_states, line.old_no),
+            };
+        }
+        self.lang = Some(lang);
+    }
 }
 
 /// Files changed by `commit` compared with its first parent (or with an empty
@@ -179,7 +209,14 @@ pub fn file_diff(repo: &gix::Repository, change: &FileChange) -> Result<FileDiff
     };
     let old = read(change.old_id)?;
     let new = read(change.new_id)?;
-    Ok(diff_bytes(&old, &new))
+    Ok(diff_file(&change.path, &old, &new))
+}
+
+/// `diff_bytes`, highlighted as code of `path`'s language.
+pub fn diff_file(path: &str, old: &[u8], new: &[u8]) -> FileDiff {
+    let mut diff = diff_bytes(old, new);
+    diff.highlight(path, old, new);
+    diff
 }
 
 /// Line diff of two file contents with `CONTEXT_LINES` lines of context.
@@ -230,6 +267,7 @@ pub fn diff_bytes(old: &[u8], new: &[u8]) -> FileDiff {
                 range_label(start_before, end_before),
                 range_label(start_after, end_after)
             ),
+            state: State::Code,
         });
 
         let (mut b, mut a) = (start_before, start_after);
@@ -240,6 +278,7 @@ pub fn diff_bytes(old: &[u8], new: &[u8]) -> FileDiff {
                     old_no: Some(b + 1),
                     new_no: Some(a + 1),
                     text: line_text(input.before[b as usize]),
+                    state: State::Code,
                 });
                 b += 1;
                 a += 1;
@@ -250,6 +289,7 @@ pub fn diff_bytes(old: &[u8], new: &[u8]) -> FileDiff {
                     old_no: Some(i + 1),
                     new_no: None,
                     text: line_text(input.before[i as usize]),
+                    state: State::Code,
                 });
             }
             for i in hunk.after.clone() {
@@ -258,6 +298,7 @@ pub fn diff_bytes(old: &[u8], new: &[u8]) -> FileDiff {
                     old_no: None,
                     new_no: Some(i + 1),
                     text: line_text(input.after[i as usize]),
+                    state: State::Code,
                 });
             }
             b = hunk.before.end;
@@ -269,6 +310,7 @@ pub fn diff_bytes(old: &[u8], new: &[u8]) -> FileDiff {
                 old_no: Some(b + 1),
                 new_no: Some(a + 1),
                 text: line_text(input.before[b as usize]),
+                state: State::Code,
             });
             b += 1;
             a += 1;
@@ -345,6 +387,20 @@ mod tests {
         assert_eq!(kinds(&diff), "@++");
         assert_eq!(diff.lines[0].text, "@@ -0,0 +1,2 @@");
         assert_eq!(diff.lines[2].text, "    b");
+    }
+
+    #[test]
+    fn lines_get_the_state_of_their_file() {
+        // Line 2 of the old file is inside a block comment; line 3 of the new one is too.
+        let old = b"a();\n/* x\nb();\n*/\n";
+        let new = b"a();\n/* x\nb();\nc();\n*/\n";
+        let diff = diff_file("src/x.rs", old, new);
+        assert_eq!(diff.lang.unwrap().name, "Rust");
+        let added = diff.lines.iter().find(|l| l.kind == LineKind::Added).unwrap();
+        assert_eq!((added.text.as_str(), added.state), ("c();", State::Comment));
+        let first = diff.lines.iter().find(|l| l.old_no == Some(1)).unwrap();
+        assert_eq!(first.state, State::Code);
+        assert!(diff_file("notes.unknown", old, new).lang.is_none());
     }
 
     #[test]
