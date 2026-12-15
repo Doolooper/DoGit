@@ -640,6 +640,9 @@ more) are in [LATER.md](LATER.md).
     Left for later: annotated tags (a message field); a keyboard way to
     open the menu; conflicts after a cherry-pick or revert (LATER.md,
     Conflicts); copy short hash; delete or move a branch from the menu.
+    CI then failed on Windows only: Git for Windows writes files back with
+    CRLF (`core.autocrlf`), and the test compared bytes. The throwaway test
+    repositories (`temp_repo`) now set `core.autocrlf false`.
 
 Check timings on any repo with:
 

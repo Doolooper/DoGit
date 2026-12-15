@@ -456,6 +456,8 @@ pub mod tests_support {
         git(&repo, &["config", "user.email", "test@example.invalid"]);
         git(&repo, &["config", "commit.gpgsign", "false"]);
         git(&repo, &["config", "tag.gpgsign", "false"]);
+        // Files read back are compared byte for byte; Git for Windows would write CRLF.
+        git(&repo, &["config", "core.autocrlf", "false"]);
         (tmp, repo)
     }
 
