@@ -48,8 +48,11 @@ as they do on the command line.
   running copy forward and opens that repository there.
 - **Start at sign-in** (Windows, macOS): a checkbox in the settings menu
   starts DoGit hidden in the tray or menu bar when you sign in.
+- **Error log**: failed git commands, repositories that fail to load and
+  crashes are written to a log file, for reporting a problem after its
+  message is gone (see Configuration).
 - **Light and dark theme**, following the system by default.
-- **Small and quick**: a single binary of 6.3 MB on macOS, 7.2 MB on
+- **Small and quick**: a single binary of 6.5 MB on macOS, 7.2 MB on
   Windows and 10.9 MB on Linux. On a 252k-commit
   repository the history loads in about 0.6 s and the app uses about
   151 MB of private memory (measured on Windows, see
@@ -132,7 +135,7 @@ Control key.
 
 In lists (not configurable): Up/Down, Page Up/Down and Home/End move the
 selection, Left/Right close or open folders, and Tab / Shift+Tab move
-between lists.
+between lists. Esc leaves a file's history for the whole history.
 
 ## Development
 

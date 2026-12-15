@@ -74,7 +74,8 @@ math in a UI-free module with tests, and keep `app.rs` to drawing and input.
 
 Status: ✅ done · 🔄 in progress · ⬜ not started
 
-Ideas not yet scheduled as a step (packaging and updates) are in
+Ideas not yet scheduled as a step (syntax highlighting, custom theming,
+profiling after steps 17–21, packaging and updates) are in
 [LATER.md](LATER.md).
 
 1. ✅ **Open a repository; show branches, remotes and tags in a sidebar.**

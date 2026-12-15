@@ -623,4 +623,6 @@ Windows and macOS (Linux has no tray: closing quits). Steps 12–14 in
 
 Further decluttering, to discuss after this lands:
 
+- Syntax highlighting in the diff and blame, and a little custom theming
+  (for example our own title bar): see `docs/LATER.md`.
 - Branch window extras: new branch from here, delete, rename.
