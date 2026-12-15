@@ -25,6 +25,8 @@ use crate::instance::{Listener, Request};
 use crate::graph::{self, Graph, GraphRow, Y};
 use crate::palette::Palette;
 use crate::icons;
+use crate::search::{self, Query};
+use crate::search_view::{self, Found, SearchBar, SearchEvent};
 use crate::remote_view::RemoteView;
 use crate::repo_picker::{RepoEvent, RepoPicker};
 use crate::repos::{self, RepoList};
@@ -52,6 +54,8 @@ struct Loaded {
     head_view: Option<HeadView>,
     /// The commits that changed one file, when its history is shown.
     file_view: Option<FileView>,
+    /// The commits that match the search, while there is one.
+    search: Option<SearchView>,
     /// Badges for every commit that has refs, decided once per load.
     badges: HashMap<ObjectId, RowBadges>,
     took: Duration,
@@ -68,13 +72,19 @@ enum Mode {
     Stashes,
 }
 
-/// The history limited to the first-parent line of HEAD: a single lane.
+/// The history limited to some commits: the first-parent line of HEAD (a
+/// single lane), one file's commits, or those a search found.
 struct HeadView {
-    /// Indices into `repo.commits`, in history order.
+    /// Indices into `repo.commits`, ascending (history order).
     rows: Vec<usize>,
     graph: Graph,
-    /// Row in this view of each commit in it.
-    row_of: HashMap<ObjectId, usize>,
+}
+
+/// The commits a search found in the history shown without it.
+struct SearchView {
+    view: HeadView,
+    /// What was looked for, to highlight it.
+    query: Query,
 }
 
 /// One file's history: its commits as a view, and its path in each.
@@ -90,8 +100,7 @@ impl FileView {
         rows.sort_unstable();
         rows.dedup();
         let graph = graph::layout_subset(&repo.commits, &rows);
-        let row_of = rows.iter().enumerate().map(|(row, &i)| (repo.commits[i].id, row)).collect();
-        FileView { view: HeadView { rows, graph, row_of }, paths: entries.into_iter().collect() }
+        FileView { view: HeadView { rows, graph }, paths: entries.into_iter().collect() }
     }
 }
 
@@ -107,8 +116,12 @@ impl HeadView {
         let head = repo.head_id?;
         let rows = graph::first_parent_line(&repo.commits, &repo.index_of, head);
         let graph = graph::layout_subset(&repo.commits, &rows);
-        let row_of = rows.iter().enumerate().map(|(row, &i)| (repo.commits[i].id, row)).collect();
-        Some(Self { rows, graph, row_of })
+        Some(Self { rows, graph })
+    }
+
+    /// Row in this view of a commit, by its index in `repo.commits`.
+    fn row_of(&self, index: usize) -> Option<usize> {
+        self.rows.binary_search(&index).ok()
     }
 }
 
@@ -118,12 +131,20 @@ impl Loaded {
         let graph = graph::layout(&repo.commits);
         let head_view = if head_only { HeadView::build(&repo) } else { None };
         let badges = BadgeRules::new(&repo).all(&repo.labels);
-        Loaded { repo: Arc::new(repo), graph, head_view, file_view: None, badges, took: start.elapsed() }
+        Loaded { repo: Arc::new(repo), graph, head_view, file_view: None, search: None, badges, took: start.elapsed() }
     }
 
-    /// Rows the history shows: one file's commits when its history is open,
-    /// the HEAD view when requested and ready, else everything.
+    /// Rows the history shows: the matches of a search, else `base_view`.
     fn view(&self, head_only: bool) -> (Option<&HeadView>, &Graph, usize) {
+        match &self.search {
+            Some(search) => (Some(&search.view), &search.view.graph, search.view.rows.len()),
+            None => self.base_view(head_only),
+        }
+    }
+
+    /// Rows to search in: one file's commits when its history is open,
+    /// the HEAD view when requested and ready, else everything.
+    fn base_view(&self, head_only: bool) -> (Option<&HeadView>, &Graph, usize) {
         if let Some(file) = &self.file_view {
             return (Some(&file.view), &file.view.graph, file.view.rows.len());
         }
@@ -135,9 +156,10 @@ impl Loaded {
 
     /// Row of a commit in the shown history.
     fn row_of(&self, head_only: bool, id: ObjectId) -> Option<usize> {
+        let index = *self.repo.index_of.get(&id)?;
         match self.view(head_only).0 {
-            Some(v) => v.row_of.get(&id).copied(),
-            None => self.repo.index_of.get(&id).copied(),
+            Some(v) => v.row_of(index),
+            None => Some(index),
         }
     }
 }
@@ -290,6 +312,8 @@ pub struct DoGitApp {
     /// Scroll positions of the history and the commit's file tree.
     history_view: ListView,
     details_view: ListView,
+    /// How many rows the history had when it was last drawn.
+    history_rows: usize,
     /// The keyboard shortcuts window (F1).
     show_shortcuts: bool,
     /// List keys taken from the input in `raw_input_hook`, applied one per frame.
@@ -311,6 +335,14 @@ pub struct DoGitApp {
     /// The file whose history the History list shows.
     file_history: Option<FileHistory>,
     file_history_job: Option<Job<FileHistory, Vec<(ObjectId, String)>>>,
+    /// The search bar above the history (Ctrl+F).
+    search: SearchBar,
+    /// Looking for the matches of a query.
+    search_job: Option<Job<Query, Vec<usize>>>,
+    /// The query and `base_version` last searched.
+    searched: Option<(Query, u64)>,
+    /// Counts changes of the rows to search in, to search them again.
+    base_version: u64,
     /// The diff panel shows the blame of the file instead of its diff.
     blame: bool,
     /// Blame of (commit, path).
@@ -382,6 +414,7 @@ impl DoGitApp {
             details_nav: NavKeys::default(),
             worktree_keys: WorktreeKeys::default(),
             history_view: ListView::default(),
+            history_rows: 0,
             details_view: ListView::default(),
             show_shortcuts: false,
             pending_nav: Default::default(),
@@ -394,6 +427,10 @@ impl DoGitApp {
             requests,
             file_history: None,
             file_history_job: None,
+            search: SearchBar::default(),
+            search_job: None,
+            searched: None,
+            base_version: 0,
             blame: false,
             blame_job: None,
             stash: StashView::default(),
@@ -474,6 +511,7 @@ impl DoGitApp {
         self.stash.clear();
         self.file_history = None;
         self.file_history_job = None;
+        self.search = SearchBar::default();
         self.blame_job = None;
         if self.mode == Mode::Stashes {
             self.mode = Mode::History;
@@ -572,6 +610,7 @@ impl DoGitApp {
         self.scroll_to_row = Some(keep.and_then(|id| loaded.row_of(self.head_only, id)).unwrap_or(0));
         // The HEAD view job belongs to the old history.
         self.head_view_job = None;
+        self.base_version += 1;
         self.state = State::Ready(Box::new(loaded));
         // A shown file history is read again for the new history.
         if let Some(request) = self.file_history.take() {
@@ -597,6 +636,7 @@ impl DoGitApp {
     fn close_file_history(&mut self) {
         self.file_history = None;
         self.file_history_job = None;
+        self.base_version += 1;
         if let State::Ready(loaded) = &mut self.state {
             loaded.file_view = None;
         }
@@ -619,8 +659,11 @@ impl DoGitApp {
             JobState::Done(entries) => {
                 let view = FileView::build(&loaded.repo, entries);
                 let first = view.view.rows.first().map(|&i| loaded.repo.commits[i].id);
-                let keep = self.selected.filter(|id| view.view.row_of.contains_key(id));
+                let index = self.selected.and_then(|id| loaded.repo.index_of.get(&id).copied());
+                let keep = self.selected.filter(|_| index.is_some_and(|i| view.view.row_of(i).is_some()));
                 loaded.file_view = Some(view);
+                loaded.search = None;
+                self.base_version += 1;
                 self.selected = keep.or(first);
                 // The diff should open on this file in the selected commit.
                 self.selected_file = None;
@@ -660,18 +703,97 @@ impl DoGitApp {
                 close = ui.button(format!("{} All commits", icons::CLOSE)).on_hover_text("Show the whole history again (Esc)").clicked();
             });
         });
-        let window_open = self.repo_picker.is_open()
-            || self.branch_picker.is_open()
-            || self.show_shortcuts
-            || self.commit_dialog.is_some()
-            || ui.ctx().text_edit_focused();
-        if !window_open && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+        if !self.window_open() && !self.search.is_open() && !ui.ctx().text_edit_focused() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
             close = true;
         }
         ui.separator();
         if close {
             self.close_file_history();
         }
+    }
+
+    /// A window with its own keys is open over the main area.
+    fn window_open(&self) -> bool {
+        self.repo_picker.is_open() || self.branch_picker.is_open() || self.show_shortcuts || self.commit_dialog.is_some() || self.stash.dialog_open()
+    }
+
+    /// The search bar above the history, and what its keys do.
+    fn search_bar(&mut self, ui: &mut egui::Ui) {
+        let found = match &self.state {
+            State::Ready(_) if self.search_job.is_some() => Found::Searching,
+            State::Ready(loaded) => match &loaded.search {
+                Some(search) => Found::Matches {
+                    at: self.selected.and_then(|id| loaded.row_of(self.head_only, id)),
+                    count: search.view.rows.len(),
+                },
+                None => Found::Nothing,
+            },
+            _ => return,
+        };
+        let blocked = self.window_open();
+        match self.search.show(ui, &found, blocked) {
+            Some(SearchEvent::Step { back }) => {
+                if let State::Ready(loaded) = &self.state {
+                    let at = self.selected.and_then(|id| loaded.row_of(self.head_only, id));
+                    if let Some(row) = search::step(at, loaded.view(self.head_only).2, back) {
+                        self.select_row(ui.ctx(), row);
+                    }
+                }
+            }
+            Some(SearchEvent::Move(nav)) => self.history_keys(ui.ctx(), &nav),
+            None => {}
+        }
+    }
+
+    /// Keep the matches shown in step with the search bar and the history:
+    /// search again when either changed, at once or on a background thread.
+    fn sync_search(&mut self, ctx: &egui::Context) {
+        let State::Ready(loaded) = &mut self.state else {
+            return;
+        };
+        let Some(query) = self.search.query() else {
+            self.search_job = None;
+            self.searched = None;
+            if loaded.search.take().is_some() {
+                self.scroll_to_selected();
+            }
+            return;
+        };
+        let wanted = (query, self.base_version);
+        if self.searched.as_ref() != Some(&wanted) {
+            let query = wanted.0.clone();
+            let (base, _, count) = loaded.base_view(self.head_only);
+            let rows = base.map(|v| v.rows.clone());
+            self.search_job = Some(if count <= search::INLINE_ROWS {
+                let found = query.run(&loaded.repo, rows.as_deref());
+                Job { key: query, state: JobState::Done(found) }
+            } else {
+                let repo = Arc::clone(&loaded.repo);
+                Job::spawn(query.clone(), move || Ok(query.run(&repo, rows.as_deref())))
+            });
+            self.searched = Some(wanted);
+        }
+        let Some(job) = self.search_job.as_mut() else {
+            return;
+        };
+        job.poll(ctx);
+        if matches!(job.state, JobState::Running(_)) {
+            return;
+        }
+        let job = self.search_job.take().expect("checked above");
+        let JobState::Done(rows) = job.state else {
+            return;
+        };
+        let first = rows.first().map(|&i| loaded.repo.commits[i].id);
+        loaded.search = Some(SearchView { view: HeadView { graph: Graph::dots(rows.len()), rows }, query: job.key });
+        // Keep the selected commit if it matches, else take the first that does.
+        let row = self.selected.and_then(|id| loaded.row_of(self.head_only, id));
+        if row.is_none() && first.is_some() {
+            self.selected = first;
+        }
+        self.scroll_to_row = Some(row.unwrap_or(0));
+        // The toolbar and the details were drawn before this.
+        ctx.request_repaint();
     }
 
     fn poll_reloading(&mut self, ctx: &egui::Context) {
@@ -723,7 +845,12 @@ impl DoGitApp {
     fn select(&mut self, id: ObjectId) {
         self.selected = Some(id);
         self.mode = Mode::History;
-        if let State::Ready(loaded) = &self.state {
+        if let State::Ready(loaded) = &mut self.state {
+            // A commit the search leaves out: back to the whole history to show it.
+            if loaded.search.is_some() && loaded.row_of(self.head_only, id).is_none() {
+                self.search.close();
+                loaded.search = None;
+            }
             self.scroll_to_row = loaded.row_of(self.head_only, id);
         }
     }
@@ -818,6 +945,12 @@ impl DoGitApp {
                 if self.mode == Mode::History && matches!(self.state, State::Ready(_)) && self.file_history.is_none() {
                     self.head_only_toggle(ui);
                 }
+                if self.mode == Mode::History && matches!(self.state, State::Ready(_)) {
+                    let button = egui::Button::selectable(self.search.is_open(), icons::SEARCH);
+                    if ui.add(button).on_hover_text(self.keymap.tip("Search the history", Action::Search)).clicked() {
+                        if self.search.is_open() { self.search.close() } else { self.search.open() }
+                    }
+                }
             });
         });
     }
@@ -854,7 +987,7 @@ impl DoGitApp {
     /// that has the cursor.
     fn shortcuts(&mut self, ctx: &egui::Context) {
         self.worktree_keys = WorktreeKeys::default();
-        if self.repo_picker.is_open() || self.branch_picker.is_open() || self.show_shortcuts || self.commit_dialog.is_some() || self.stash.dialog_open() {
+        if self.window_open() {
             self.pending_nav.clear();
             return;
         }
@@ -884,6 +1017,10 @@ impl DoGitApp {
                 Action::History => self.set_mode(Mode::History),
                 Action::Changes if self.worktree.repo_path().is_some() && matches!(self.state, State::Ready(_)) => self.set_mode(Mode::Changes),
                 Action::Stashes if self.worktree.repo_path().is_some() && matches!(self.state, State::Ready(_)) => self.set_mode(Mode::Stashes),
+                Action::Search if matches!(self.state, State::Ready(_)) => {
+                    self.set_mode(Mode::History);
+                    self.search.open();
+                }
                 Action::Reload if self.can_reload() => self.reload(),
                 Action::Fetch | Action::Pull | Action::Push if matches!(self.state, State::Ready(_)) => {
                     if let Some(path) = self.worktree.repo_path().map(Path::to_path_buf) {
@@ -928,13 +1065,21 @@ impl DoGitApp {
             return;
         };
         let row_height = fonts::row_height(ctx, Row::History);
-        let (head_view, _, count) = loaded.view(self.head_only);
+        let count = loaded.view(self.head_only).2;
         let at = self.selected.and_then(|id| loaded.row_of(self.head_only, id));
         if let Some(row) = nav::list_target(at, count, nav, self.history_view.page(row_height))
             && Some(row) != at
         {
-            self.selected = Some(loaded.repo.commits[head_view.map_or(row, |v| v.rows[row])].id);
-            self.history_view.reveal(row, row_height);
+            self.select_row(ctx, row);
+        }
+    }
+
+    /// Select the commit in a row of the shown history and bring it into view.
+    fn select_row(&mut self, ctx: &egui::Context, row: usize) {
+        if let State::Ready(loaded) = &self.state {
+            let view = loaded.view(self.head_only).0;
+            self.selected = Some(loaded.repo.commits[view.map_or(row, |v| v.rows[row])].id);
+            self.history_view.reveal(row, fonts::row_height(ctx, Row::History));
         }
     }
 
@@ -970,6 +1115,8 @@ impl DoGitApp {
 
     fn history(&mut self, ui: &mut egui::Ui) {
         self.file_history_bar(ui);
+        self.search_bar(ui);
+        self.sync_search(ui.ctx());
         let State::Ready(loaded) = &self.state else {
             return;
         };
@@ -980,13 +1127,20 @@ impl DoGitApp {
         let row_height = fonts::row_height(ui.ctx(), Row::History);
 
         let mut scroll = ScrollArea::vertical().auto_shrink(false);
-        if let Some(row) = self.scroll_to_row.take() {
+        if self.scroll_to_row.is_some() && self.history_rows != row_count {
+            // egui checks an offset against the length of the last pass, and would
+            // spring back from a row past the end of a shorter list. Draw the new
+            // length first, unseen, and scroll in the next pass.
+            ui.ctx().request_discard("the history has another length");
+            ui.ctx().request_repaint();
+        } else if let Some(row) = self.scroll_to_row.take() {
             // Keep the row a few lines below the top edge so its context is visible.
             let offset = (row.saturating_sub(3)) as f32 * row_height;
             scroll = scroll.vertical_scroll_offset(offset);
         } else if let Some(offset) = self.history_view.pending.take() {
             scroll = scroll.vertical_scroll_offset(offset);
         }
+        self.history_rows = row_count;
 
         ui.spacing_mut().item_spacing.y = 0.0;
         let mut open_folded = None;
@@ -995,6 +1149,9 @@ impl DoGitApp {
         let mono = FontId::monospace(12.0);
         let text_color = ui.visuals().text_color();
         let weak_color = ui.visuals().weak_text_color();
+        let strong_color = ui.visuals().strong_text_color();
+        let query = loaded.search.as_ref().map(|s| &s.query);
+        let marks = |text: &str| query.map_or(Vec::new(), |q| q.marks(text));
         let selection = ui.visuals().selection.bg_fill;
         let hover = ui.visuals().widgets.hovered.weak_bg_fill;
         let palette = Palette::of(ui.visuals());
@@ -1033,13 +1190,9 @@ impl DoGitApp {
                 let author_x = date_x - author_w;
                 let cy = rect.center().y;
 
-                painter.text(
-                    Pos2::new(hash_x, cy),
-                    Align2::LEFT_CENTER,
-                    commit.id.to_hex_with_len(8).to_string(),
-                    mono.clone(),
-                    weak_color,
-                );
+                let hash_marks = query.map_or(Vec::new(), |q| q.hash_marks(commit.id, 8));
+                let hash = commit.id.to_hex_with_len(8).to_string();
+                search_view::paint_marked(&painter, Pos2::new(hash_x, cy), &hash, &hash_marks, &mono, weak_color, strong_color);
                 painter.text(
                     Pos2::new(date_x, cy),
                     Align2::LEFT_CENTER,
@@ -1048,13 +1201,8 @@ impl DoGitApp {
                     weak_color,
                 );
                 let author_rect = Rect::from_x_y_ranges(author_x..=date_x - 8.0, rect.y_range());
-                painter.with_clip_rect(author_rect).text(
-                    Pos2::new(author_x, cy),
-                    Align2::LEFT_CENTER,
-                    &commit.author_name,
-                    font.clone(),
-                    text_color,
-                );
+                let author = &commit.author_name;
+                search_view::paint_marked(&painter.with_clip_rect(author_rect), Pos2::new(author_x, cy), author, &marks(author), &font, text_color, strong_color);
 
                 // Summary, preceded by branch and tag badges.
                 let summary_rect = Rect::from_x_y_ranges(rect.left() + graph_width..=author_x - 12.0, rect.y_range());
@@ -1067,7 +1215,8 @@ impl DoGitApp {
                         open_folded = folded_click;
                     }
                 }
-                summary_painter.text(Pos2::new(x, cy), Align2::LEFT_CENTER, &commit.summary, font.clone(), text_color);
+                let summary = &commit.summary;
+                search_view::paint_marked(&summary_painter, Pos2::new(x, cy), summary, &marks(summary), &font, text_color, strong_color);
             }
         });
         self.history_view.offset = output.state.clamped_offset().y;
@@ -1240,6 +1389,7 @@ impl DoGitApp {
     /// Switch between the whole history and the first-parent line of HEAD.
     fn set_head_only(&mut self, on: bool) {
         self.head_only = on;
+        self.base_version += 1;
         let State::Ready(loaded) = &self.state else {
             return;
         };
@@ -1257,6 +1407,8 @@ impl DoGitApp {
         };
         match self.selected.and_then(|id| loaded.row_of(self.head_only, id)) {
             Some(row) => self.scroll_to_row = Some(row),
+            // Nothing matches a search: keep the selection for when it closes.
+            None if loaded.search.is_some() => {}
             None => {
                 self.selected = loaded.repo.head_id;
                 self.scroll_to_row = Some(0);
@@ -1278,6 +1430,7 @@ impl DoGitApp {
             && loaded.repo.head_id == job.key
         {
             loaded.head_view = view;
+            self.base_version += 1;
             self.scroll_to_selected();
         }
     }
@@ -1694,6 +1847,7 @@ impl DoGitApp {
                         ("First / last row", "Home / End"),
                         ("Close / open a folder, go to its parent", "Left / Right"),
                         ("Next / previous list", "Tab / Shift+Tab"),
+                        ("Next / previous match, in the search box", "Enter / Shift+Enter"),
                     ] {
                         ui.label(what);
                         ui.strong(keys);
@@ -1968,7 +2122,10 @@ impl DoGitApp {
             self.select(parent);
         }
         match file_menu {
-            Some((path, FileMenu::History)) => self.show_file_history(path, id),
+            Some((path, FileMenu::History)) => {
+                self.search.close();
+                self.show_file_history(path, id);
+            }
             Some((_, FileMenu::Blame)) => self.blame = true,
             None => {}
         }
@@ -2027,13 +2184,7 @@ impl eframe::App for DoGitApp {
     /// move through our lists instead of egui's focus between buttons. A text
     /// box with the cursor and the windows (which have their own list) keep them.
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
-        if self.repo_picker.is_open()
-            || self.branch_picker.is_open()
-            || self.show_shortcuts
-            || self.commit_dialog.is_some()
-            || self.stash.dialog_open()
-            || ctx.text_edit_focused()
-        {
+        if self.window_open() || ctx.text_edit_focused() {
             return;
         }
         self.pending_nav.extend(NavKeys::take(&mut raw_input.events));
@@ -2143,6 +2294,7 @@ impl eframe::App for DoGitApp {
                 && let State::Ready(loaded) = &self.state
                 && let Some(head) = loaded.repo.head_id
             {
+                self.search.close();
                 self.show_file_history(path, head);
             }
             let clean = self.worktree.status().is_some_and(|s| s.entries.is_empty());

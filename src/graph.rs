@@ -76,6 +76,17 @@ impl Graph {
         self.rows.len()
     }
 
+    /// `len` rows with a dot each and no lines, for commits picked from all
+    /// over the history (a search).
+    pub fn dots(len: usize) -> Graph {
+        Graph {
+            rows: (0..len).map(|_| RowInfo { lane: 0, own_start: 0 }).collect(),
+            blocks: vec![Vec::new(); len.div_ceil(BLOCK)],
+            max_width: 1,
+            ..Graph::default()
+        }
+    }
+
     /// The most lanes any row uses.
     pub fn max_width(&self) -> usize {
         self.max_width
@@ -388,6 +399,14 @@ mod tests {
             got.sort_unstable();
             assert_eq!(&got, want, "row {i}");
         }
+    }
+
+    #[test]
+    fn dots_have_no_lines() {
+        let graph = Graph::dots(BLOCK + 1);
+        assert_eq!((graph.len(), graph.max_width()), (BLOCK + 1, 1));
+        assert!(graph.rows().all(|r| r.lane == 0 && r.segments.is_empty()));
+        assert_eq!(Graph::dots(0).len(), 0);
     }
 
     #[test]

@@ -30,6 +30,7 @@ pub enum Action {
     StageAll,
     UnstageAll,
     Commit,
+    Search,
     ZoomIn,
     ZoomOut,
     ZoomReset,
@@ -76,6 +77,7 @@ const TABLE: &[Info] = &[
     Info { action: Action::StageAll, name: "stage_all", description: "Stage all", scope: Scope::Everywhere, keys: &["Cmd+Shift+S"] },
     Info { action: Action::UnstageAll, name: "unstage_all", description: "Unstage all", scope: Scope::Everywhere, keys: &["Cmd+Shift+U"] },
     Info { action: Action::Commit, name: "commit", description: "Commit", scope: Scope::Everywhere, keys: &["Cmd+Enter"] },
+    Info { action: Action::Search, name: "search", description: "Search the history", scope: Scope::Everywhere, keys: &["Cmd+F"] },
     Info { action: Action::ZoomIn, name: "zoom_in", description: "Zoom in", scope: Scope::Everywhere, keys: &["Cmd+=", "Cmd+Plus"] },
     Info { action: Action::ZoomOut, name: "zoom_out", description: "Zoom out", scope: Scope::Everywhere, keys: &["Cmd+-"] },
     Info { action: Action::ZoomReset, name: "zoom_reset", description: "Actual size", scope: Scope::Everywhere, keys: &["Cmd+0"] },
@@ -84,7 +86,7 @@ const TABLE: &[Info] = &[
 ];
 
 impl Action {
-    pub const ALL: [Action; 19] = [
+    pub const ALL: [Action; 20] = [
         Action::OpenRepo,
         Action::SwitchBranch,
         Action::History,
@@ -99,6 +101,7 @@ impl Action {
         Action::StageAll,
         Action::UnstageAll,
         Action::Commit,
+        Action::Search,
         Action::ZoomIn,
         Action::ZoomOut,
         Action::ZoomReset,

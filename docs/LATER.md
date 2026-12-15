@@ -30,20 +30,11 @@ rust-lang/rust (step 26), while the same log without `--follow` takes
 filters. Show the log without `--follow` first, then run the `--follow`
 log and add the commits from before the renames when it arrives.
 
-### 3. Search
+### 3. More search
 
-Finding commits and text, which DoGit has none of yet beyond the branch
-and repository windows (asked for since step 6; the "Search and filter in
-the history" and "search box (Ctrl+F)" leftovers of steps 6 and 11 move
-here with it).
+The history search (Ctrl+F: summary, author, hash, branch and tag names)
+is step 28. What it does not cover yet:
 
-- **History** (Ctrl+F): a search box above the history that filters it as
-  you type, by summary, author name and hash prefix, with the branch and
-  tag names; matches highlighted, Enter/Shift+Enter to the next and
-  previous, the graph kept or dimmed for the commits that are filtered
-  out. Summaries and authors are in memory (357k commits in rust-lang/rust,
-  step 26), so this can run on the loaded rows, on a background thread
-  past some size, with `fuzzy.rs` or plain substring matching.
 - **More than the summary**: the full message (`git log --grep`), the
   author's email, a date range, and commits that touch a path (`git log
   -- <path>`, which already backs file history), through the `git` CLI on
@@ -52,8 +43,9 @@ here with it).
   match a regex in their diff (`-G`), the slow ones, so cancellable and
   shown as they come.
 - **In a diff or a blame**: find in the text shown (Ctrl+F there), next
-  and previous match, highlighted on the rows.
-- Settings: case sensitivity, and whether the box filters or only jumps.
+  and previous match, highlighted on the rows (asked for in step 11).
+- Settings: case sensitivity, and whether the box filters or only jumps
+  (keeping the whole graph, with the other commits dimmed).
 
 Measure on the large repositories: time to the first match and to all of
 them, and memory, before and after.

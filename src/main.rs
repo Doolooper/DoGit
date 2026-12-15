@@ -30,6 +30,8 @@ mod remote;
 mod remote_view;
 mod repo_picker;
 mod repos;
+mod search;
+mod search_view;
 mod shortcuts;
 mod stash;
 mod stash_view;

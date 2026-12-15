@@ -56,6 +56,8 @@ UI-free modules:
 | `src/code_view.rs` | Paints one line of code in its highlighting colours | Yes (egui only) |
 | `src/errlog.rs` | The error log: failed git commands, load failures and panics appended to `dogit.log` with the time, moved aside past 1 MB (tested) | No |
 | `src/file_history.rs` | One file's commits across renames (`git log --follow`) and its blame (`git blame --porcelain`), parsed (tested) | No |
+| `src/search.rs` | History search: words of a query matched in summary, author, hash start and ref names, ignoring case, with the offsets to highlight (tested) | No |
+| `src/search_view.rs` | The search bar above the history and its keys; painting highlighted text in the rows | Yes (egui only) |
 | `src/blame_view.rs` | Draws a file's blame beside the history | Yes (egui only) |
 | `src/conflicts.rs` | A merge, cherry-pick, revert or rebase in progress (gix), conflict kinds, take a side, mark resolved, continue, abort, merge tool (tested) | No |
 | `src/stash.rs` | Stash list from the `refs/stash` reflog, a stash's files, `git stash push/apply/pop/drop` (tested) | No |
@@ -83,7 +85,7 @@ math in a UI-free module with tests, and keep `app.rs` to drawing and input.
 Status: ✅ done · 🔄 in progress · ⬜ not started
 
 Ideas not yet scheduled as a step (packaging for macOS and Linux and
-updates, faster file history, search, Homebrew; more custom theming, on
+updates, faster file history, more search, Homebrew; more custom theming, on
 hold) are in [LATER.md](LATER.md). The
 UI work (steps 23–25) is closed for now.
 
@@ -170,8 +172,8 @@ UI work (steps 23–25) is closed for now.
      files as a folder tree that scrolls on its own (section 9).
 
    Left for later:
-   - Search and filter in the history (summary, author, hash, path):
-     now item "Search" in LATER.md.
+   - Search and filter in the history: summary, author and hash are step
+     28; by path is in item "More search" in LATER.md.
    - Settings: the remote-badge choice (Important / All, UI.md section 7),
      font size and the "Current branch only" default. The settings menu
      (gear at the right of the toolbar) exists since step 10; settings go
@@ -397,7 +399,7 @@ UI work (steps 23–25) is closed for now.
     ⌘Enter in the message box commits; zoom 1.3 and a broken key from the
     config (gear shows 1 problem, F1 lists it, default kept).
     Left for later: Enter in the history; diff keys (scroll, next/previous
-    change) and Tab into the diff; a search box (Ctrl+F, step 6); zoom
+    change) and Tab into the diff; a search box there (LATER.md); zoom
     keys and Fetch/Pull/Push keys not checked in the app (the test tool
     could not send ⌘= to the window, and the test repo had no remote);
     check on Windows and Linux; a settings window instead of editing the
@@ -1162,6 +1164,51 @@ UI work (steps 23–25) is closed for now.
     warns on first run; Azure Trusted Signing would need its own sign
     step); an ARM64 build (x64 runs emulated there); a top-level Windows
     11 context-menu entry (MSIX).
+
+28. ✅ **Search the history** (from LATER.md; design in UI.md section 7).
+    Ctrl+F (`search` in `[keys]`) or the magnifying glass in the toolbar
+    opens a bar above the history that filters it as you type.
+    - `search.rs`: every word must be in the summary, the author's name or
+      a branch or tag name, or start the hash (from 4 digits), ignoring
+      case. Plain substrings, not `fuzzy.rs`, which would match most
+      summaries. Up to 20,000 rows are searched in the frame, more on a
+      background thread. It searches the rows shown: everything, the
+      current branch only, or one file's history.
+    - The matches are shown as the HEAD view is, with a dot per row and no
+      lines (`Graph::dots`). Views now find a commit's row by binary
+      search, without a map per view.
+    - Enter / Shift+Enter, Up/Down and Page Up/Down work in the box; Esc
+      goes back to the whole history at the selected commit.
+    - Found on the way: a jump from a short list to a row far down a
+      longer one scrolled away again, as egui 0.38 takes an offset past
+      the last pass's length for overscroll and springs back. The history
+      now takes its new length in a discarded pass before it scrolls.
+
+    Measured on macOS (Apple silicon), on a generated repository of
+    357,000 commits (random summaries of 4 to 12 words, 5,000 authors, 100
+    tags), best of 5, one thread:
+
+    | Query | Matches | Time |
+    |---|---|---|
+    | `e` | 354,001 | 13 ms |
+    | `fix` | 64,767 | 44 ms |
+    | `merge pull` | 80,723 | 45 ms |
+    | `zzzzzz` | 0 | 42 ms |
+    | `größe` (not ASCII) | 358 | 93 ms |
+    | a hash's first 8 digits | 1 | 55 ms |
+
+    All matches arrive at once, so these are also the times to the first.
+    Memory of the app there: 259 MB, and 277 MB while a search matches
+    354,001 commits (`footprint`). Binary 6,558,928 → 6,575,520 bytes
+    (+16,592). Tests: 132. Time it on any repository with
+    `DOGIT_TEST_REPO=... cargo test --release search_real_repo -- --ignored --nocapture`.
+    Checked in the app on macOS: typing, highlights, all the keys, no
+    matches, a hash, a parent link out of the search, with "Current branch
+    only", in a file's history, and on the generated repository. Not
+    checked: Windows and Linux, the light themes.
+    Left for later: the rest of search (full messages, code changes, in a
+    diff or blame) is in LATER.md; highlighting the branch or tag badge
+    that matched.
 
 Check timings on any repo with (`DOGIT_TEST_FILE` adds one file's
 history, blame and highlighting):

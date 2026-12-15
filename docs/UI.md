@@ -21,6 +21,7 @@ decision changes.
 | History / Changes / Stashes | Three-way switch of icons (clock, pencil, stack; step 25); Changes shows the number of changed files and Stashes the number of stashes beside the icon, nothing when none. The name and the details are in the tooltip ("Changes: 3 changed files (Ctrl+2)") | Switches the mode (section 8). **Ctrl+1** / **Ctrl+2** / **Ctrl+3** |
 | Fetch / Pull / Push | Icons (cloud with a down arrow, download, upload; a cloud with an up arrow for Publish; step 25), with commits behind / ahead beside Pull and Push. The name, the git command, the upstream and the counts are in the tooltip | As in step 5. **Ctrl+Shift+F** / **L** / **P** |
 | Status text | Load time and commit count, or the error | — |
+| 🔍 | Right end, History mode only; "Search the history (Ctrl+F)" on hover | Opens or closes the search bar (section 7). **Ctrl+F** |
 | Current branch only | Right end, History mode only | Toggles the single-line history (section 7) |
 | ⚙ Settings | Far right; shows a count when `config.toml` has problems | Theme, the light and dark presets as swatches (Light, Paper; Dark, Dim; step 24) and accent colour (step 23; the menu stays open while trying them); keep running in the tray / menu bar when closed and start at sign-in (Windows, macOS, section 11); Keyboard shortcuts (**F1**); Edit config file; Open log folder (step 21) |
 
@@ -379,6 +380,33 @@ repository this runs in the background, and the full history stays
 visible until it is ready. The status shows `N of M commits`. The toggle
 stays on across reloads and checkouts while the app runs. If the selected
 commit is not in the subset, HEAD is selected.
+
+### Search (step 28)
+
+**Ctrl+F**, or the magnifying glass in the toolbar, opens a bar above the
+history (from Changes or Stashes it switches to History first):
+
+```
+[ 🔍 toolbar mahdi                         ]  3 of 12                 [×]
+```
+
+- Filters as you type. Every word must be found, ignoring case, in the
+  summary, the author's name, a branch or tag name on the commit, or at
+  the start of the hash (from 4 digits). The words may be in different
+  fields.
+- It searches what the history shows: everything, the current branch only,
+  or one file's history.
+- Matches are highlighted as in the branch window. The rows have a plain
+  dot and no graph lines, as the commits between them are left out.
+- The selected commit stays selected when it matches, else the first match
+  is selected. The bar shows its place ("3 of 12") or "No matches".
+- In the box, Enter / Shift+Enter go to the next / previous match, around
+  the ends; Up/Down and Page Up/Down move as in the list.
+- Esc, × or the toolbar button closes it: the whole history again, at the
+  selected commit. Following a parent link or a blame line to a commit
+  that does not match closes it too. The text is kept, and selected when
+  the bar opens again, until another repository is opened or this one is
+  reloaded (F5).
 
 ### Settings (later)
 

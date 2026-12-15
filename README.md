@@ -21,6 +21,10 @@ as they do on the command line.
   folder tree, and a diff for each file. Right-click a commit to copy its
   hash or message, check it out, put a branch or tag on it, cherry-pick or
   revert it, or reset the current branch to it.
+- **Search** (⌘F / Ctrl+F): filters the history as you type, by summary,
+  author, hash, branch or tag, with the matches highlighted. Enter and
+  Shift+Enter go through them; Esc shows the whole history again at the
+  commit you found.
 - **File history and blame**: right-click a file for its history across
   renames; the Diff | Blame switch shows who last changed each line, and
   clicking a line's commit goes there.
@@ -173,13 +177,15 @@ Control key.
 | Stage or unstage the selected file or folder | Space | Space |
 | Stage all / Unstage all | ⇧⌘S / ⇧⌘U | Ctrl+Shift+S / U |
 | Commit | ⌘Enter | Ctrl+Enter |
+| Search the history | ⌘F | Ctrl+F |
 | Zoom in / out / actual size | ⌘= / ⌘- / ⌘0 | Ctrl+= / Ctrl+- / Ctrl+0 |
 | Keyboard shortcuts | F1 | F1 |
 | Quit | ⌘Q | Ctrl+Q |
 
 In lists (not configurable): Up/Down, Page Up/Down and Home/End move the
 selection, Left/Right close or open folders, and Tab / Shift+Tab move
-between lists. Esc leaves a file's history for the whole history.
+between lists. Esc leaves a search, or a file's history, for the whole
+history.
 
 ## Development
 
