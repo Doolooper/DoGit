@@ -1297,12 +1297,13 @@ impl DoGitApp {
         self.mode = mode;
     }
 
-    /// "History | Changes N" switch in the toolbar.
+    /// History | Changes N | Stashes N switch in the toolbar: icons, with
+    /// the counts beside them and the names in the tooltips.
     fn mode_switch(&mut self, ui: &mut egui::Ui) {
         let changed = self.worktree.status().map(|s| s.entries.len()).unwrap_or(0);
         let conflicts = self.worktree.status().map_or(0, |s| s.conflicted().count());
         let in_progress = self.worktree.status().and_then(|s| s.operation.as_ref()).map(|op| op.kind.doing());
-        let changes = if changed == 0 { "Changes".to_string() } else { format!("Changes {changed}") };
+        let changes = if changed == 0 { icons::CHANGES.to_string() } else { format!("{} {changed}", icons::CHANGES) };
         let changes = if conflicts > 0 || in_progress.is_some() {
             egui::RichText::new(changes).color(ui.visuals().warn_fg_color)
         } else {
@@ -1311,26 +1312,26 @@ impl DoGitApp {
         let mut picked = None;
         ui.scope(|ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
-            if ui.add(egui::Button::selectable(self.mode == Mode::History, "History")).on_hover_text(self.keymap.tip("History", Action::History)).clicked() {
+            if ui.add(egui::Button::selectable(self.mode == Mode::History, icons::HISTORY)).on_hover_text(self.keymap.tip("History", Action::History)).clicked() {
                 picked = Some(Mode::History);
             }
             let tip = if let Some(doing) = in_progress {
-                self.keymap.tip(&format!("{doing}: {conflicts} file{} in conflict", if conflicts == 1 { "" } else { "s" }), Action::Changes)
+                self.keymap.tip(&format!("Changes: {doing}, {conflicts} file{} in conflict", if conflicts == 1 { "" } else { "s" }), Action::Changes)
             } else if conflicts > 0 {
-                self.keymap.tip(&format!("{conflicts} file{} in conflict", if conflicts == 1 { "" } else { "s" }), Action::Changes)
+                self.keymap.tip(&format!("Changes: {conflicts} file{} in conflict", if conflicts == 1 { "" } else { "s" }), Action::Changes)
             } else if changed == 0 {
-                self.keymap.tip("Working copy clean", Action::Changes)
+                self.keymap.tip("Changes: working copy clean", Action::Changes)
             } else {
-                self.keymap.tip(&format!("{changed} changed file{}", if changed == 1 { "" } else { "s" }), Action::Changes)
+                self.keymap.tip(&format!("Changes: {changed} changed file{}", if changed == 1 { "" } else { "s" }), Action::Changes)
             };
             if ui.add(egui::Button::selectable(self.mode == Mode::Changes, changes)).on_hover_text(tip).clicked() {
                 picked = Some(Mode::Changes);
             }
             let stashes = self.stash.count();
             let (text, tip) = match stashes {
-                0 => ("Stashes".to_string(), "No stashes".to_string()),
-                1 => ("Stashes 1".to_string(), "1 stash".to_string()),
-                n => (format!("Stashes {n}"), format!("{n} stashes")),
+                0 => (icons::STASHES.to_string(), "Stashes: none".to_string()),
+                1 => (format!("{} 1", icons::STASHES), "Stashes: 1 stash".to_string()),
+                n => (format!("{} {n}", icons::STASHES), format!("Stashes: {n} stashes")),
             };
             if ui.add(egui::Button::selectable(self.mode == Mode::Stashes, text)).on_hover_text(self.keymap.tip(&tip, Action::Stashes)).clicked() {
                 picked = Some(Mode::Stashes);

@@ -10,7 +10,7 @@ decision changes.
 ## 1. Toolbar
 
 ```
-[ 📁 Katimavik ⏷ ]  [ 🔀 bugfix/KAT1-57460 ⏷ ]  🔄  [ History | Changes 3 ]  Fetch  Pull ↓3  Push ↑1   status…   [Current branch only]
+[ 📁 Katimavik ⏷ ]  [ 🔀 bugfix/KAT1-57460 ⏷ ]  🔄  [ 🕘 | ✎ 3 | ≡ ]  ☁↓  ⤓ 3  ⤒ 1   status…   [Current branch only]
 ```
 
 | Element | Shows | Click / key |
@@ -18,8 +18,8 @@ decision changes.
 | Repository button | Folder name of the open repository; full path on hover. "Open a repository" when none is open | Opens the repository window. **Ctrl+O** |
 | Branch button | Current branch, or `detached at 1a2b3c4d`. Hidden until a repository is loaded | Opens the branch window. **Ctrl+B** |
 | 🔄 | Reload icon, "Reload (F5)" on hover | Reloads history and status. **F5** |
-| History / Changes / Stashes | Three-way switch; Changes shows the number of changed files and Stashes the number of stashes, nothing when none | Switches the mode (section 8). **Ctrl+1** / **Ctrl+2** / **Ctrl+3** |
-| Fetch / Pull / Push | Unchanged from step 5 | Unchanged |
+| History / Changes / Stashes | Three-way switch of icons (clock, pencil, stack; step 25); Changes shows the number of changed files and Stashes the number of stashes beside the icon, nothing when none. The name and the details are in the tooltip ("Changes: 3 changed files (Ctrl+2)") | Switches the mode (section 8). **Ctrl+1** / **Ctrl+2** / **Ctrl+3** |
+| Fetch / Pull / Push | Icons (cloud with a down arrow, download, upload; a cloud with an up arrow for Publish; step 25), with commits behind / ahead beside Pull and Push. The name, the git command, the upstream and the counts are in the tooltip | As in step 5. **Ctrl+Shift+F** / **L** / **P** |
 | Status text | Load time and commit count, or the error | — |
 | Current branch only | Right end, History mode only | Toggles the single-line history (section 7) |
 | ⚙ Settings | Far right; shows a count when `config.toml` has problems | Theme, the light and dark presets as swatches (Light, Paper; Dark, Dim; step 24) and accent colour (step 23; the menu stays open while trying them); keep running in the tray / menu bar when closed and start at sign-in (Windows, macOS, section 11); Keyboard shortcuts (**F1**); Edit config file; Open log folder (step 21) |

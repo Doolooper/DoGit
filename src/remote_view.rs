@@ -9,6 +9,7 @@ use std::sync::mpsc::{Receiver, channel};
 use eframe::egui;
 
 use crate::app::{Job, JobState};
+use crate::icons;
 use crate::remote::{self, RemoteOp};
 use crate::shortcuts::{Action, Keymap};
 use crate::worktree::WorkingStatus;
@@ -118,30 +119,37 @@ impl RemoteView {
         let upstream = status.and_then(|s| s.upstream.as_ref());
         let (ahead, behind) = status.map_or((0, 0), |s| (s.ahead, s.behind));
 
-        if ui.button("Fetch").on_hover_text(keymap.tip("git fetch --all --prune", Action::Fetch)).clicked() {
+        // Icons, with the counts beside them and the names in the tooltips.
+        if ui.button(icons::FETCH).on_hover_text(keymap.tip("Fetch: git fetch --all --prune", Action::Fetch)).clicked() {
             self.start(repo_path, RemoteOp::Fetch);
         }
 
-        let pull_label = if behind > 0 { format!("Pull {}{behind}", crate::icons::ARROW_DOWN) } else { "Pull".into() };
+        let pull_label = if behind > 0 { format!("{} {behind}", icons::PULL) } else { icons::PULL.to_string() };
         let pull = ui.add_enabled(branch.is_some() && upstream.is_some(), egui::Button::new(pull_label));
         let pull = match upstream {
-            Some(up) => pull.on_hover_text(keymap.tip(&format!("git pull from {up}"), Action::Pull)),
-            None => pull.on_disabled_hover_text("The current branch has no upstream to pull from."),
+            Some(up) => {
+                let behind = if behind > 0 { format!(", {behind} commit{} behind", if behind == 1 { "" } else { "s" }) } else { String::new() };
+                pull.on_hover_text(keymap.tip(&format!("Pull: git pull from {up}{behind}"), Action::Pull))
+            }
+            None => pull.on_disabled_hover_text("Pull: the current branch has no upstream to pull from."),
         };
         if pull.clicked() {
             self.start(repo_path, RemoteOp::Pull);
         }
 
         let (push_label, op) = match upstream {
-            Some(_) if ahead > 0 => (format!("Push {}{ahead}", crate::icons::ARROW_UP), RemoteOp::Push),
-            Some(_) => ("Push".to_string(), RemoteOp::Push),
-            None => ("Publish".to_string(), RemoteOp::Publish),
+            Some(_) if ahead > 0 => (format!("{} {ahead}", icons::PUSH), RemoteOp::Push),
+            Some(_) => (icons::PUSH.to_string(), RemoteOp::Push),
+            None => (icons::PUBLISH.to_string(), RemoteOp::Publish),
         };
         let push = ui.add_enabled(branch.is_some(), egui::Button::new(push_label));
         let push = match (upstream, branch) {
-            (Some(up), _) => push.on_hover_text(keymap.tip(&format!("git push to {up}"), Action::Push)),
-            (None, Some(b)) => push.on_hover_text(keymap.tip(&format!("Push {b} to origin and track it"), Action::Push)),
-            (None, None) => push.on_disabled_hover_text("Detached HEAD: check out a branch to push."),
+            (Some(up), _) => {
+                let ahead = if ahead > 0 { format!(", {ahead} commit{} ahead", if ahead == 1 { "" } else { "s" }) } else { String::new() };
+                push.on_hover_text(keymap.tip(&format!("Push: git push to {up}{ahead}"), Action::Push))
+            }
+            (None, Some(b)) => push.on_hover_text(keymap.tip(&format!("Publish: push {b} to origin and track it"), Action::Push)),
+            (None, None) => push.on_disabled_hover_text("Push: detached HEAD; check out a branch to push."),
         };
         if push.clicked() {
             self.start(repo_path, op);
@@ -149,7 +157,7 @@ impl RemoteView {
 
         match &self.last {
             Some((name, Ok(summary))) => {
-                let response = ui.weak(format!("{} {name} done", crate::icons::CHECK));
+                let response = ui.weak(format!("{} {name} done", icons::CHECK));
                 if !summary.is_empty() {
                     response.on_hover_text(summary);
                 }

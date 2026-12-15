@@ -1002,6 +1002,20 @@ steps 17–24, packaging and updates) are in [LATER.md](LATER.md).
     Left for later: choosing fonts in the settings menu (a list of the
     installed fonts), a font weight or style, shapes per preset (corner
     radius, flat buttons, shadows), more presets.
+25. ✅ **Toolbar icons.** The six text buttons in the toolbar are icons,
+    with their names in the tooltips: History (clock), Changes (pencil),
+    Stashes (stack), Fetch (cloud with a down arrow), Pull (download),
+    Push (upload; Publish is a cloud with an up arrow). The counts stay
+    beside the icons (changed files, stashes, commits behind and ahead);
+    the tooltips say what they count ("Pull: git pull from origin/main,
+    3 commits behind (Ctrl+Shift+L)"). Six more Phosphor glyphs in the
+    embedded subset; the arrows the old Pull ↓N / Push ↑N used are gone
+    from it.
+    Tests: 124 (the icon glyph test covers the new icons).
+    Measured on Linux (x86-64, release): binary 11,344,760 → 11,347,448
+    bytes (+2,688).
+    Checked on Linux (Xvfb): the icons in the dark theme, the History,
+    Stashes and Push tooltips.
 
 Check timings on any repo with:
 

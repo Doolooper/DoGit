@@ -9,15 +9,18 @@ egui_phosphor::subset! {
     /// The only Phosphor glyphs embedded in the binary.
     pub mod phosphor {
         use regular::{
-            ARROW_DOWN, ARROW_FAT_UP, ARROW_UP, ARROWS_CLOCKWISE, CHECK, COMMAND, CONTROL, FOLDER_SIMPLE, GEAR_SIX, GIT_BRANCH, KEYBOARD,
-            MAGNIFYING_GLASS, OPTION, PUSH_PIN, X,
+            ARROW_FAT_UP, ARROWS_CLOCKWISE, CHECK, CLOCK_COUNTER_CLOCKWISE, CLOUD_ARROW_DOWN, CLOUD_ARROW_UP, COMMAND, CONTROL,
+            DOWNLOAD_SIMPLE, FOLDER_SIMPLE, GEAR_SIX, GIT_BRANCH, KEYBOARD, MAGNIFYING_GLASS, OPTION, PENCIL_SIMPLE, PUSH_PIN, STACK,
+            UPLOAD_SIMPLE, X,
         };
     }
 }
 
 pub use phosphor::regular::{
-    ARROW_DOWN, ARROW_FAT_UP as SHIFT, ARROW_UP, ARROWS_CLOCKWISE as RELOAD, CHECK, COMMAND, CONTROL, FOLDER_SIMPLE as FOLDER,
-    GEAR_SIX as SETTINGS, GIT_BRANCH as BRANCH, KEYBOARD, MAGNIFYING_GLASS as SEARCH, OPTION, PUSH_PIN as PIN, X as CLOSE,
+    ARROW_FAT_UP as SHIFT, ARROWS_CLOCKWISE as RELOAD, CHECK, CLOCK_COUNTER_CLOCKWISE as HISTORY, CLOUD_ARROW_DOWN as FETCH,
+    CLOUD_ARROW_UP as PUBLISH, COMMAND, CONTROL, DOWNLOAD_SIMPLE as PULL, FOLDER_SIMPLE as FOLDER, GEAR_SIX as SETTINGS,
+    GIT_BRANCH as BRANCH, KEYBOARD, MAGNIFYING_GLASS as SEARCH, OPTION, PENCIL_SIMPLE as CHANGES, PUSH_PIN as PIN, STACK as STASHES,
+    UPLOAD_SIMPLE as PUSH, X as CLOSE,
 };
 
 /// Make the icons a fallback of the normal text font (`fonts.rs` builds the rest).
@@ -37,8 +40,13 @@ mod tests {
         ctx.set_fonts(fonts);
         let _ = ctx.run_ui(RawInput::default(), |_| {});
         let all = [
-            super::ARROW_DOWN,
-            super::ARROW_UP,
+            super::HISTORY,
+            super::CHANGES,
+            super::STASHES,
+            super::FETCH,
+            super::PULL,
+            super::PUSH,
+            super::PUBLISH,
             super::RELOAD,
             super::CHECK,
             super::COMMAND,
