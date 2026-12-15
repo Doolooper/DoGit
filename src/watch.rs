@@ -79,7 +79,10 @@ fn classify(path: &Path, dirs: &GitDirs) -> Changes {
         Changes { history: false, status: true, stash: true }
     } else if path == dirs.git_dir.join("HEAD") || path == dirs.common_dir.join("packed-refs") || path.starts_with(&refs) {
         Changes::BOTH
-    } else if path == dirs.git_dir.join("index") {
+    } else if path == dirs.git_dir.join("index")
+        || ["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply"].iter().any(|n| path == dirs.git_dir.join(n))
+    {
+        // The index, or a merge, cherry-pick, revert or rebase starting or ending.
         Changes { history: false, status: true, stash: false }
     } else {
         Changes::default() // objects, logs, FETCH_HEAD, COMMIT_EDITMSG, ...
@@ -206,6 +209,8 @@ mod tests {
         assert_eq!(classify(Path::new("/r/.git/refs/heads/feature/x"), &d), history);
         assert_eq!(classify(Path::new("/r/.git/refs/remotes/origin/main"), &d), history);
         assert_eq!(classify(Path::new("/r/.git/index"), &d), status);
+        assert_eq!(classify(Path::new("/r/.git/MERGE_HEAD"), &d), status);
+        assert_eq!(classify(Path::new("/r/.git/rebase-merge"), &d), status);
         assert_eq!(classify(Path::new("/r/.git/refs/stash"), &d), Changes { history: false, status: true, stash: true });
         assert_eq!(classify(Path::new("/r/.git/index.lock"), &d), none);
         assert_eq!(classify(Path::new("/r/.git/refs/heads/main.lock"), &d), none);

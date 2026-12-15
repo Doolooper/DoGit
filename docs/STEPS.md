@@ -49,6 +49,7 @@ UI-free modules:
 | `src/icons.rs` | Monochrome icons: the Phosphor glyphs we use, subset at compile time and added as a text-font fallback | Yes (egui fonts only) |
 | `src/shortcuts.rs` | The configurable actions and their default keys, parsing `Cmd+Shift+F`, conflicts, exact matching, labels (`⇧⌘F` on macOS, `Ctrl+Shift+F` elsewhere) | No (egui key types only) |
 | `src/nav.rs` | The fixed list keys (arrows, Page Up/Down, Home/End, Tab): list and folder-tree moves, panes, scrolling a row into view | No (egui key types only) |
+| `src/conflicts.rs` | A merge, cherry-pick, revert or rebase in progress (gix), conflict kinds, take a side, mark resolved, continue, abort, merge tool (tested) | No |
 | `src/stash.rs` | Stash list from the `refs/stash` reflog, a stash's files, `git stash push/apply/pop/drop` (tested) | No |
 | `src/stash_view.rs` | The Stashes mode: list, details, files, diff and dialogs | Yes (egui only) |
 | `src/commit_ops.rs` | The history's right-click operations: git arguments, which ask first and their text, ref-name check (tested) | No |
@@ -70,8 +71,8 @@ math in a UI-free module with tests, and keep `app.rs` to drawing and input.
 
 Status: ✅ done · 🔄 in progress · ⬜ not started
 
-Ideas not yet scheduled as a step (conflicts, file history and blame,
-packaging and more) are in [LATER.md](LATER.md).
+Ideas not yet scheduled as a step (file history and blame, packaging,
+an error log) are in [LATER.md](LATER.md).
 
 1. ✅ **Open a repository; show branches, remotes and tags in a sidebar.**
    Path box plus Open and Reload buttons, `dogit <path>` on the command line,
@@ -130,8 +131,8 @@ packaging and more) are in [LATER.md](LATER.md).
    rejected push, and cancel.
    Still to do: force push with lease (with confirmation), choosing the
    remote/branch, fetch a single remote, auto-fetch on a timer, SSH
-   passphrase prompts (needs an askpass helper), and showing pull conflicts
-   in the working-copy view.
+   passphrase prompts (needs an askpass helper). Pull conflicts show in the
+   Changes mode since step 19.
 6. 🔄 **Declutter and polish (partly done).** Design in [UI.md](UI.md).
    Done:
    - Sidebar and path box removed (UI.md section 1).
@@ -693,6 +694,61 @@ packaging and more) are in [LATER.md](LATER.md).
     for the stash's files; noticing a drop of an older stash made in a
     terminal (it changes only `logs/refs/stash`, which is not watched) until
     the mode is opened again.
+
+19. ✅ **Conflicts** (from LATER.md). When a merge, pull, cherry-pick,
+    revert, rebase or `git am` stops on conflicts, in DoGit or in a
+    terminal, the Changes mode shows it at the top, in a box with the
+    warning color, and the Changes button turns that color too:
+    - What is in progress: "Merging Merge branch 'feature'", "Cherry-picking
+      1a2b3c4d Subject", "Rebasing feature (2 of 5)" (read with gix:
+      `repo.state()` and the files git leaves in `.git`), and "N files in
+      conflict. Resolve each, then Continue." or "All conflicts are
+      resolved. Continue to finish the merge."
+    - **Continue** (enabled once no file is in conflict) runs `git commit
+      --no-edit --cleanup=strip` for a merge, else `cherry-pick` / `revert`
+      / `rebase` / `am --continue` with `core.editor=true`, so git's
+      prepared message is kept without opening an editor, and the commented
+      "# Conflicts:" lines are dropped. **Abort…** asks in the box, then runs
+      `--abort`. Both reload the history.
+    - Each conflicted file has its own list (no longer in Unstaged): the
+      name, how it conflicts ("both changed", "deleted by theirs"), "·
+      markers" while `<<<<<<<` lines are left, and a **Resolve** menu (also
+      on right-click): Mark resolved (`git add`), Use ours / Use theirs
+      (`checkout --ours/--theirs` + `add`, or `git rm` where that side
+      deleted the file, which the item says), Open in editor, and Open in
+      <tool> when `merge.guitool` or `merge.tool` is set (`git mergetool
+      --no-prompt`; DoGit waits for it to close). Without a configured tool
+      the item is not offered: git would start a terminal tool.
+    - The diff of a conflicted file is against our side (HEAD), so the
+      markers show as added lines.
+    - A stash that did not apply cleanly leaves conflicts and no operation:
+      the box says so, without Continue or Abort; the stash is kept.
+    - The `.git` watcher re-reads the status when `MERGE_HEAD`,
+      `CHERRY_PICK_HEAD`, `REVERT_HEAD`, `rebase-merge` or `rebase-apply`
+      appear or go.
+    How: `src/conflicts.rs` (UI-free) has the operation and conflict
+    kinds, the git arguments, take-a-side, mark resolved, continue, abort,
+    the merge tool and the marker check; `worktree::status` adds the
+    operation, the merge tool and each conflicted file's kind and markers;
+    `worktree_view.rs` draws the box and the menu.
+    Tests: 93 → 99 (a merge resolved by taking sides and continued, a
+    cherry-pick edited by hand and continued, a rebase aborted, a stash
+    conflict, the commands, the marker check; the status parser and the
+    watcher cover the new cases).
+    Measured on macOS (arm64, release): binary 6,376,528 → 6,426,176
+    bytes (+49,648).
+    Checked on macOS in the app, on a throwaway repository: a merge with a
+    both-changed and a deleted-by-theirs file showed the box, the kinds and
+    "· markers"; Use ours, an edit made outside DoGit, Mark resolved and
+    Continue made the merge commit, and the history reloaded. A cherry-pick
+    started in a terminal appeared on its own; Abort… asked, then restored
+    HEAD and the files. The first try kept git's "# Conflicts:" comment
+    lines in the merge message; `--cleanup=strip` fixed that.
+    Not tried by hand: a rebase, Open in editor, and a merge tool.
+    Left for later: Skip for a rebase or cherry-pick step; editing the
+    message before Continue; keyboard for the conflicts list; telling the
+    user about conflicts from History (only the Changes button's color
+    does now).
 
 Check timings on any repo with:
 

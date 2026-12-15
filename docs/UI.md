@@ -492,6 +492,31 @@ commit diff at the bottom, as before.
   shows next to "Stash changes…" until clicked.
 - The right and bottom panels keep History's sizes.
 - Opening another repository goes back to History.
+
+**Conflicts** (step 19): while a merge, cherry-pick, revert or rebase is
+stopped, or a stash left conflicts, Changes starts with a box in the
+warning color, and the Changes button has that color:
+
+```
+┌──────────────────────────────────────────┐
+│ Merging  Merge branch 'feature'          │
+│ 2 files in conflict. Resolve each, then  │
+│ Continue.                                │
+│ [Continue] [Abort…]                      │
+│ ! a.txt  both changed · markers [Resolve]│
+│ ! b.txt  deleted by theirs      [Resolve]│
+└──────────────────────────────────────────┘
+Unstaged (0) …
+```
+
+- Continue is enabled when no file is in conflict. Abort… asks in the box
+  ("Abort the merge? Its changes and the resolutions made so far are
+  lost.") before aborting.
+- Resolve (and right-click on the name): Mark resolved; Use ours / Use
+  theirs, saying "(delete the file)" when that side deleted it, with what
+  ours and theirs are on hover (they swap in a rebase); Open in editor;
+  Open in <merge tool> when git has one configured.
+- Clicking a name shows its diff against HEAD, markers included.
 - Switching to Changes refreshes the status.
 
 ## 9. Commit details

@@ -11,6 +11,7 @@ use std::process::{Command, Stdio};
 use anyhow::{Context, Result, bail};
 use gix::bstr::ByteSlice;
 
+use crate::conflicts::{self, ConflictKind, Operation};
 use crate::diff::{self, ChangeKind, FileDiff};
 
 #[derive(Clone, Debug, Default)]
@@ -21,6 +22,10 @@ pub struct WorkingStatus {
     pub ahead: u32,
     pub behind: u32,
     pub entries: Vec<StatusEntry>,
+    /// A merge, cherry-pick, revert or rebase in progress.
+    pub operation: Option<Operation>,
+    /// `merge.guitool` or `merge.tool` from git's config, read when there are conflicts.
+    pub merge_tool: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -33,17 +38,23 @@ pub struct StatusEntry {
     /// Change between the index and the working tree (not staged).
     pub unstaged: Option<ChangeKind>,
     pub untracked: bool,
-    /// Unmerged path from a merge, rebase or cherry-pick.
-    pub conflicted: bool,
+    /// Unmerged path from a merge, rebase, cherry-pick or stash, and how.
+    pub conflict: Option<ConflictKind>,
+    /// A conflicted file that still has conflict markers in it.
+    pub markers: bool,
 }
 
 impl StatusEntry {
+    pub fn is_conflicted(&self) -> bool {
+        self.conflict.is_some()
+    }
+
     pub fn is_staged(&self) -> bool {
-        self.staged.is_some() && !self.conflicted
+        self.staged.is_some() && !self.is_conflicted()
     }
 
     pub fn is_unstaged(&self) -> bool {
-        self.unstaged.is_some() || self.untracked || self.conflicted
+        (self.unstaged.is_some() || self.untracked) && !self.is_conflicted()
     }
 }
 
@@ -54,6 +65,10 @@ impl WorkingStatus {
 
     pub fn unstaged(&self) -> impl Iterator<Item = &StatusEntry> {
         self.entries.iter().filter(|e| e.is_unstaged())
+    }
+
+    pub fn conflicted(&self) -> impl Iterator<Item = &StatusEntry> {
+        self.entries.iter().filter(|e| e.is_conflicted())
     }
 }
 
@@ -107,7 +122,17 @@ pub fn git_command(repo: &Path, args: &[&str]) -> Command {
 /// Read the working copy status with `git status --porcelain=v2`.
 pub fn status(repo: &Path) -> Result<WorkingStatus> {
     let out = run_git(repo, &["status", "--porcelain=v2", "--branch", "-z", "--untracked-files=all"], None)?;
-    Ok(parse_status(&out))
+    let mut status = parse_status(&out);
+    if let Ok(handle) = gix::open(repo) {
+        status.operation = conflicts::in_progress(&handle);
+        if status.conflicted().next().is_some() {
+            status.merge_tool = conflicts::merge_tool(&handle);
+        }
+    }
+    for entry in status.entries.iter_mut().filter(|e| e.conflict.is_some()) {
+        entry.markers = std::fs::read(repo.join(&entry.path)).is_ok_and(|text| conflicts::has_markers(&text));
+    }
+    Ok(status)
 }
 
 /// Parse NUL-separated `git status --porcelain=v2 --branch -z` output.
@@ -137,7 +162,8 @@ pub fn parse_status(out: &str) -> WorkingStatus {
             staged: None,
             unstaged: None,
             untracked: false,
-            conflicted: false,
+            conflict: None,
+            markers: false,
         };
         match record.as_bytes()[0] {
             // 1 XY sub mH mI mW hH hI path
@@ -165,7 +191,7 @@ pub fn parse_status(out: &str) -> WorkingStatus {
                 if fields.len() < 11 {
                     continue;
                 }
-                entry.conflicted = true;
+                entry.conflict = Some(ConflictKind::from_xy(fields[1]));
                 entry.unstaged = Some(ChangeKind::Modified);
                 entry.path = fields[10].to_string();
             }
@@ -265,11 +291,14 @@ fn has_head(repo: &Path) -> bool {
 /// index → working tree.
 pub fn entry_diff(repo: &gix::Repository, entry: &StatusEntry, staged: bool) -> Result<FileDiff> {
     let workdir = repo.workdir().context("bare repository has no working copy")?;
-    if entry.conflicted && !staged {
-        let mut diff = diff_bytes_eol(index_blob(repo, &entry.path)?.as_deref(), read_worktree(workdir, &entry.path)?.as_deref());
-        diff.note = diff.note.or_else(|| {
-            diff.lines.is_empty().then(|| "Merge conflict. Resolve it in your editor, then stage the file.".to_string())
-        });
+    if let Some(kind) = entry.conflict {
+        // Against our side (HEAD), so the conflict markers show as added lines.
+        let file = read_worktree(workdir, &entry.path)?;
+        if file.is_none() {
+            return Ok(FileDiff { note: Some(format!("In conflict: {}. The file is not in the working copy.", kind.describe())), ..FileDiff::default() });
+        }
+        let mut diff = diff_bytes_eol(head_blob(repo, &entry.path)?.as_deref(), file.as_deref());
+        diff.note = diff.note.or_else(|| diff.lines.is_empty().then(|| format!("In conflict: {}.", kind.describe())));
         return Ok(diff);
     }
     if staged {
@@ -353,7 +382,9 @@ mod tests {
         let staged: Vec<&str> = status.staged().map(|e| e.path.as_str()).collect();
         assert_eq!(staged, ["both.rs", "new name.rs", "src/staged.rs"]);
         let unstaged: Vec<&str> = status.unstaged().map(|e| e.path.as_str()).collect();
-        assert_eq!(unstaged, ["both.rs", "conflict.rs", "notes.txt", "src/unstaged file.rs"]);
+        assert_eq!(unstaged, ["both.rs", "notes.txt", "src/unstaged file.rs"]);
+        let conflicted: Vec<(&str, Option<ConflictKind>)> = status.conflicted().map(|e| (e.path.as_str(), e.conflict)).collect();
+        assert_eq!(conflicted, [("conflict.rs", Some(ConflictKind::BothModified))]);
 
         let rename = status.entries.iter().find(|e| e.path == "new name.rs").unwrap();
         assert_eq!(rename.orig_path.as_deref(), Some("old name.rs"));

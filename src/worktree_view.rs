@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use eframe::egui::{self, Color32, ScrollArea, Sense, Vec2};
 
 use crate::app::{Job, JobState, WorktreeKeys, focus_outline, show_diff};
+use crate::conflicts::{self, ConflictKind, OpKind};
 use crate::palette::Palette;
 use crate::diff::{ChangeKind, FileDiff};
 use crate::file_tree::{self, TreeRow};
@@ -23,6 +24,17 @@ pub enum Event {
 enum Outcome {
     Changed,
     Committed(String),
+    /// A merge, cherry-pick, revert or rebase was continued or aborted.
+    Finished(String),
+}
+
+/// A choice in the conflicts section.
+enum ConflictAction {
+    Resolved(String),
+    TakeSide(String, ConflictKind, bool),
+    MergeTool(String),
+    Continue(OpKind),
+    Abort(OpKind),
 }
 
 #[derive(Default)]
@@ -39,7 +51,8 @@ pub struct WorktreeView {
     selected: Option<(String, bool)>,
     diff: Option<Job<(String, bool, u64), FileDiff>>,
     message: String,
-    action: Option<Job<(), Outcome>>,
+    /// A running git action; the key says whether it may move HEAD (continue, abort).
+    action: Option<Job<bool, Outcome>>,
     last_error: Option<String>,
     last_info: Option<String>,
     /// Closed folders, by (staged side, folder path).
@@ -48,6 +61,8 @@ pub struct WorktreeView {
     folder_cursor: Option<(bool, String)>,
     /// Scroll positions of the unstaged and staged lists.
     views: [ListView; 2],
+    /// "Abort…" was clicked: ask before aborting.
+    confirm_abort: bool,
 }
 
 impl WorktreeView {
@@ -109,14 +124,24 @@ impl WorktreeView {
                 JobState::Failed(err) => {
                     // A failed git command may still have changed something; re-read.
                     self.last_error = Some(err.clone());
+                    if job.key {
+                        event = Some(Event::Committed); // e.g. a rebase that went on and stopped again
+                    }
                     self.action = None;
                     self.refresh();
                 }
                 JobState::Done(outcome) => {
-                    if let Outcome::Committed(summary) = outcome {
-                        self.last_info = Some(format!("Committed {summary}"));
-                        self.message.clear();
-                        event = Some(Event::Committed);
+                    match outcome {
+                        Outcome::Committed(summary) => {
+                            self.last_info = Some(format!("Committed {summary}"));
+                            self.message.clear();
+                            event = Some(Event::Committed);
+                        }
+                        Outcome::Finished(info) => {
+                            self.last_info = Some(info.clone());
+                            event = Some(Event::Committed);
+                        }
+                        Outcome::Changed => {}
                     }
                     self.action = None;
                     self.refresh();
@@ -134,11 +159,12 @@ impl WorktreeView {
             return;
         };
         let still_there = self.selected.as_ref().is_some_and(|(path, staged)| {
-            status.entries.iter().any(|e| &e.path == path && if *staged { e.is_staged() } else { e.is_unstaged() })
+            status.entries.iter().any(|e| &e.path == path && if *staged { e.is_staged() } else { e.is_unstaged() || e.is_conflicted() })
         });
         if !still_there {
             self.selected = status
-                .unstaged()
+                .conflicted()
+                .chain(status.unstaged())
                 .next()
                 .map(|e| (e.path.clone(), false))
                 .or_else(|| status.staged().next().map(|e| (e.path.clone(), true)));
@@ -166,6 +192,11 @@ impl WorktreeView {
 
     /// Run a git action in the background; the status is re-read when it ends.
     fn run(&mut self, work: impl FnOnce(&Path) -> anyhow::Result<Outcome> + Send + 'static) {
+        self.run_git(false, work);
+    }
+
+    /// `run`, for an action that may move HEAD even when it fails.
+    fn run_git(&mut self, moves_head: bool, work: impl FnOnce(&Path) -> anyhow::Result<Outcome> + Send + 'static) {
         let Some(path) = self.repo_path.clone() else {
             return;
         };
@@ -174,7 +205,7 @@ impl WorktreeView {
         }
         self.last_error = None;
         self.last_info = None;
-        self.action = Some(Job::spawn((), move || work(&path)));
+        self.action = Some(Job::spawn(moves_head, move || work(&path)));
     }
 
     /// The working-copy panel: file lists, stage buttons and the commit box.
@@ -197,6 +228,7 @@ impl WorktreeView {
         let mut clicked_side = None;
 
         let busy = self.is_busy();
+        self.conflicts_section(ui, &status, busy);
         let list_height = ((ui.available_height() - 230.0) / 2.0).max(80.0);
         let mut stage_paths: Option<Vec<String>> = None;
         let mut unstage_paths: Option<Vec<String>> = None;
@@ -311,6 +343,124 @@ impl WorktreeView {
             self.run(move |p| worktree::commit(p, &message).map(Outcome::Committed));
         }
         clicked_side
+    }
+
+    /// A merge, cherry-pick, revert or rebase in progress, or conflicted
+    /// files (from a stash): what it is, Continue / Abort…, and each
+    /// conflicted file with its Resolve menu. Shown only when there is one.
+    fn conflicts_section(&mut self, ui: &mut egui::Ui, status: &WorkingStatus, busy: bool) {
+        let conflicted: Vec<&StatusEntry> = status.conflicted().collect();
+        let op = status.operation.clone();
+        if op.is_none() && conflicted.is_empty() {
+            self.confirm_abort = false;
+            return;
+        }
+        let warn = ui.visuals().warn_fg_color;
+        let palette = Palette::of(ui.visuals());
+        let n = conflicted.len();
+        let files = if n == 1 { "1 file".to_string() } else { format!("{n} files") };
+        let mut action = None;
+        let mut open = None;
+        egui::Frame::group(ui.style()).stroke(egui::Stroke::new(1.0, warn)).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal_wrapped(|ui| {
+                let title = op.as_ref().map_or("Conflicts", |op| op.kind.doing());
+                ui.colored_label(warn, egui::RichText::new(title).strong());
+                if let Some(op) = op.as_ref().filter(|op| !op.detail.is_empty()) {
+                    ui.label(&op.detail);
+                }
+            });
+            ui.add(egui::Label::new(match &op {
+                Some(op) if n == 0 => format!("All conflicts are resolved. Continue to finish {}.", op.kind.noun()),
+                Some(_) => format!("{files} in conflict. Resolve each, then Continue."),
+                None => format!("{files} in conflict, from a stash that did not apply cleanly (it is kept in Stashes). Resolve each."),
+            }).wrap());
+            if let Some(op) = &op {
+                let noun = op.kind.noun();
+                if self.confirm_abort {
+                    ui.colored_label(warn, format!("Abort {noun}? Its changes and the resolutions made so far are lost."));
+                    ui.horizontal(|ui| {
+                        if ui.add_enabled(!busy, egui::Button::new("Abort")).clicked() {
+                            action = Some(ConflictAction::Abort(op.kind));
+                        }
+                        if ui.button("Cancel").clicked() {
+                            self.confirm_abort = false;
+                        }
+                    });
+                } else {
+                    ui.horizontal(|ui| {
+                        let tip = if n == 0 { format!("Finish {noun}") } else { "Resolve every file first".to_string() };
+                        if ui.add_enabled(!busy && n == 0, egui::Button::new("Continue")).on_hover_text(tip).clicked() {
+                            action = Some(ConflictAction::Continue(op.kind));
+                        }
+                        if ui.add_enabled(!busy, egui::Button::new("Abort…")).on_hover_text(format!("Go back to before {noun}")).clicked() {
+                            self.confirm_abort = true;
+                        }
+                    });
+                }
+            }
+            if conflicted.is_empty() {
+                return;
+            }
+            ui.add_space(2.0);
+            let kind = op.as_ref().map(|op| op.kind);
+            ScrollArea::vertical().id_salt("conflicts").max_height(150.0).auto_shrink([false, true]).show(ui, |ui| {
+                for entry in &conflicted {
+                    let conflict = entry.conflict.unwrap_or(ConflictKind::BothModified);
+                    ui.horizontal(|ui| {
+                        ui.colored_label(palette.deleted, egui::RichText::new("!").monospace());
+                        let selected = self.selected.as_ref().is_some_and(|(p, staged)| p == &entry.path && !staged);
+                        let name = entry.path.rsplit('/').next().unwrap_or(&entry.path);
+                        let label = ui.selectable_label(selected, name).on_hover_text(&entry.path);
+                        if label.clicked() {
+                            self.selected = Some((entry.path.clone(), false));
+                            self.folder_cursor = None;
+                        }
+                        ui.weak(conflict.describe());
+                        if entry.markers {
+                            ui.colored_label(warn, "· markers").on_hover_text("The file still has <<<<<<< conflict markers");
+                        }
+                        let mut menu = |ui: &mut egui::Ui| {
+                            if let Some(picked) = resolve_menu(ui, entry, conflict, kind, status.merge_tool.as_deref()) {
+                                match picked {
+                                    Pick::Open => open = Some(entry.path.clone()),
+                                    Pick::Act(a) => action = Some(a),
+                                }
+                                ui.close();
+                            }
+                        };
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.add_enabled_ui(!busy, |ui| ui.menu_button("Resolve", &mut menu));
+                        });
+                        if !busy {
+                            label.context_menu(&mut menu);
+                        }
+                    });
+                }
+            });
+        });
+        ui.add_space(6.0);
+
+        if let (Some(path), Some(repo)) = (open, &self.repo_path)
+            && let Err(err) = crate::config::open_in_editor(&repo.join(&path))
+        {
+            self.last_error = Some(format!("Could not open {path}: {err}"));
+        }
+        match action {
+            Some(ConflictAction::Resolved(path)) => self.run(move |p| conflicts::mark_resolved(p, &path).map(|_| Outcome::Changed)),
+            Some(ConflictAction::TakeSide(path, kind, theirs)) => {
+                self.run(move |p| conflicts::take_side(p, &path, kind, theirs).map(|_| Outcome::Changed));
+            }
+            Some(ConflictAction::MergeTool(path)) => self.run(move |p| conflicts::run_merge_tool(p, &path).map(|_| Outcome::Changed)),
+            Some(ConflictAction::Continue(kind)) => {
+                self.run_git(true, move |p| conflicts::continue_op(p, kind).map(|_| Outcome::Finished(format!("Finished {}", kind.noun()))));
+            }
+            Some(ConflictAction::Abort(kind)) => {
+                self.confirm_abort = false;
+                self.run_git(true, move |p| conflicts::abort(p, kind).map(|_| Outcome::Finished(format!("Aborted {}", kind.noun()))));
+            }
+            None => {}
+        }
     }
 
     /// A virtualized folder tree of files. Clicking a file selects it for the
@@ -498,10 +648,58 @@ struct ListKeys {
     outline: bool,
 }
 
+enum Pick {
+    Open,
+    Act(ConflictAction),
+}
+
+/// The Resolve menu of one conflicted file. `op` is the operation in
+/// progress (none for a stash), for what "ours" and "theirs" mean.
+fn resolve_menu(ui: &mut egui::Ui, entry: &StatusEntry, conflict: ConflictKind, op: Option<OpKind>, merge_tool: Option<&str>) -> Option<Pick> {
+    let path = &entry.path;
+    let (ours, theirs) = op.map_or(("the current commit", "the stash"), OpKind::sides);
+    let mut picked = None;
+    let tip = if entry.markers {
+        "Stage the file as it is now. It still has conflict markers."
+    } else {
+        "Stage the file as it is now"
+    };
+    if ui.button("Mark resolved").on_hover_text(tip).clicked() {
+        picked = Some(Pick::Act(ConflictAction::Resolved(path.clone())));
+    }
+    ui.separator();
+    for (side_theirs, label, whose) in [(false, "Use ours", ours), (true, "Use theirs", theirs)] {
+        let deletes = matches!(
+            (conflict, side_theirs),
+            (ConflictKind::BothDeleted, _)
+                | (ConflictKind::DeletedByUs, false)
+                | (ConflictKind::AddedByThem, false)
+                | (ConflictKind::DeletedByThem, true)
+                | (ConflictKind::AddedByUs, true)
+        );
+        let text = if deletes { format!("{label} (delete the file)") } else { label.to_string() };
+        if ui.button(text).on_hover_text(format!("The whole file as in {whose}")).clicked() {
+            picked = Some(Pick::Act(ConflictAction::TakeSide(path.clone(), conflict, side_theirs)));
+        }
+    }
+    if conflict.has_markers() {
+        ui.separator();
+        if ui.button("Open in editor").on_hover_text("Edit the conflict markers, then Mark resolved").clicked() {
+            picked = Some(Pick::Open);
+        }
+        if let Some(tool) = merge_tool
+            && ui.button(format!("Open in {tool}")).on_hover_text("git mergetool: DoGit waits until it closes").clicked()
+        {
+            picked = Some(Pick::Act(ConflictAction::MergeTool(path.clone())));
+        }
+    }
+    picked
+}
+
 /// Letter and colour for an entry on the staged or unstaged side.
 fn entry_letter(entry: &StatusEntry, staged_side: bool, palette: &Palette) -> (&'static str, Color32) {
     if !staged_side {
-        if entry.conflicted {
+        if entry.is_conflicted() {
             return ("!", palette.deleted);
         }
         if entry.untracked {

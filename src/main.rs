@@ -6,6 +6,7 @@ mod autostart;
 mod badge_view;
 mod badges;
 mod config;
+mod conflicts;
 mod branch_picker;
 mod branches;
 mod commit_ops;

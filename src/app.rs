@@ -1097,14 +1097,25 @@ impl DoGitApp {
     /// "History | Changes N" switch in the toolbar.
     fn mode_switch(&mut self, ui: &mut egui::Ui) {
         let changed = self.worktree.status().map(|s| s.entries.len()).unwrap_or(0);
+        let conflicts = self.worktree.status().map_or(0, |s| s.conflicted().count());
+        let in_progress = self.worktree.status().and_then(|s| s.operation.as_ref()).map(|op| op.kind.doing());
         let changes = if changed == 0 { "Changes".to_string() } else { format!("Changes {changed}") };
+        let changes = if conflicts > 0 || in_progress.is_some() {
+            egui::RichText::new(changes).color(ui.visuals().warn_fg_color)
+        } else {
+            egui::RichText::new(changes)
+        };
         let mut picked = None;
         ui.scope(|ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
             if ui.add(egui::Button::selectable(self.mode == Mode::History, "History")).on_hover_text(self.keymap.tip("History", Action::History)).clicked() {
                 picked = Some(Mode::History);
             }
-            let tip = if changed == 0 {
+            let tip = if let Some(doing) = in_progress {
+                self.keymap.tip(&format!("{doing}: {conflicts} file{} in conflict", if conflicts == 1 { "" } else { "s" }), Action::Changes)
+            } else if conflicts > 0 {
+                self.keymap.tip(&format!("{conflicts} file{} in conflict", if conflicts == 1 { "" } else { "s" }), Action::Changes)
+            } else if changed == 0 {
                 self.keymap.tip("Working copy clean", Action::Changes)
             } else {
                 self.keymap.tip(&format!("{changed} changed file{}", if changed == 1 { "" } else { "s" }), Action::Changes)

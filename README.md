@@ -23,6 +23,10 @@ as they do on the command line.
   revert it, or reset the current branch to it.
 - **Changes**: unstaged and staged files as folder trees; stage or unstage
   a file, a folder or everything; commit with a summary and details.
+- **Conflicts**: when a merge, pull, cherry-pick, revert or rebase stops on
+  conflicts, Changes shows what is in progress and each conflicted file:
+  mark it resolved, take our or their version, open it in your editor or
+  merge tool, then Continue or Abort.
 - **Stashes**: stash the working copy (with or without untracked files, or
   only what is staged), see each stash's files and diffs, and apply, pop
   or drop it.
