@@ -69,10 +69,14 @@ as they do on the command line.
 
 ## Installing
 
-**Windows** (10 and 11, x64): download `DoGit-<version>-setup-x64.exe`
-from the repository's Releases page and run it. It installs for you
-alone, in `%LOCALAPPDATA%\Programs\DoGit`, without asking for an
-administrator; it adds DoGit to the Start menu and, unless you untick it,
+**Windows** (10 and 11, x64): `winget install Doolooper.DoGit` (once the
+first release is in winget), or download `DoGit-<version>-setup-x64.exe`
+from the [Releases](https://github.com/Doolooper/DoGit/releases) page and
+run it. DoGit needs [Git for Windows](https://git-scm.com/download/win)
+(winget installs it with DoGit).
+
+The installer puts DoGit in `%LOCALAPPDATA%\Programs\DoGit`, for you
+alone, without asking for an administrator; it adds DoGit to the Start menu and, unless you untick it,
 **Open in DoGit** to folders in File Explorer (on Windows 11 under "Show
 more options"). A folder inside a repository opens that repository, in the
 running DoGit if there is one. Installing a newer version over it keeps

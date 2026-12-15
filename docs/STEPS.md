@@ -70,8 +70,9 @@ UI-free modules:
 | `src/main.rs` | Window setup and icon; the repository argument and `--hidden`; handing off to a running copy; on macOS, the toolbar in the title bar and starting out of the Dock when hidden | Yes (eframe only) |
 | `build.rs` | Embeds `assets/icon/dogit.ico` in the Windows .exe | No |
 | `.github/workflows/ci.yml` | CI: tests, clippy and binary size on Windows, Linux and macOS | No |
-| `.github/workflows/release.yml` | Windows installer and zip: signed when the certificate secrets are set, installed and uninstalled on the runner as a check, published as a GitHub Release on a `v*` tag | No |
+| `.github/workflows/release.yml` | Windows installer and zip: signed when the certificate secrets are set, installed and uninstalled on the runner as a check, published as a GitHub Release on a `v*` tag, then submitted to winget when `WINGET_TOKEN` is set | No |
 | `packaging/windows/dogit.iss` | Inno Setup script for the Windows installer: per-user install, Start menu, "Open in DoGit" on folders, uninstaller | No |
+| `packaging/windows/winget.ps1` | Writes a release's winget manifests (version, installer, en-US locale) for `wingetcreate submit` | No |
 | `tools/make-icons` | Separate tool (not part of the app): renders `assets/icon/*.svg` into the PNGs and `dogit.ico` | No |
 
 New features should follow the same split: put the Git work and any layout
@@ -1123,14 +1124,26 @@ UI work (steps 23–25) is closed for now.
       gone**, then zips the .exe, writes `SHA256SUMS.txt` and keeps all
       three as the run's artifact. On a tag it also creates the GitHub
       Release with them.
+    - **winget** (`packaging/windows/winget.ps1`): every run writes the
+      release's manifests (package `Doolooper.DoGit`, schema 1.9: the
+      installer's URL on the GitHub Release and its SHA-256, per-user and
+      all-users scopes with `/CURRENTUSER` and `/ALLUSERS`, Inno Setup's
+      uninstall key as the product code so winget sees the installed
+      version, Git for Windows as a dependency) into the artifact. On a
+      tag, with the repository secret `WINGET_TOKEN` (a GitHub token with
+      the `public_repo` scope), `wingetcreate submit` opens the pull
+      request to microsoft/winget-pkgs from that token's account; the
+      first one also adds the package. Microsoft's bots install it there
+      and a moderator merges it, after which `winget install
+      Doolooper.DoGit` works. The repository is public since this step,
+      so the download links work for winget.
     - To release: set `version` in Cargo.toml, commit, then
       `git tag v0.2.0 && git push origin v0.2.0`.
-    Checked by the workflow on a Windows runner (results to follow).
+    WINRUN
     Left for later: a code-signing certificate (until then SmartScreen
     warns on first run; Azure Trusted Signing would need its own sign
-    step); a `winget` manifest (`wingetcreate new <installer URL>`), which
-    needs the releases to be public; an ARM64 build (x64 runs emulated
-    there); a top-level Windows 11 context-menu entry (MSIX).
+    step); an ARM64 build (x64 runs emulated there); a top-level Windows
+    11 context-menu entry (MSIX).
 
 Check timings on any repo with (`DOGIT_TEST_FILE` adds one file's
 history, blame and highlighting):
