@@ -635,6 +635,6 @@ Windows and macOS (Linux has no tray: closing quits). Steps 12–14 in
 Further decluttering, to discuss after this lands:
 
 - More custom theming (our own title bar on Windows and Linux, theme
-  colours in `config.toml`): see `docs/LATER.md`. Fonts and theme presets
-  are step 24.
+  colours in `config.toml`): on hold in `docs/LATER.md`. Fonts and theme
+  presets are step 24, the toolbar icons step 25.
 - Branch window extras: new branch from here, delete, rename.

@@ -79,8 +79,9 @@ math in a UI-free module with tests, and keep `app.rs` to drawing and input.
 
 Status: ✅ done · 🔄 in progress · ⬜ not started
 
-Ideas not yet scheduled as a step (more custom theming, profiling after
-steps 17–24, packaging and updates) are in [LATER.md](LATER.md).
+Ideas not yet scheduled as a step (profiling after steps 17–25,
+packaging and updates; more custom theming, on hold) are in
+[LATER.md](LATER.md). The UI work (steps 23–25) is closed for now.
 
 1. ✅ **Open a repository; show branches, remotes and tags in a sidebar.**
    Path box plus Open and Reload buttons, `dogit <path>` on the command line,
