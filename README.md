@@ -28,6 +28,8 @@ as they do on the command line.
 - **Tray / menu bar**: on Windows and macOS, closing the window can keep
   DoGit running in the tray (menu bar on macOS), with Show, recent
   repositories, Fetch and Quit in its menu.
+- **Stays current**: commits, checkouts, branches and fetches made in a
+  terminal or editor show up on their own.
 - **One window**: launching DoGit again (`dogit <path>` too) brings the
   running copy forward and opens that repository there.
 - **Start at sign-in** (Windows, macOS): a checkbox in the settings menu

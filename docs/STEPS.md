@@ -44,6 +44,7 @@ UI-free modules:
 | `src/icons.rs` | Monochrome icons: the Phosphor glyphs we use, subset at compile time and added as a text-font fallback | Yes (egui fonts only) |
 | `src/shortcuts.rs` | The configurable actions and their default keys, parsing `Cmd+Shift+F`, conflicts, exact matching, labels (`⇧⌘F` on macOS, `Ctrl+Shift+F` elsewhere) | No (egui key types only) |
 | `src/nav.rs` | The fixed list keys (arrows, Page Up/Down, Home/End, Tab): list and folder-tree moves, panes, scrolling a row into view | No (egui key types only) |
+| `src/watch.rs` | Watches `.git` (notify): which changed paths mean history or status, waiting for quiet (tested) | No |
 | `src/autostart.rs` | Start at sign-in: macOS LaunchAgent, Windows Run value via `reg.exe`; their text formats (tested) | No |
 | `src/instance.rs` | Single instance: hands a later launch's repository to the running copy over a localhost socket (tested) | No |
 | `src/tray.rs` | Tray / menu bar icon and menu (Windows, macOS): menu entries and ids (tested), events to the app, leaving the Dock while hidden on macOS | Platform only (no egui drawing) |
@@ -60,8 +61,8 @@ math in a UI-free module with tests, and keep `app.rs` to drawing and input.
 
 Status: ✅ done · 🔄 in progress · ⬜ not started
 
-Ideas not yet scheduled as a step (watching the repository, a commit
-context menu, stash and more) are in [LATER.md](LATER.md).
+Ideas not yet scheduled as a step (a commit context menu, stash,
+conflicts and more) are in [LATER.md](LATER.md).
 
 1. ✅ **Open a repository; show branches, remotes and tags in a sidebar.**
    Path box plus Open and Reload buttons, `dogit <path>` on the command line,
@@ -521,6 +522,45 @@ context menu, stash and more) are in [LATER.md](LATER.md).
     menu could not be opened from the test tool); everything on Windows
     (not built there: no Windows target here); a second `--hidden` launch
     while DoGit runs brings the window forward instead of doing nothing.
+
+15. ✅ **Watch the repository** (from LATER.md).
+    Commits, checkouts, branches, fetches and `git add` made in a
+    terminal or editor now show up on their own, also while DoGit is
+    hidden in the menu bar or tray; F5 and the refresh on focus stay.
+    How (`src/watch.rs`): the `notify` crate (FSEvents on macOS,
+    ReadDirectoryChangesW on Windows, inotify on Linux) watches the git
+    folder (not recursively: `HEAD`, `index`, `packed-refs`) and `refs/`
+    (recursively); for a linked worktree, also the common git folder,
+    where its branches live. Changed paths are sorted out: `HEAD`,
+    `packed-refs` and `refs/` mean the history (incremental reload from
+    step 8, keeping the selection, then the status); `index` means the
+    status only; `*.lock`, objects, logs and `FETCH_HEAD` are ignored.
+    Git writes in bursts, so the app acts once `.git` has been quiet for
+    300 ms (at most 2 s after the first change), and not while it is
+    loading, reloading or running its own git command (the change waits).
+    The watcher wakes egui with `request_repaint_after`; the check, and
+    now also finishing a load or reload, run in `App::logic`, so they
+    happen while hidden.
+    Working files are not watched: a build writing to `target/` would set
+    it off all the time. Their changes still show on focus, as before.
+    Dependencies: `notify` 9.0 with `default-features = false` and only
+    `macos_fsevent` (plus `notify-types`, and on macOS
+    `objc2-core-services`). Binary 6,242,064 → 6,293,760 bytes
+    (**+51,696 bytes**).
+    Tests: 82 → 86 (which paths mean what, including a linked worktree;
+    the quiet-time and busy rules; a real `git branch` seen through the
+    watcher).
+    Checked on macOS with DoGit open on a test repository and nothing
+    clicked: two commits, a new branch and a staged file made in the
+    terminal appeared within 1.5 s; a checkout moved the branch in the
+    toolbar; a commit made while hidden in the menu bar was there when
+    the window came back. Idle CPU with the watcher: 0.0–0.2 %, shown or
+    hidden.
+    Left for later: DoGit's own commits, fetches and stage/unstage are
+    seen too, so each is followed by one extra (incremental) reload or
+    status read; not measured on the 252k-commit repository; Windows and
+    Linux not run (inotify needs a watch per folder under `refs/`, few in
+    practice); a "N new commits" tooltip on the tray icon.
 
 Check timings on any repo with:
 

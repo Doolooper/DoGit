@@ -31,6 +31,7 @@ use crate::config::{self, CloseToTray, Config, Theme};
 use crate::nav::{self, ListView, NavKeys, Pane, TreeCursor, TreeMove};
 use crate::shortcuts::{Action, Keymap, Scope};
 use crate::tray::{self, Tray, TrayCommand};
+use crate::watch::{self, GitDirs, RepoWatcher};
 use crate::worktree_view::{Event, WorktreeView};
 
 const ROW_HEIGHT: f32 = 22.0;
@@ -231,6 +232,8 @@ pub struct DoGitApp {
     /// dropped on exit, which removes its `instance.txt`.
     instance: Option<Listener>,
     requests: Option<std::sync::mpsc::Receiver<Request>>,
+    /// Watches the open repository's `.git` for changes made elsewhere.
+    watch: Option<RepoWatcher>,
     /// Start at sign-in: `None` until the check started in `new` is done.
     sign_in: Option<bool>,
     sign_in_check: Option<std::thread::JoinHandle<bool>>,
@@ -289,6 +292,7 @@ impl DoGitApp {
             ask_close: false,
             instance,
             requests,
+            watch: None,
             sign_in: None,
             // Off the main thread: on Windows it runs reg.exe.
             sign_in_check: autostart::supported().then(|| std::thread::spawn(autostart::refresh)),
@@ -352,6 +356,7 @@ impl DoGitApp {
         });
         self.current_path = Some(repos::normalize(&path));
         self.head_view_job = None;
+        self.watch = None;
         self.state = State::Loading { path, rx };
         self.reloading = None;
         self.selected = None;
@@ -407,7 +412,12 @@ impl DoGitApp {
     }
 
     /// Show a loaded or reloaded history.
-    fn finish_load(&mut self, loaded: Loaded) {
+    fn finish_load(&mut self, ctx: &egui::Context, loaded: Loaded) {
+        let dirs = GitDirs::of(&loaded.repo.handle.to_thread_local());
+        if self.watch.as_ref().is_none_or(|w| *w.dirs() != dirs) {
+            let wake = ctx.clone();
+            self.watch = RepoWatcher::new(dirs, move |after| wake.request_repaint_after(after));
+        }
         // Keep the working-copy view (and its messages) when reloading the same repository.
         let workdir = loaded.repo.handle.to_thread_local().workdir().map(Path::to_path_buf);
         if workdir.is_some() && self.worktree.repo_path() == workdir.as_deref() {
@@ -435,7 +445,7 @@ impl DoGitApp {
             Ok(result) => {
                 self.reloading = None;
                 match result {
-                    Ok(loaded) => self.finish_load(loaded),
+                    Ok(loaded) => self.finish_load(ctx, loaded),
                     Err(err) => self.state = State::Failed(format!("{err:#}")),
                 }
             }
@@ -450,7 +460,7 @@ impl DoGitApp {
     fn poll_loading(&mut self, ctx: &egui::Context) {
         if let State::Loading { rx, .. } = &self.state {
             match rx.try_recv() {
-                Ok(Ok(loaded)) => self.finish_load(loaded),
+                Ok(Ok(loaded)) => self.finish_load(ctx, loaded),
                 Ok(Err(err)) => self.state = State::Failed(format!("{err:#}")),
                 Err(std::sync::mpsc::TryRecvError::Empty) => {
                     ctx.request_repaint_after(Duration::from_millis(50));
@@ -955,6 +965,27 @@ impl DoGitApp {
         }
     }
 
+    /// Changes made to the repository elsewhere (terminal, editor): reload
+    /// the history or re-read the status once `.git` is quiet, and not while
+    /// DoGit is loading or running its own git command.
+    fn watched_changes(&mut self, ctx: &egui::Context) {
+        let Some(watch) = &self.watch else {
+            return;
+        };
+        let can_act = matches!(self.state, State::Ready(_)) && self.reloading.is_none() && !self.remote.is_running() && !self.worktree.is_busy();
+        match watch.poll(can_act) {
+            watch::Poll::Idle => {}
+            watch::Poll::Wait(after) => ctx.request_repaint_after(after),
+            watch::Poll::Ready(changes) => {
+                if changes.history {
+                    self.refresh_history(true); // re-reads the status when done
+                } else if changes.status {
+                    self.worktree.refresh();
+                }
+            }
+        }
+    }
+
     /// A later launch of DoGit: come forward, and open its repository.
     fn launch_requests(&mut self, ctx: &egui::Context) {
         let Some(requests) = &self.requests else {
@@ -1434,6 +1465,10 @@ impl eframe::App for DoGitApp {
     /// Runs before every `ui`, and also while the window is hidden in the tray
     /// whenever something asks for a repaint (a tray click, a running fetch).
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // Here, not in `ui`, so a reload also finishes while hidden in the tray.
+        self.poll_loading(ctx);
+        self.poll_reloading(ctx);
+        self.watched_changes(ctx);
         // Here and not in `ui`: when the window is fully covered eframe runs
         // only `logic`, and closes unless `logic` sends CancelClose.
         if ctx.input(|i| i.viewport().close_requested()) {
@@ -1470,8 +1505,6 @@ impl eframe::App for DoGitApp {
                 ctx.request_repaint();
             }
         }
-        self.poll_loading(&ctx);
-        self.poll_reloading(&ctx);
         self.sync_changes(&ctx);
         self.poll_head_view(&ctx);
 

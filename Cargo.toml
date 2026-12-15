@@ -13,6 +13,8 @@ rfd = "0.18.0"
 # Monochrome icons. `subset` embeds only the glyphs named in `src/icons.rs`,
 # cut from the full fonts at compile time; the full fonts stay out of the binary.
 egui-phosphor = { version = "0.15.0", default-features = false, features = ["subset"] }
+# Watch `.git` so commits, checkouts and fetches made elsewhere show up.
+notify = { version = "9.0.0", default-features = false, features = ["macos_fsevent"] }
 
 # OpenGL (glow) instead of wgpu: several MB smaller and far less memory.
 [dependencies.eframe]
