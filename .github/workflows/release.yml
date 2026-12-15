@@ -9,6 +9,11 @@
 # Signing: set the repository secrets WINDOWS_CERT_PFX (the code-signing
 # certificate's .pfx file, base64) and WINDOWS_CERT_PASSWORD, and dogit.exe,
 # the installer and its uninstaller are signed. Without them, unsigned.
+#
+# winget: the manifests for the release are written on every run (in the
+# artifact, under winget/). On a tag, with the secret WINGET_TOKEN (a GitHub
+# token with the public_repo scope), wingetcreate opens the pull request
+# that adds the version to microsoft/winget-pkgs, from that token's account.
 name: Release
 
 on:
@@ -34,6 +39,7 @@ jobs:
     env:
       WINDOWS_CERT_PFX: ${{ secrets.WINDOWS_CERT_PFX }}
       WINDOWS_CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
+      WINGET_TOKEN: ${{ secrets.WINGET_TOKEN }}
     steps:
       - uses: actions/checkout@v5
 
@@ -131,7 +137,18 @@ jobs:
             "$((Get-FileHash $_ -Algorithm SHA256).Hash.ToLower())  $($_.Name)"
           } | Set-Content target\installer\SHA256SUMS.txt
           Get-Content target\installer\SHA256SUMS.txt
-          Get-ChildItem target\installer | ForEach-Object { "| ``$($_.Name)`` | $($_.Length) bytes |" } >> $env:GITHUB_STEP_SUMMARY
+          Get-ChildItem target\installer -File | ForEach-Object { "$($_.Name): $($_.Length) bytes" }
+          Get-ChildItem target\installer -File | ForEach-Object { "| ``$($_.Name)`` | $($_.Length) bytes |" } >> $env:GITHUB_STEP_SUMMARY
+
+      - name: winget manifests
+        run: |
+          pwsh packaging/windows/winget.ps1 -Version $env:VERSION -Installer "target\installer\DoGit-$env:VERSION-setup-x64.exe" -OutDir target\installer\winget
+          if (Get-Command winget -ErrorAction SilentlyContinue) {
+            winget validate --manifest "target\installer\winget\manifests\d\Doolooper\DoGit\$env:VERSION"
+            if ($LASTEXITCODE) { throw "winget validate failed" }
+          } else {
+            "winget is not on this runner: not validated here (wingetcreate validates before it submits)"
+          }
 
       - uses: actions/upload-artifact@v4
         with:
@@ -143,7 +160,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $files = Get-ChildItem target\installer | ForEach-Object FullName
+          $files = Get-ChildItem target\installer -File | ForEach-Object FullName
           gh release view $env:GITHUB_REF_NAME 2>$null
           if ($LASTEXITCODE) {
             gh release create $env:GITHUB_REF_NAME @files --title "DoGit $env:VERSION" --generate-notes
@@ -151,3 +168,10 @@ jobs:
             gh release upload $env:GITHUB_REF_NAME @files --clobber
           }
           if ($LASTEXITCODE) { throw "gh release failed" }
+
+      - name: winget pull request
+        if: github.ref_type == 'tag' && env.WINGET_TOKEN != ''
+        run: |
+          Invoke-WebRequest https://aka.ms/wingetcreate/latest -OutFile "$env:RUNNER_TEMP\wingetcreate.exe"
+          & "$env:RUNNER_TEMP\wingetcreate.exe" submit --token $env:WINGET_TOKEN --prtitle "New version: Doolooper.DoGit version $env:VERSION" "target\installer\winget\manifests\d\Doolooper\DoGit\$env:VERSION"
+          if ($LASTEXITCODE) { throw "wingetcreate submit failed" }
