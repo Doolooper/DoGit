@@ -991,8 +991,8 @@ packaging and updates; more custom theming, on hold) are in
     `DOGIT_TEST_FONT=Inter cargo test --release installed_font -- --ignored --nocapture`.
     Measured on Linux (x86-64, release, this container): binary
     11,291,768 → 11,344,760 bytes (+52,992), the font lookup by name
-    15–19 ms with 119 installed fonts (fontconfig). macOS and Windows not
-    measured here; CI reports their sizes.
+    15–19 ms with 119 installed fonts (fontconfig). macOS and Windows:
+    see step 25 (CI measured them only with both steps).
     Checked on Linux (Xvfb) on this repository: Paper with Inter and
     DejaVu Sans Mono at 14 (taller code rows, icons back after the
     private-use fix); Dim with the built-in fonts (rows as before) and the
@@ -1015,6 +1015,10 @@ packaging and updates; more custom theming, on hold) are in
     Tests: 124 (the icon glyph test covers the new icons).
     Measured on Linux (x86-64, release): binary 11,344,760 → 11,347,448
     bytes (+2,688).
+    Measured by CI (run 49546945974) with steps 24 and 25 together:
+    macOS 6,509,264 → 6,558,944 bytes (+49,680); Windows 7,455,232
+    bytes (no figure from step 23 to compare with); Linux on CI
+    11,278,840 bytes.
     Checked on Linux (Xvfb): the icons in the dark theme, the History,
     Stashes and Push tooltips.
 

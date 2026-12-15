@@ -61,8 +61,8 @@ as they do on the command line.
   sits in the title bar, beside the window buttons.
 - **Fonts**: any installed font, by name, or a font file, for the UI and
   for code, and a code size of its own (in the config file).
-- **Small and quick**: a single binary of 6.5 MB on macOS, 7.4 MB on
-  Windows and 11.2 MB on Linux. On a 252k-commit
+- **Small and quick**: a single binary of 6.6 MB on macOS, 7.5 MB on
+  Windows and 11.3 MB on Linux. On a 252k-commit
   repository the history loads in about 0.6 s and the app uses about
   151 MB of private memory (measured on Windows, see
   [docs/STEPS.md](docs/STEPS.md)).
