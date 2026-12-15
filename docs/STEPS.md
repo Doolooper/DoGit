@@ -70,6 +70,8 @@ UI-free modules:
 | `src/main.rs` | Window setup and icon; the repository argument and `--hidden`; handing off to a running copy; on macOS, the toolbar in the title bar and starting out of the Dock when hidden | Yes (eframe only) |
 | `build.rs` | Embeds `assets/icon/dogit.ico` in the Windows .exe | No |
 | `.github/workflows/ci.yml` | CI: tests, clippy and binary size on Windows, Linux and macOS | No |
+| `.github/workflows/release.yml` | Windows installer and zip: signed when the certificate secrets are set, installed and uninstalled on the runner as a check, published as a GitHub Release on a `v*` tag | No |
+| `packaging/windows/dogit.iss` | Inno Setup script for the Windows installer: per-user install, Start menu, "Open in DoGit" on folders, uninstaller | No |
 | `tools/make-icons` | Separate tool (not part of the app): renders `assets/icon/*.svg` into the PNGs and `dogit.ico` | No |
 
 New features should follow the same split: put the Git work and any layout
@@ -79,8 +81,8 @@ math in a UI-free module with tests, and keep `app.rs` to drawing and input.
 
 Status: ✅ done · 🔄 in progress · ⬜ not started
 
-Ideas not yet scheduled as a step (packaging and updates, faster file
-history; more custom theming, on hold) are in [LATER.md](LATER.md). The
+Ideas not yet scheduled as a step (packaging for macOS and Linux and
+updates, faster file history; more custom theming, on hold) are in [LATER.md](LATER.md). The
 UI work (steps 23–25) is closed for now.
 
 1. ✅ **Open a repository; show branches, remotes and tags in a sidebar.**
@@ -1086,6 +1088,49 @@ UI work (steps 23–25) is closed for now.
     252k-commit repository (all of the above is on rust-lang/rust).
     Left for later: file history that shows the log without `--follow`
     first and the renamed past when it arrives (see LATER.md).
+
+27. ✅ **Windows installer and releases.** An Inno Setup installer
+    (`packaging/windows/dogit.iss`) and a workflow that builds it
+    (`.github/workflows/release.yml`).
+    - Per-user install into `%LOCALAPPDATA%\Programs\DoGit`, no admin
+      prompt; `/ALLUSERS` installs into Program Files for everyone. Start
+      menu entry, optional desktop shortcut, the uninstaller in Settings →
+      Apps. A fixed `AppId` makes a newer installer an upgrade.
+    - **Open in DoGit** on folders and on the background of an open folder
+      (`Directory\shell` and `Directory\Background\shell` under the
+      install's `Software\Classes`; a task, on by default). It runs
+      `dogit.exe "<folder>"`: `gix::discover` finds the repository above a
+      subfolder, and a running DoGit takes the path (step 13's single
+      instance). On Windows 11 the classic entries are under "Show more
+      options"; a top-level entry needs a packaged app (MSIX) with a
+      shell extension.
+    - Upgrades close a running DoGit, also one hidden in the tray
+      (`CloseApplications=force`); the uninstaller stops it and removes
+      the Explorer entries and the **Start with Windows** value. Settings
+      in `%APPDATA%\DoGit` stay.
+    - The version comes from Cargo.toml: build.rs (winresource) already
+      puts it in the .exe; the workflow passes it to the installer and,
+      on a tag, checks that `vX.Y.Z` matches it.
+    - The workflow, on a `v*` tag, on a pull request that changes the
+      packaging, or by hand: builds `dogit.exe`, signs it if the
+      repository secrets `WINDOWS_CERT_PFX` (base64 .pfx) and
+      `WINDOWS_CERT_PASSWORD` are set (imported into the runner's
+      certificate store, signed by thumbprint with a timestamp, so the
+      password is on no command line; Inno Setup signs the installer and
+      uninstaller the same way), builds the installer, **installs it
+      silently, checks the files, the Start menu entry, the Explorer
+      command and the uninstall entry, uninstalls and checks they are
+      gone**, then zips the .exe, writes `SHA256SUMS.txt` and keeps all
+      three as the run's artifact. On a tag it also creates the GitHub
+      Release with them.
+    - To release: set `version` in Cargo.toml, commit, then
+      `git tag v0.2.0 && git push origin v0.2.0`.
+    Checked by the workflow on a Windows runner (results to follow).
+    Left for later: a code-signing certificate (until then SmartScreen
+    warns on first run; Azure Trusted Signing would need its own sign
+    step); a `winget` manifest (`wingetcreate new <installer URL>`), which
+    needs the releases to be public; an ARM64 build (x64 runs emulated
+    there); a top-level Windows 11 context-menu entry (MSIX).
 
 Check timings on any repo with (`DOGIT_TEST_FILE` adds one file's
 history, blame and highlighting):

@@ -67,6 +67,31 @@ as they do on the command line.
   151 MB of private memory (measured on Windows, see
   [docs/STEPS.md](docs/STEPS.md)).
 
+## Installing
+
+**Windows** (10 and 11, x64): download `DoGit-<version>-setup-x64.exe`
+from the repository's Releases page and run it. It installs for you
+alone, in `%LOCALAPPDATA%\Programs\DoGit`, without asking for an
+administrator; it adds DoGit to the Start menu and, unless you untick it,
+**Open in DoGit** to folders in File Explorer (on Windows 11 under "Show
+more options"). A folder inside a repository opens that repository, in the
+running DoGit if there is one. Installing a newer version over it keeps
+your settings; so does uninstalling (Settings → Apps), which also removes
+the Explorer entry and **Start with Windows**.
+
+- For everyone on the computer, into Program Files (needs an
+  administrator): `DoGit-<version>-setup-x64.exe /ALLUSERS`.
+- Silent: `/VERYSILENT /SUPPRESSMSGBOXES`, with `/TASKS=explorer` or
+  `/TASKS=explorer,desktopicon` to choose the extras.
+- Without installing: `DoGit-<version>-windows-x64.zip` holds the same
+  `dogit.exe`.
+
+Until the releases are signed, SmartScreen says "Windows protected your
+PC" the first time: **More info**, then **Run anyway**. `SHA256SUMS.txt`
+beside the downloads has their checksums.
+
+macOS and Linux: build from source (below) for now.
+
 ## Building
 
 You need a recent stable [Rust](https://rustup.rs/) toolchain and `git` on

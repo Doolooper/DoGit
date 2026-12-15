@@ -9,9 +9,9 @@ step's "Still to do" / "Left for later" list in STEPS.md.
 
 ### 1. Packaging and updates
 
-- Windows: an installer (MSI or a `winget` manifest) with a Start menu
-  entry and "Open folder in DoGit", and a signed `.exe` so SmartScreen
-  does not warn.
+The Windows installer is step 27; what is left of it is in that step's
+"Left for later".
+
 - macOS: a real `DoGit.app` (Info.plist, an `.icns` from the sprout icon,
   `LSUIElement` not needed: the Dock policy is set at run time), signed
   and notarized, in a DMG; a `dogit` command-line link. Start at sign-in
@@ -19,7 +19,8 @@ step's "Still to do" / "Left for later" list in STEPS.md.
 - Linux: a `.desktop` file with the PNG icons (Wayland shows the icon from
   it), and a tarball or AppImage.
 - All: the version in an About box, and an optional "new version
-  available" check. CI could build these artefacts.
+  available" check. `release.yml` (step 27) builds the Windows ones on a
+  version tag; macOS and Linux jobs would go beside it.
 
 ### 2. Faster file history
 
