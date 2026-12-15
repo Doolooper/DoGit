@@ -11,6 +11,7 @@ mod diff;
 mod file_tree;
 mod fuzzy;
 mod git;
+mod instance;
 mod graph;
 mod nav;
 mod icons;
@@ -33,7 +34,17 @@ fn main() -> eframe::Result {
     let initial = std::env::args_os()
         .nth(1)
         .map(PathBuf::from)
-        .or_else(|| std::env::current_dir().ok().filter(|dir| gix::discover(dir).is_ok()));
+        .or_else(|| std::env::current_dir().ok().filter(|dir| gix::discover(dir).is_ok()))
+        .map(|path| std::path::absolute(&path).unwrap_or(path));
+
+    // One DoGit at a time: if one is running, it opens the repository (or
+    // just comes forward) and this launch ends here.
+    let request = initial.clone().map_or(instance::Request::Show, instance::Request::Open);
+    let listener = match repos::settings_dir().map(|dir| instance::start(&dir, &request)) {
+        Some(instance::Start::Handed) => return Ok(()),
+        Some(instance::Start::First(listener)) => listener,
+        None => None,
+    };
 
     // macOS draws app icons on Apple's grid (a smaller tile with a shadow), so the
     // Dock gets its own version; elsewhere the tile fills the icon.
@@ -52,6 +63,6 @@ fn main() -> eframe::Result {
     };
     eframe::run_native("DoGit", options, Box::new(|cc| {
         icons::install(&cc.egui_ctx);
-        Ok(Box::new(app::DoGitApp::new(&cc.egui_ctx, initial)))
+        Ok(Box::new(app::DoGitApp::new(&cc.egui_ctx, initial, listener)))
     }))
 }

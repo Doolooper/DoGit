@@ -19,6 +19,7 @@ use crate::branches;
 use crate::diff::{self, FileChange, FileDiff, LineKind};
 use crate::file_tree::{self, TreeRow};
 use crate::git::{self, RepoData};
+use crate::instance::{Listener, Request};
 use crate::graph::{self, Graph, GraphRow, Y};
 use crate::palette::Palette;
 use crate::icons;
@@ -223,11 +224,17 @@ pub struct DoGitApp {
     quitting: bool,
     /// Ask whether closing should keep DoGit in the tray (first close).
     ask_close: bool,
+    /// Later launches of DoGit, handed over to this one. The listener is
+    /// dropped on exit, which removes its `instance.txt`.
+    instance: Option<Listener>,
+    requests: Option<std::sync::mpsc::Receiver<Request>>,
 }
 
 impl DoGitApp {
     /// Opens `initial_path`, else the last repository used, else shows the repository window.
-    pub fn new(ctx: &egui::Context, initial_path: Option<PathBuf>) -> Self {
+    pub fn new(ctx: &egui::Context, initial_path: Option<PathBuf>, instance: Option<Listener>) -> Self {
+        let wake = ctx.clone();
+        let requests = instance.as_ref().and_then(|l| l.serve(move || wake.request_repaint()));
         let config = Config::load();
         let (keymap, key_problems) = Keymap::new(&config.keys, cfg!(target_os = "macos"));
         let config_problems = config.problems.iter().cloned().chain(key_problems).collect();
@@ -272,6 +279,8 @@ impl DoGitApp {
             hidden: false,
             quitting: false,
             ask_close: false,
+            instance,
+            requests,
         };
         match initial_path {
             Some(path) => app.open(path),
@@ -900,13 +909,7 @@ impl DoGitApp {
         for command in tray.poll() {
             match command {
                 TrayCommand::Show => self.show_window(ctx),
-                TrayCommand::Open(path) => {
-                    self.show_window(ctx);
-                    let current = self.current_path.as_deref().is_some_and(|c| repos::same_path(c, &path));
-                    if !current && self.can_switch() {
-                        self.open(path);
-                    }
-                }
+                TrayCommand::Open(path) => self.open_from_outside(ctx, path),
                 TrayCommand::Fetch => {
                     if matches!(self.state, State::Ready(_))
                         && let Some(path) = self.worktree.repo_path().map(Path::to_path_buf)
@@ -916,6 +919,30 @@ impl DoGitApp {
                 }
                 TrayCommand::Quit => self.quit(ctx),
             }
+        }
+    }
+
+    /// A later launch of DoGit: come forward, and open its repository.
+    fn launch_requests(&mut self, ctx: &egui::Context) {
+        let Some(requests) = &self.requests else {
+            return;
+        };
+        let pending: Vec<Request> = requests.try_iter().collect();
+        for request in pending {
+            match request {
+                Request::Show => self.show_window(ctx),
+                Request::Open(path) => self.open_from_outside(ctx, path),
+            }
+        }
+    }
+
+    /// Show the window and open `path` (tray menu, later launch), unless it
+    /// is already open or a fetch, pull or push is running.
+    fn open_from_outside(&mut self, ctx: &egui::Context, path: PathBuf) {
+        self.show_window(ctx);
+        let current = self.current_path.as_deref().is_some_and(|c| repos::same_path(c, &path));
+        if !current && self.can_switch() {
+            self.open(path);
         }
     }
 
@@ -1382,6 +1409,12 @@ impl eframe::App for DoGitApp {
             }
         }
         self.tray_commands(ctx);
+        self.launch_requests(ctx);
+    }
+
+    /// macOS ends the process after this without returning from `main`.
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.instance = None;
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {

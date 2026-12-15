@@ -44,6 +44,7 @@ UI-free modules:
 | `src/icons.rs` | Monochrome icons: the Phosphor glyphs we use, subset at compile time and added as a text-font fallback | Yes (egui fonts only) |
 | `src/shortcuts.rs` | The configurable actions and their default keys, parsing `Cmd+Shift+F`, conflicts, exact matching, labels (`⇧⌘F` on macOS, `Ctrl+Shift+F` elsewhere) | No (egui key types only) |
 | `src/nav.rs` | The fixed list keys (arrows, Page Up/Down, Home/End, Tab): list and folder-tree moves, panes, scrolling a row into view | No (egui key types only) |
+| `src/instance.rs` | Single instance: hands a later launch's repository to the running copy over a localhost socket (tested) | No |
 | `src/tray.rs` | Tray / menu bar icon and menu (Windows, macOS): menu entries and ids (tested), events to the app, leaving the Dock while hidden on macOS | Platform only (no egui drawing) |
 | `src/branch_picker.rs` | The branch window (Ctrl+B) | Yes (egui only) |
 | `src/repo_picker.rs` | The repository window (Ctrl+O), folder picker | Yes (egui only) |
@@ -58,8 +59,8 @@ math in a UI-free module with tests, and keep `app.rs` to drawing and input.
 
 Status: ✅ done · 🔄 in progress · ⬜ not started
 
-Ideas not yet scheduled as a step (start with Windows, single
-instance and more) are in [LATER.md](LATER.md).
+Ideas not yet scheduled as a step (start with Windows, watching
+the repository and more) are in [LATER.md](LATER.md).
 
 1. ✅ **Open a repository; show branches, remotes and tags in a sidebar.**
    Path box plus Open and Reload buttons, `dogit <path>` on the command line,
@@ -430,6 +431,41 @@ instance and more) are in [LATER.md](LATER.md).
     while hidden (drop large caches after a while); auto-fetch on a timer
     with "N new commits" in the tooltip; a notice the first time the
     window hides, if the question turns out not to be enough.
+
+13. ✅ **Single instance** (from LATER.md).
+    A second launch no longer starts a second copy: it hands its
+    repository to the running one, which comes forward (from the tray or
+    menu bar too) and opens it, and the second launch exits. With no
+    repository (started from Finder, the Start menu or a folder that is
+    not a repository) the running window just comes forward.
+    How (`src/instance.rs`, no new dependency): the first copy listens on
+    a localhost TCP port and writes `port token` to `instance.txt` in the
+    settings folder (mode 600 on Unix). A later launch connects, sends
+    `DoGit <token>` and the path (made absolute against its own working
+    folder), closes its side and waits for `ok`. A wrong token is ignored.
+    A stale file (crash, port reused) costs at most 0.3 s to connect plus
+    1 s for an answer, then the new launch takes over and rewrites it. The
+    file is removed in `App::on_exit` (macOS ends the process after ⌘Q
+    without returning from `main`). The request reaches the app over a
+    channel and `request_repaint`, so it is handled in `App::logic` even
+    while hidden; it opens the repository like the tray's Open recent
+    (not while a fetch, pull or push is running).
+    Tests: 76 → 79 (wire format and token; a real handoff between two
+    starts; a stale file replaced, and removed on exit).
+    Measured on macOS (arm64, release): binary 6,224,896 → 6,242,016
+    bytes (**+17,120 bytes**). A second launch hands over and exits in
+    11 ms.
+    Checked on macOS: a second launch from a terminal in another
+    repository opened it in the running copy and exited; a second launch
+    from `/` exited and left one copy; ⌘Q removed `instance.txt`.
+    Left for later: two copies started in the same instant can both
+    become first (the last one owns the file); Windows may refuse to bring
+    the window forward from a background process (flashes the taskbar
+    button; `AllowSetForegroundWindow` in the second launch would fix it);
+    macOS: opening the app again from Finder or the Dock while it is
+    hidden in the menu bar does not show it (LaunchServices sends a reopen
+    event to the running app, which winit does not pass on); check on
+    Windows.
 
 Check timings on any repo with:
 

@@ -28,6 +28,8 @@ as they do on the command line.
 - **Tray / menu bar**: on Windows and macOS, closing the window can keep
   DoGit running in the tray (menu bar on macOS), with Show, recent
   repositories, Fetch and Quit in its menu.
+- **One window**: launching DoGit again (`dogit <path>` too) brings the
+  running copy forward and opens that repository there.
 - **Light and dark theme**, following the system by default.
 - **Small and quick**: about 6 MB as a single binary. On a 252k-commit
   repository the history loads in about 0.6 s and the app uses about
