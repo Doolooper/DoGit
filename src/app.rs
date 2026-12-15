@@ -26,6 +26,7 @@ use crate::icons;
 use crate::remote_view::RemoteView;
 use crate::repo_picker::{RepoEvent, RepoPicker};
 use crate::repos::{self, RepoList};
+use crate::autostart;
 use crate::config::{self, CloseToTray, Config, Theme};
 use crate::nav::{self, ListView, NavKeys, Pane, TreeCursor, TreeMove};
 use crate::shortcuts::{Action, Keymap, Scope};
@@ -220,6 +221,8 @@ pub struct DoGitApp {
     tray: Option<Tray>,
     /// The window is hidden in the tray.
     hidden: bool,
+    /// Frames left in which to hide the window again after a hidden start.
+    start_hidden_frames: u8,
     /// Quit asked for (tray, Quit key): let the next close through.
     quitting: bool,
     /// Ask whether closing should keep DoGit in the tray (first close).
@@ -228,11 +231,14 @@ pub struct DoGitApp {
     /// dropped on exit, which removes its `instance.txt`.
     instance: Option<Listener>,
     requests: Option<std::sync::mpsc::Receiver<Request>>,
+    /// Start at sign-in: `None` until the check started in `new` is done.
+    sign_in: Option<bool>,
+    sign_in_check: Option<std::thread::JoinHandle<bool>>,
 }
 
 impl DoGitApp {
     /// Opens `initial_path`, else the last repository used, else shows the repository window.
-    pub fn new(ctx: &egui::Context, initial_path: Option<PathBuf>, instance: Option<Listener>) -> Self {
+    pub fn new(ctx: &egui::Context, initial_path: Option<PathBuf>, instance: Option<Listener>, hidden: bool) -> Self {
         tray::watch_reopen(ctx);
         let wake = ctx.clone();
         let requests = instance.as_ref().and_then(|l| l.serve(move || wake.request_repaint()));
@@ -278,14 +284,26 @@ impl DoGitApp {
             pending_nav: Default::default(),
             tray: Tray::new(ctx),
             hidden: false,
+            start_hidden_frames: 0,
             quitting: false,
             ask_close: false,
             instance,
             requests,
+            sign_in: None,
+            // Off the main thread: on Windows it runs reg.exe.
+            sign_in_check: autostart::supported().then(|| std::thread::spawn(autostart::refresh)),
         };
         match initial_path {
             Some(path) => app.open(path),
             None => app.repo_picker.open(None),
+        }
+        // Started at sign-in: stay in the tray; with no tray, show the window after all.
+        if hidden {
+            app.hidden = true;
+            app.start_hidden_frames = 2;
+            if app.tray.is_none() {
+                app.show_window(ctx);
+            }
         }
         app
     }
@@ -857,6 +875,10 @@ impl DoGitApp {
         let mut open_shortcuts = false;
         let mut open_file = false;
         let mut keep_in_tray = self.config.close_to_tray == CloseToTray::Yes;
+        if self.sign_in_check.as_ref().is_some_and(|check| check.is_finished()) {
+            self.sign_in = self.sign_in_check.take().and_then(|check| check.join().ok());
+        }
+        let mut sign_in = self.sign_in.unwrap_or(false);
         let has_tray = self.tray.is_some();
         let problems = self.config_problems.len();
         let text = if problems > 0 { format!("{} {problems}", icons::SETTINGS) } else { icons::SETTINGS.to_string() };
@@ -868,6 +890,10 @@ impl DoGitApp {
             if has_tray {
                 ui.separator();
                 ui.checkbox(&mut keep_in_tray, format!("Keep running in the {} when closed", tray::place()));
+                if autostart::supported() {
+                    ui.add_enabled(self.sign_in.is_some(), egui::Checkbox::new(&mut sign_in, autostart::label()))
+                        .on_hover_text(format!("Start DoGit in the {} when you sign in, without opening a window", tray::place()));
+                }
             }
             ui.separator();
             let label = self.keymap.tip(&format!("{} Keyboard shortcuts", icons::KEYBOARD), Action::Shortcuts);
@@ -891,6 +917,12 @@ impl DoGitApp {
         }
         if open_file {
             self.open_config_file();
+        }
+        if self.sign_in.is_some_and(|on| on != sign_in) {
+            match autostart::set(sign_in) {
+                Ok(()) => self.sign_in = Some(sign_in),
+                Err(err) => self.config_problems.push(format!("Could not change {}: {err}", autostart::label())),
+            }
         }
         if has_tray && keep_in_tray != (self.config.close_to_tray == CloseToTray::Yes) {
             self.config.set_close_to_tray(if keep_in_tray { CloseToTray::Yes } else { CloseToTray::No });
@@ -1429,6 +1461,15 @@ impl eframe::App for DoGitApp {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        // Started hidden (at sign-in): eframe shows the window after its first
+        // frame anyway, so hide it again on the first two frames.
+        if self.start_hidden_frames > 0 {
+            self.start_hidden_frames -= 1;
+            if self.hidden {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+                ctx.request_repaint();
+            }
+        }
         self.poll_loading(&ctx);
         self.poll_reloading(&ctx);
         self.sync_changes(&ctx);

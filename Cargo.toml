@@ -37,6 +37,9 @@ tray-icon = { version = "0.28.0", default-features = false }
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6.5"
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSApplication", "NSResponder", "NSRunningApplication"] }
+# Started at login (`--hidden`): set the activation policy before the app
+# launches, so no Dock icon flashes. The same winit eframe uses.
+winit = { version = "0.30.13", default-features = false }
 
 # Small, fast release binary.
 [profile.release]

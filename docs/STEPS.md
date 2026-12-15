@@ -44,6 +44,7 @@ UI-free modules:
 | `src/icons.rs` | Monochrome icons: the Phosphor glyphs we use, subset at compile time and added as a text-font fallback | Yes (egui fonts only) |
 | `src/shortcuts.rs` | The configurable actions and their default keys, parsing `Cmd+Shift+F`, conflicts, exact matching, labels (`⇧⌘F` on macOS, `Ctrl+Shift+F` elsewhere) | No (egui key types only) |
 | `src/nav.rs` | The fixed list keys (arrows, Page Up/Down, Home/End, Tab): list and folder-tree moves, panes, scrolling a row into view | No (egui key types only) |
+| `src/autostart.rs` | Start at sign-in: macOS LaunchAgent, Windows Run value via `reg.exe`; their text formats (tested) | No |
 | `src/instance.rs` | Single instance: hands a later launch's repository to the running copy over a localhost socket (tested) | No |
 | `src/tray.rs` | Tray / menu bar icon and menu (Windows, macOS): menu entries and ids (tested), events to the app, leaving the Dock while hidden on macOS | Platform only (no egui drawing) |
 | `src/branch_picker.rs` | The branch window (Ctrl+B) | Yes (egui only) |
@@ -59,8 +60,8 @@ math in a UI-free module with tests, and keep `app.rs` to drawing and input.
 
 Status: ✅ done · 🔄 in progress · ⬜ not started
 
-Ideas not yet scheduled as a step (start with Windows, watching
-the repository and more) are in [LATER.md](LATER.md).
+Ideas not yet scheduled as a step (watching the repository, a commit
+context menu, stash and more) are in [LATER.md](LATER.md).
 
 1. ✅ **Open a repository; show branches, remotes and tags in a sidebar.**
    Path box plus Open and Reload buttons, `dogit <path>` on the command line,
@@ -481,6 +482,45 @@ the repository and more) are in [LATER.md](LATER.md).
     Checked on macOS, twice: close hid the window and left the Dock
     (same process), `open DoGit.app` brought it back on screen and into
     the Dock.
+
+14. ✅ **Start at sign-in** (from LATER.md, "Start with Windows").
+    A checkbox in the gear menu, "Open at login" on macOS and "Start with
+    Windows" on Windows, under the tray checkbox. DoGit then starts at
+    sign-in hidden in the menu bar or tray (`--hidden`), with the last
+    repository loaded, ready to show. Linux is not offered (no tray).
+    How (`src/autostart.rs`, no new crate): the system's own entry is the
+    setting, so nothing goes into `config.toml`.
+    - macOS: a LaunchAgent, `~/Library/LaunchAgents/io.github.doolooper.dogit.plist`
+      (this executable with `--hidden`, `RunAtLoad`, Aqua sessions only).
+      launchd reads it at the next sign-in; writing it starts nothing now.
+      Not the `auto-launch` crate: its macOS login items go through
+      AppleScript, which asks for permission to control System Events.
+      macOS shows its own "Background item added" notice.
+    - Windows: the value `DoGit` under `HKCU\…\CurrentVersion\Run`, set,
+      read and removed with `reg.exe` (no console window), the way `git` is run.
+    - The checkbox reads the entry on a thread at startup (on Windows
+      that runs `reg.exe`). If the entry points at another path (DoGit was
+      moved or reinstalled), it is pointed at this one.
+    - `--hidden`: the window is built invisible. eframe shows it after the
+      first frame anyway (to avoid a white flash), so `ui` hides it again
+      on the first two frames. Doing that on every frame while hidden
+      kept eframe painting (5–7% CPU, its visibility info goes stale);
+      bounded to two frames, a hidden start idles at 0.0% CPU, as a
+      window closed to the menu bar does (0.1%). On macOS the event loop
+      starts with the accessory activation policy, so no Dock icon flashes
+      (`winit` listed for macOS, the version eframe already uses, for
+      `EventLoopBuilderExtMacOS`). With no tray, the window is shown after all.
+    Tests: 79 → 82 (LaunchAgent text and reading it back, `plutil -lint`
+    on macOS; the Run value and `reg query` output).
+    Measured on macOS (arm64, release): binary 6,242,016 → 6,242,064
+    bytes (+48).
+    Checked on macOS: started with `--hidden`, DoGit stayed out of the
+    Dock with no window on screen at 0.0% CPU; opening it again showed the
+    window, drawn and with the last repository loaded.
+    Left for later: tick the checkbox and sign in again on macOS (the
+    menu could not be opened from the test tool); everything on Windows
+    (not built there: no Windows target here); a second `--hidden` launch
+    while DoGit runs brings the window forward instead of doing nothing.
 
 Check timings on any repo with:
 

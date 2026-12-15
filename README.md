@@ -30,6 +30,8 @@ as they do on the command line.
   repositories, Fetch and Quit in its menu.
 - **One window**: launching DoGit again (`dogit <path>` too) brings the
   running copy forward and opens that repository there.
+- **Start at sign-in** (Windows, macOS): a checkbox in the settings menu
+  starts DoGit hidden in the tray or menu bar when you sign in.
 - **Light and dark theme**, following the system by default.
 - **Small and quick**: about 6 MB as a single binary. On a 252k-commit
   repository the history loads in about 0.6 s and the app uses about

@@ -2,6 +2,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
+mod autostart;
 mod badge_view;
 mod badges;
 mod config;
@@ -30,9 +31,13 @@ use std::path::PathBuf;
 
 fn main() -> eframe::Result {
     // `dogit [path]` opens that repository; with no argument, the current folder if it is one,
-    // otherwise the app reopens the last repository used.
-    let initial = std::env::args_os()
-        .nth(1)
+    // otherwise the app reopens the last repository used. `--hidden` (start at sign-in)
+    // starts in the menu bar or tray without a window.
+    let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+    let hidden = args.iter().any(|arg| arg == autostart::HIDDEN_ARG);
+    let initial = args
+        .into_iter()
+        .find(|arg| arg != autostart::HIDDEN_ARG)
         .map(PathBuf::from)
         .or_else(|| std::env::current_dir().ok().filter(|dir| gix::discover(dir).is_ok()))
         .map(|path| std::path::absolute(&path).unwrap_or(path));
@@ -53,16 +58,26 @@ fn main() -> eframe::Result {
     #[cfg(not(target_os = "macos"))]
     const APP_ICON: &[u8] = include_bytes!("../assets/icon/icon-256.png");
 
-    let options = eframe::NativeOptions {
+    #[allow(unused_mut)]
+    let mut options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
+            .with_visible(!hidden)
             .with_title("DoGit")
             .with_inner_size([1280.0, 800.0])
             .with_min_inner_size([640.0, 400.0])
             .with_icon(std::sync::Arc::new(eframe::icon_data::from_png_bytes(APP_ICON).expect("bundled icon is a valid PNG"))),
         ..Default::default()
     };
+    // Hidden at login: out of the Dock from the start, as while hidden later.
+    #[cfg(target_os = "macos")]
+    if hidden {
+        options.event_loop_builder = Some(Box::new(|builder| {
+            use winit::platform::macos::{ActivationPolicy, EventLoopBuilderExtMacOS};
+            builder.with_activation_policy(ActivationPolicy::Accessory);
+        }));
+    }
     eframe::run_native("DoGit", options, Box::new(|cc| {
         icons::install(&cc.egui_ctx);
-        Ok(Box::new(app::DoGitApp::new(&cc.egui_ctx, initial, listener)))
+        Ok(Box::new(app::DoGitApp::new(&cc.egui_ctx, initial, listener, hidden)))
     }))
 }
