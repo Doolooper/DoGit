@@ -92,6 +92,12 @@ closed** (the `close_to_tray` line below) and **Open at login** (macOS) /
 **Start with Windows**, which is kept by the system itself (a LaunchAgent
 on macOS, the `Run` registry key on Windows), not in this file.
 
+Failed git commands, repositories that fail to load and crashes are
+written, with the time (UTC), to `dogit.log` in DoGit's settings folder
+(`~/Library/Application Support/DoGit` on macOS, `%APPDATA%\DoGit` on
+Windows, `~/.config/dogit` on Linux). **Open log folder** in the settings
+menu shows it, for reporting a problem after its message is gone.
+
 ```toml
 [general]
 theme = "system"        # "system", "light" or "dark"

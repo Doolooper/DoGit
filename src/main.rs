@@ -12,6 +12,7 @@ mod branch_picker;
 mod branches;
 mod commit_ops;
 mod diff;
+mod errlog;
 mod file_history;
 mod file_tree;
 mod fuzzy;
@@ -57,6 +58,9 @@ fn main() -> eframe::Result {
         Some(instance::Start::First(listener)) => listener,
         None => None,
     };
+    if let Some(dir) = repos::settings_dir() {
+        errlog::init(&dir);
+    }
 
     // macOS draws app icons on Apple's grid (a smaller tile with a shadow), so the
     // Dock gets its own version; elsewhere the tile fills the icon.

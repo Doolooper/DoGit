@@ -142,6 +142,7 @@ pub fn run_streaming(repo: &Path, args: &[&str], progress: &Sender<String>, canc
     let messages: Vec<String> = messages.into_iter().filter(|m| parse_percent(m).is_none()).collect();
     if !status.success() {
         let text = if messages.is_empty() { stdout.trim().to_string() } else { messages.join("\n") };
+        crate::errlog::git_failed(repo, args, &text);
         bail!("git {} failed: {}", args.first().unwrap_or(&""), text);
     }
     let mut summary = messages;

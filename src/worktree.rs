@@ -73,12 +73,31 @@ impl WorkingStatus {
 }
 
 /// Run `git -C <repo> <args>`, feeding `stdin` if given, and return stdout.
-/// Fails with git's own error text when git exits with an error.
+/// Fails with git's own error text when git exits with an error, which also
+/// goes to the error log.
 pub fn run_git(repo: &Path, args: &[&str], stdin: Option<&[u8]>) -> Result<String> {
+    run_git_logged(repo, args, stdin, true)
+}
+
+/// `run_git` for a question whose "no" is a normal answer (does HEAD
+/// exist?): a failure is not logged.
+pub fn probe_git(repo: &Path, args: &[&str]) -> Result<String> {
+    run_git_logged(repo, args, None, false)
+}
+
+fn run_git_logged(repo: &Path, args: &[&str], stdin: Option<&[u8]>, log: bool) -> Result<String> {
     let mut command = git_command(repo, args);
     command.stdin(if stdin.is_some() { Stdio::piped() } else { Stdio::null() });
 
-    let mut child = command.spawn().context("could not start git; is it installed and on PATH?")?;
+    let mut child = match command.spawn() {
+        Ok(child) => child,
+        Err(err) => {
+            if log {
+                crate::errlog::git_failed(repo, args, &format!("could not start git: {err}"));
+            }
+            return Err(err).context("could not start git; is it installed and on PATH?");
+        }
+    };
     if let Some(input) = stdin {
         // Write on another thread so a large input can't deadlock against git's output.
         let mut pipe = child.stdin.take().expect("stdin is piped");
@@ -92,6 +111,9 @@ pub fn run_git(repo: &Path, args: &[&str], stdin: Option<&[u8]>) -> Result<Strin
         let stderr = String::from_utf8_lossy(&output.stderr);
         let stdout = String::from_utf8_lossy(&output.stdout);
         let message = if stderr.trim().is_empty() { stdout.trim() } else { stderr.trim() };
+        if log {
+            crate::errlog::git_failed(repo, args, message);
+        }
         bail!("git {} failed: {}", args.first().unwrap_or(&""), message);
     }
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
@@ -284,7 +306,7 @@ pub fn commit(repo: &Path, message: &str) -> Result<String> {
 }
 
 fn has_head(repo: &Path) -> bool {
-    run_git(repo, &["rev-parse", "--verify", "-q", "HEAD"], None).is_ok()
+    probe_git(repo, &["rev-parse", "--verify", "-q", "HEAD"]).is_ok()
 }
 
 /// Diff of one working-copy entry: HEAD → index when `staged`, otherwise

@@ -22,7 +22,7 @@ decision changes.
 | Fetch / Pull / Push | Unchanged from step 5 | Unchanged |
 | Status text | Load time and commit count, or the error | — |
 | Current branch only | Right end, History mode only | Toggles the single-line history (section 7) |
-| ⚙ Settings | Far right; shows a count when `config.toml` has problems | Theme; keep running in the tray / menu bar when closed and start at sign-in (Windows, macOS, section 11); Keyboard shortcuts (**F1**); Edit config file |
+| ⚙ Settings | Far right; shows a count when `config.toml` has problems | Theme; keep running in the tray / menu bar when closed and start at sign-in (Windows, macOS, section 11); Keyboard shortcuts (**F1**); Edit config file; Open log folder (step 21) |
 
 Icons are Phosphor glyphs, subset into the binary at compile time (step 9
 in `STEPS.md`). Keys are shown as on each system (**⌘O** on macOS,

@@ -207,6 +207,7 @@ impl<K, T: Send + 'static> Job<K, T> {
                 Ok(Err(err)) => self.state = JobState::Failed(format!("{err:#}")),
                 Err(std::sync::mpsc::TryRecvError::Empty) => ctx.request_repaint_after(Duration::from_millis(30)),
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    crate::errlog::error("background work", "stopped unexpectedly");
                     self.state = JobState::Failed("background work stopped unexpectedly".into());
                 }
             }
@@ -656,6 +657,12 @@ impl DoGitApp {
     }
 
     fn poll_reloading(&mut self, ctx: &egui::Context) {
+        // Says which repository could not be read, for the error log.
+        let path = self.current_path.as_ref().map(|p| p.display().to_string()).unwrap_or_default();
+        let load_failed = |message: String| {
+            crate::errlog::error(&format!("loading {path}"), &message);
+            State::Failed(message)
+        };
         let Some(rx) = &self.reloading else {
             return;
         };
@@ -664,27 +671,32 @@ impl DoGitApp {
                 self.reloading = None;
                 match result {
                     Ok(loaded) => self.finish_load(ctx, loaded),
-                    Err(err) => self.state = State::Failed(format!("{err:#}")),
+                    Err(err) => self.state = load_failed(format!("{err:#}")),
                 }
             }
             Err(std::sync::mpsc::TryRecvError::Empty) => ctx.request_repaint_after(Duration::from_millis(50)),
             Err(std::sync::mpsc::TryRecvError::Disconnected) => {
                 self.reloading = None;
-                self.state = State::Failed("reloading stopped unexpectedly".into());
+                self.state = load_failed("reloading stopped unexpectedly".into());
             }
         }
     }
 
     fn poll_loading(&mut self, ctx: &egui::Context) {
+        let path = self.current_path.as_ref().map(|p| p.display().to_string()).unwrap_or_default();
+        let load_failed = |message: String| {
+            crate::errlog::error(&format!("loading {path}"), &message);
+            State::Failed(message)
+        };
         if let State::Loading { rx, .. } = &self.state {
             match rx.try_recv() {
                 Ok(Ok(loaded)) => self.finish_load(ctx, loaded),
-                Ok(Err(err)) => self.state = State::Failed(format!("{err:#}")),
+                Ok(Err(err)) => self.state = load_failed(format!("{err:#}")),
                 Err(std::sync::mpsc::TryRecvError::Empty) => {
                     ctx.request_repaint_after(Duration::from_millis(50));
                 }
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                    self.state = State::Failed("loading stopped unexpectedly".into());
+                    self.state = load_failed("loading stopped unexpectedly".into());
                 }
             }
         }
@@ -1311,6 +1323,7 @@ impl DoGitApp {
         let mut theme = self.config.theme;
         let mut open_shortcuts = false;
         let mut open_file = false;
+        let mut open_log = false;
         let mut keep_in_tray = self.config.close_to_tray == CloseToTray::Yes;
         if self.sign_in_check.as_ref().is_some_and(|check| check.is_finished()) {
             self.sign_in = self.sign_in_check.take().and_then(|check| check.join().ok());
@@ -1336,7 +1349,11 @@ impl DoGitApp {
             let label = self.keymap.tip(&format!("{} Keyboard shortcuts", icons::KEYBOARD), Action::Shortcuts);
             open_shortcuts = ui.button(label).clicked();
             open_file = ui.button("Edit config file").on_hover_text(self.config_path_text()).clicked();
-            if open_shortcuts || open_file {
+            if let Some(dir) = crate::errlog::folder() {
+                let tip = format!("Failed git commands, load failures and crashes are written to {}", dir.join(crate::errlog::FILE).display());
+                open_log = ui.button("Open log folder").on_hover_text(tip).clicked();
+            }
+            if open_shortcuts || open_file || open_log {
                 ui.close();
             }
             if problems > 0 {
@@ -1354,6 +1371,9 @@ impl DoGitApp {
         }
         if open_file {
             self.open_config_file();
+        }
+        if open_log && let Err(err) = crate::errlog::open_folder() {
+            self.commit_result = Some(Err(format!("Could not open the log folder: {err}")));
         }
         if self.sign_in.is_some_and(|on| on != sign_in) {
             match autostart::set(sign_in) {

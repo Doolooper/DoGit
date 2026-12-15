@@ -20,9 +20,3 @@ step's "Still to do" / "Left for later" list in STEPS.md.
   it), and a tarball or AppImage.
 - All: the version in an About box, and an optional "new version
   available" check. CI could build these artefacts.
-
-### 2. Error log
-
-Write errors (failed git commands, load failures, panics) with
-timestamps to a log file next to `repos.txt`, with "Open log folder" in
-settings, so problems can be reported after the toast is gone.

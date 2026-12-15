@@ -49,6 +49,7 @@ UI-free modules:
 | `src/icons.rs` | Monochrome icons: the Phosphor glyphs we use, subset at compile time and added as a text-font fallback | Yes (egui fonts only) |
 | `src/shortcuts.rs` | The configurable actions and their default keys, parsing `Cmd+Shift+F`, conflicts, exact matching, labels (`⇧⌘F` on macOS, `Ctrl+Shift+F` elsewhere) | No (egui key types only) |
 | `src/nav.rs` | The fixed list keys (arrows, Page Up/Down, Home/End, Tab): list and folder-tree moves, panes, scrolling a row into view | No (egui key types only) |
+| `src/errlog.rs` | The error log: failed git commands, load failures and panics appended to `dogit.log` with the time, moved aside past 1 MB (tested) | No |
 | `src/file_history.rs` | One file's commits across renames (`git log --follow`) and its blame (`git blame --porcelain`), parsed (tested) | No |
 | `src/blame_view.rs` | Draws a file's blame beside the history | Yes (egui only) |
 | `src/conflicts.rs` | A merge, cherry-pick, revert or rebase in progress (gix), conflict kinds, take a side, mark resolved, continue, abort, merge tool (tested) | No |
@@ -73,8 +74,8 @@ math in a UI-free module with tests, and keep `app.rs` to drawing and input.
 
 Status: ✅ done · 🔄 in progress · ⬜ not started
 
-Ideas not yet scheduled as a step (packaging and updates, an error log)
-are in [LATER.md](LATER.md).
+Ideas not yet scheduled as a step (packaging and updates) are in
+[LATER.md](LATER.md).
 
 1. ✅ **Open a repository; show branches, remotes and tags in a sidebar.**
    Path box plus Open and Reload buttons, `dogit <path>` on the command line,
@@ -793,6 +794,42 @@ are in [LATER.md](LATER.md).
     Left for later: blame of the working copy (Changes); history of a
     folder; keyboard for the blame; showing only the followed file's
     changes in a commit's files.
+
+21. ✅ **Error log** (from LATER.md).
+    - Failed git commands (the command, the repository and git's message),
+      repositories that fail to load, background work that stops, and
+      panics are appended to `dogit.log` in the settings folder, next to
+      `repos.txt`, each with the time:
+      ```
+      2026-12-15 02:56:12 UTC  git fetch --all --prune --progress (in /path/to/repo)
+          fatal: '/path/to/remote' does not appear to be a git repository
+          fatal: Could not read from remote repository.
+      ```
+    - Past 1 MB the file moves to `dogit.old.log` and a new one starts,
+      so at most about 2 MB are kept.
+    - **Open log folder** in the settings menu shows the folder (its tooltip
+      names the file).
+    - Questions whose "no" is a normal answer (does HEAD exist, is the
+      stash still there) use `worktree::probe_git` and are not logged.
+    How: `src/errlog.rs` (UI-free) holds the file's path once `main` calls
+    `errlog::init` (only the first DoGit; a second launch hands over and
+    ends), and sets a panic hook that logs, then runs the usual one.
+    `worktree::run_git` and `remote::run_streaming` log on failure;
+    `app.rs` logs load failures. Tests never call `init`, so they write
+    nothing.
+    Times are in UTC: local time would come from
+    `gix::date::Time::now_local_or_utc`, whose jiff time zone lookup
+    measured +198,816 bytes (+116,000 for jiff's UTC clock alone), against
+    +32 for the standard clock.
+    Tests: 102 → 105 (entry format and time zones, command quoting, the
+    1 MB move).
+    Measured on macOS (arm64, release): binary 6,475,808 → 6,475,840
+    bytes (+32).
+    Checked on macOS: a Fetch from a repository whose remote does not
+    exist wrote the entry above; Open log folder opened it in Finder.
+    Not tried: a panic or a failed load in the app.
+    Left for later: a "Show log" view inside DoGit; logging the toasts of
+    actions that fail without running git.
 
 Check timings on any repo with:
 

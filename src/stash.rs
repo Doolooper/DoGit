@@ -169,7 +169,7 @@ impl StashOp {
 /// `id`: another tool may have stashed or dropped since the list was read.
 pub fn run(repo: &Path, op: StashOp, index: usize, id: ObjectId) -> Result<()> {
     let name = format!("stash@{{{index}}}");
-    let now = run_git(repo, &["rev-parse", "--verify", "--quiet", &name], None).unwrap_or_default();
+    let now = crate::worktree::probe_git(repo, &["rev-parse", "--verify", "--quiet", &name]).unwrap_or_default();
     if ObjectId::from_hex(now.trim().as_bytes()).ok() != Some(id) {
         bail!("The stash list changed; nothing was done. Look at it again.");
     }
