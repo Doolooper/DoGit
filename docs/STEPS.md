@@ -1149,8 +1149,13 @@ UI work (steps 23–25) is closed for now.
     dependency is not checked offline). Sizes: installer 4,693,844 bytes,
     zip 3,717,390 bytes (the .exe is 7,455,232). Not tried by hand: the
     wizard, "Open in DoGit" in Explorer, an upgrade over a running DoGit,
-    `/ALLUSERS`, signing (no certificate yet), the winget pull request
-    (needs the first tag and `WINGET_TOKEN`).
+    `/ALLUSERS`, signing (no certificate yet).
+    **Released as v0.1.0** (run 49567611622, from b25ab84): the GitHub
+    Release has the installer (4,693,721 bytes), the zip (3,717,391) and
+    `SHA256SUMS.txt`; wingetcreate opened
+    microsoft/winget-pkgs#507211 for `Doolooper.DoGit` 0.1.0. The token
+    now reaches wingetcreate in `WINGET_CREATE_GITHUB_TOKEN` rather than
+    on its command line, which it warned could be logged.
     Left for later: a code-signing certificate (until then SmartScreen
     warns on first run; Azure Trusted Signing would need its own sign
     step); an ARM64 build (x64 runs emulated there); a top-level Windows

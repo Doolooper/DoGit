@@ -170,7 +170,10 @@ jobs:
 
       - name: winget pull request
         if: github.ref_type == 'tag' && env.WINGET_TOKEN != ''
+        env:
+          # wingetcreate reads the token from here; on its command line it could be logged.
+          WINGET_CREATE_GITHUB_TOKEN: ${{ secrets.WINGET_TOKEN }}
         run: |
           Invoke-WebRequest https://aka.ms/wingetcreate/latest -OutFile "$env:RUNNER_TEMP\wingetcreate.exe"
-          & "$env:RUNNER_TEMP\wingetcreate.exe" submit --token $env:WINGET_TOKEN --prtitle "New version: Doolooper.DoGit version $env:VERSION" "target\installer\winget\manifests\d\Doolooper\DoGit\$env:VERSION"
+          & "$env:RUNNER_TEMP\wingetcreate.exe" submit --prtitle "New version: Doolooper.DoGit version $env:VERSION" "target\installer\winget\manifests\d\Doolooper\DoGit\$env:VERSION"
           if ($LASTEXITCODE) { throw "wingetcreate submit failed" }
