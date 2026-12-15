@@ -20,6 +20,19 @@ Still open, to decide:
   lanes), with the contrast rules checked on the user's colours.
 - macOS: follow the system's "double-click a window's title bar" setting
   (minimise or do nothing) instead of always zooming.
+- Fonts: choose the UI font and the code font (diffs, blame, hashes) in
+  `config.toml`, and a code size of its own, apart from zoom. Loading a
+  font file by path costs no binary size. eframe's `system_fonts` feature
+  is already on: check whether it can find an installed font by name
+  before adding a crate such as `font-kit`, and measure the size if one
+  is needed. Keep the embedded fonts as the fallback (missing file,
+  missing glyphs), and keep the row heights right at any font size.
+- Theme presets: a few built-in themes besides Light and Dark, such as a
+  warm paper-like light and a dimmed dark, picked in the settings menu
+  next to the theme. Each is one more `Palette` plus its egui `Visuals`
+  and must pass the same contrast tests. This covers most of what people
+  want from custom colours, and the colours can't come out unreadable.
+  The accent colour still applies on top.
 
 ### 2. Profiling after steps 17–23
 
