@@ -91,11 +91,15 @@ pub fn commit_changes(repo: &gix::Repository, commit: ObjectId) -> Result<Vec<Fi
         Some(parent) => Some(repo.find_commit(parent)?.tree()?),
         None => None,
     };
-    let changes = repo.diff_tree_to_tree(old_tree.as_ref(), Some(&new_tree), None)?;
-
-    let mut files: Vec<FileChange> = changes.into_iter().filter_map(file_change).collect();
+    let mut files = tree_changes(repo, old_tree.as_ref(), &new_tree)?;
     files.sort_by(|a, b| a.path.cmp(&b.path));
     Ok(files)
+}
+
+/// Files that differ between two trees (`None`: an empty tree), unsorted.
+pub fn tree_changes(repo: &gix::Repository, old: Option<&gix::Tree<'_>>, new: &gix::Tree<'_>) -> Result<Vec<FileChange>> {
+    let changes = repo.diff_tree_to_tree(old, Some(new), None)?;
+    Ok(changes.into_iter().filter_map(file_change).collect())
 }
 
 fn file_change(change: ChangeDetached) -> Option<FileChange> {

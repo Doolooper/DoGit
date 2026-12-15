@@ -18,7 +18,7 @@ decision changes.
 | Repository button | Folder name of the open repository; full path on hover. "Open a repository" when none is open | Opens the repository window. **Ctrl+O** |
 | Branch button | Current branch, or `detached at 1a2b3c4d`. Hidden until a repository is loaded | Opens the branch window. **Ctrl+B** |
 | 🔄 | Reload icon, "Reload (F5)" on hover | Reloads history and status. **F5** |
-| History / Changes | Two-way switch; Changes shows the number of changed files, nothing when clean | Switches the mode (section 8). **Ctrl+1** / **Ctrl+2** |
+| History / Changes / Stashes | Three-way switch; Changes shows the number of changed files and Stashes the number of stashes, nothing when none | Switches the mode (section 8). **Ctrl+1** / **Ctrl+2** / **Ctrl+3** |
 | Fetch / Pull / Push | Unchanged from step 5 | Unchanged |
 | Status text | Load time and commit count, or the error | — |
 | Current branch only | Right end, History mode only | Toggles the single-line history (section 7) |
@@ -422,9 +422,10 @@ Items ending in … open a dialog first: a name (branch, tag) or a yes
 disabled; all git items are disabled while git runs. Progress and the
 result show in the toolbar, before the commit count.
 
-## 8. History and Changes modes
+## 8. History, Changes and Stashes modes
 
-The window has two modes, switched in the toolbar (**Ctrl+1** / **Ctrl+2**).
+The window has three modes, switched in the toolbar (**Ctrl+1** / **Ctrl+2**
+/ **Ctrl+3**; Stashes came with step 18).
 The "Uncommitted changes" row above the history is gone: the working copy
 has its own mode instead.
 
@@ -468,6 +469,29 @@ commit diff at the bottom, as before.
 - The app starts in History. The mode is kept when switching repository or
   branch, and after a commit, so the emptied list is visible. "Show in
   history" from the branch window switches to History.
+
+**Stashes** looks like History, with stashes in place of commits:
+
+```
+┌─ Stashes ──────────────────────────────────┬─ Stash ───────────────┐
+│ [Stash changes…]  ✓ Stashed                 │ half-done edit        │
+│ 0 WIP on 1a2b3c4 Fix it   main  2 h  9f8e…  │ stash@{1} · on main   │
+│ 1 half-done edit          main  1 d  c207…  │ c207167f              │
+│                                             │ [Apply] [Pop] [Drop…] │
+├─ Diff ──────────────────────────────────────┤ Files 1               │
+│ M a.txt  +1 −1                              │  M a.txt              │
+└─────────────────────────────────────────────┴───────────────────────┘
+```
+
+- The list: index, title (the message, or "WIP on <commit>" for none),
+  branch, age, short hash. Click or arrow keys select; right-click gives
+  Apply, Pop, Drop….
+- "Stash changes…" asks for an optional message and what to take: changes
+  to tracked files, also untracked files, or only staged changes.
+- Drop asks first; Apply and Pop run at once. The result or git's error
+  shows next to "Stash changes…" until clicked.
+- The right and bottom panels keep History's sizes.
+- Opening another repository goes back to History.
 - Switching to Changes refreshes the status.
 
 ## 9. Commit details

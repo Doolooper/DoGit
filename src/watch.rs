@@ -30,17 +30,19 @@ pub struct Changes {
     pub history: bool,
     /// The index changed: re-read the working-copy status.
     pub status: bool,
+    /// `refs/stash` moved: re-read the stash list (and the status).
+    pub stash: bool,
 }
 
 impl Changes {
-    const BOTH: Changes = Changes { history: true, status: true };
+    const BOTH: Changes = Changes { history: true, status: true, stash: false };
 
     fn any(self) -> bool {
-        self.history || self.status
+        self.history || self.status || self.stash
     }
 
     fn or(self, other: Changes) -> Changes {
-        Changes { history: self.history || other.history, status: self.status || other.status }
+        Changes { history: self.history || other.history, status: self.status || other.status, stash: self.stash || other.stash }
     }
 }
 
@@ -72,10 +74,13 @@ fn classify(path: &Path, dirs: &GitDirs) -> Changes {
         return Changes::default(); // the rename to the real name follows
     }
     let refs = dirs.common_dir.join("refs");
-    if path == dirs.git_dir.join("HEAD") || path == dirs.common_dir.join("packed-refs") || path.starts_with(&refs) {
+    if path == refs.join("stash") {
+        // Stashes are not in the history; stashing does change the working copy.
+        Changes { history: false, status: true, stash: true }
+    } else if path == dirs.git_dir.join("HEAD") || path == dirs.common_dir.join("packed-refs") || path.starts_with(&refs) {
         Changes::BOTH
     } else if path == dirs.git_dir.join("index") {
-        Changes { history: false, status: true }
+        Changes { history: false, status: true, stash: false }
     } else {
         Changes::default() // objects, logs, FETCH_HEAD, COMMIT_EDITMSG, ...
     }
@@ -194,13 +199,14 @@ mod tests {
     fn classifies_git_files() {
         let d = dirs("/r/.git", "/r/.git");
         let history = Changes::BOTH;
-        let status = Changes { history: false, status: true };
+        let status = Changes { history: false, status: true, stash: false };
         let none = Changes::default();
         assert_eq!(classify(Path::new("/r/.git/HEAD"), &d), history);
         assert_eq!(classify(Path::new("/r/.git/packed-refs"), &d), history);
         assert_eq!(classify(Path::new("/r/.git/refs/heads/feature/x"), &d), history);
         assert_eq!(classify(Path::new("/r/.git/refs/remotes/origin/main"), &d), history);
         assert_eq!(classify(Path::new("/r/.git/index"), &d), status);
+        assert_eq!(classify(Path::new("/r/.git/refs/stash"), &d), Changes { history: false, status: true, stash: true });
         assert_eq!(classify(Path::new("/r/.git/index.lock"), &d), none);
         assert_eq!(classify(Path::new("/r/.git/refs/heads/main.lock"), &d), none);
         assert_eq!(classify(Path::new("/r/.git/FETCH_HEAD"), &d), none);
@@ -223,7 +229,7 @@ mod tests {
     fn waits_for_quiet_and_for_the_app() {
         let start = Instant::now();
         let ms = |n| start + Duration::from_millis(n);
-        let status = Changes { history: false, status: true };
+        let status = Changes { history: false, status: true, stash: false };
         let mut p = Pending::default();
         assert_eq!(p.take(ms(0), true), Poll::Idle);
         p.note(Changes::default(), ms(0));

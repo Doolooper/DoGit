@@ -49,6 +49,8 @@ UI-free modules:
 | `src/icons.rs` | Monochrome icons: the Phosphor glyphs we use, subset at compile time and added as a text-font fallback | Yes (egui fonts only) |
 | `src/shortcuts.rs` | The configurable actions and their default keys, parsing `Cmd+Shift+F`, conflicts, exact matching, labels (`⇧⌘F` on macOS, `Ctrl+Shift+F` elsewhere) | No (egui key types only) |
 | `src/nav.rs` | The fixed list keys (arrows, Page Up/Down, Home/End, Tab): list and folder-tree moves, panes, scrolling a row into view | No (egui key types only) |
+| `src/stash.rs` | Stash list from the `refs/stash` reflog, a stash's files, `git stash push/apply/pop/drop` (tested) | No |
+| `src/stash_view.rs` | The Stashes mode: list, details, files, diff and dialogs | Yes (egui only) |
 | `src/commit_ops.rs` | The history's right-click operations: git arguments, which ask first and their text, ref-name check (tested) | No |
 | `src/watch.rs` | Watches `.git` (notify): which changed paths mean history or status, waiting for quiet (tested) | No |
 | `src/instance.rs` | Single instance: hands a later launch's repository to the running copy over a localhost socket (tested) | No |
@@ -68,8 +70,8 @@ math in a UI-free module with tests, and keep `app.rs` to drawing and input.
 
 Status: ✅ done · 🔄 in progress · ⬜ not started
 
-Ideas not yet scheduled as a step (stash, conflicts, file history and
-more) are in [LATER.md](LATER.md).
+Ideas not yet scheduled as a step (conflicts, file history and blame,
+packaging and more) are in [LATER.md](LATER.md).
 
 1. ✅ **Open a repository; show branches, remotes and tags in a sidebar.**
    Path box plus Open and Reload buttons, `dogit <path>` on the command line,
@@ -643,6 +645,54 @@ more) are in [LATER.md](LATER.md).
     CI then failed on Windows only: Git for Windows writes files back with
     CRLF (`core.autocrlf`), and the test compared bytes. The throwaway test
     repositories (`temp_repo`) now set `core.autocrlf false`.
+
+18. ✅ **Stashes** (from LATER.md): a third mode, History | Changes |
+    Stashes N, **Ctrl+3** (⌘3).
+    - The list in the middle: `N title`, branch, age and short hash; newest
+      first, as `stash@{N}`. A stash without a message shows "WIP on
+      1a2b3c4 subject", as git names it. Click or arrow keys select;
+      right-click gives Apply, Pop, Drop….
+    - On the right, as for a commit: title, `stash@{N}` · on branch · age,
+      hash (click to copy), Apply / Pop / Drop… buttons, and the files as a
+      folder tree; the diff of the selected file below. The files are the
+      stash's changes against the commit it was made on, then the
+      untracked files it took (`-u`) as added.
+    - "Stash changes…" above the list (enabled when there are changes): a
+      dialog with an optional message and what to take: changes to
+      tracked files, also untracked files (`--include-untracked`), or only
+      staged changes (`--staged`, git 2.35+). Enter stashes.
+    - Drop asks first. Apply and Pop run at once; git's refusal or
+      conflicts show in red above the list (all of it on hover), success as
+      "✓ Popped stash@{2}"; a click dismisses it. Before apply, pop or drop
+      DoGit checks that `stash@{N}` is still the stash shown, in case
+      another tool changed the list.
+    - Stays current: a stash made or popped in a terminal shows up (the
+      `.git` watcher sees `refs/stash`, which no longer reloads the
+      history: stashes are not in it). The list is also read when the mode
+      opens and after every reload.
+    How: `src/stash.rs` (UI-free) reads the list from the `refs/stash`
+    reflog with gix, the files with `diff::tree_changes` (split out of
+    `commit_changes`), and runs `git stash push/apply/pop/drop`;
+    `src/stash_view.rs` draws the mode and its dialogs; `app.rs` adds the
+    mode, the panels and the key routing. The Stashes panels share their
+    sizes with History's.
+    Tests: 90 → 93 (reflog messages, push arguments, and a full stash /
+    list / files / apply / pop / drop / staged-only round trip in a real
+    repository; the watcher test now covers `refs/stash`).
+    Measured on macOS (arm64, release): binary 6,326,832 → 6,376,528
+    bytes (+49,696).
+    Checked on macOS in the app, on a throwaway repository: the mode lists
+    two stashes with their files and diffs (including an untracked file
+    from `-u`); Apply onto a conflicting change showed git's refusal;
+    Stash changes with a message emptied Changes and added the stash;
+    Pop restored the change; Drop asked and dropped; a `git stash` in a
+    terminal appeared within two seconds. ⌘3 and the arrow keys were not
+    pressed (the test tool cannot send ⌘ keys in the background).
+    Left for later: a Stash button in the Changes mode; Apply with
+    `--index` (restore what was staged); "New branch from stash"; keyboard
+    for the stash's files; noticing a drop of an older stash made in a
+    terminal (it changes only `logs/refs/stash`, which is not watched) until
+    the mode is opened again.
 
 Check timings on any repo with:
 

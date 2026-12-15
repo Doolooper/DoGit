@@ -23,6 +23,9 @@ as they do on the command line.
   revert it, or reset the current branch to it.
 - **Changes**: unstaged and staged files as folder trees; stage or unstage
   a file, a folder or everything; commit with a summary and details.
+- **Stashes**: stash the working copy (with or without untracked files, or
+  only what is staged), see each stash's files and diffs, and apply, pop
+  or drop it.
 - **Branches**: a branch window with search, the branch tree and checkout.
 - **Repositories**: a repository window with pinned and recent repositories.
 - **Remotes**: fetch, pull and push (or publish a new branch) with progress
@@ -104,7 +107,7 @@ Control key.
 |---|---|---|
 | Open or switch repository | ⌘O | Ctrl+O |
 | Switch branch | ⌘B | Ctrl+B |
-| History / Changes | ⌘1 / ⌘2 | Ctrl+1 / Ctrl+2 |
+| History / Changes / Stashes | ⌘1 / ⌘2 / ⌘3 | Ctrl+1 / Ctrl+2 / Ctrl+3 |
 | Reload | F5, ⌘R | F5, Ctrl+R |
 | Fetch / Pull / Push | ⇧⌘F / ⇧⌘L / ⇧⌘P | Ctrl+Shift+F / L / P |
 | Stage or unstage the selected file or folder | Space | Space |

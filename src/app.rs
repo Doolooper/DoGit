@@ -30,6 +30,7 @@ use crate::autostart;
 use crate::commit_ops::{self, CommitOp, ResetMode};
 use crate::config::{self, CloseToTray, Config, Theme};
 use crate::nav::{self, ListView, NavKeys, Pane, TreeCursor, TreeMove};
+use crate::stash_view::StashView;
 use crate::shortcuts::{Action, Keymap, Scope};
 use crate::tray::{self, Tray, TrayCommand};
 use crate::watch::{self, GitDirs, RepoWatcher};
@@ -58,6 +59,8 @@ enum Mode {
     History,
     /// Working-copy file lists and commit box beside a full-height diff.
     Changes,
+    /// Stash list, the selected stash's files and its diff.
+    Stashes,
 }
 
 /// The history limited to the first-parent line of HEAD: a single lane.
@@ -258,6 +261,10 @@ pub struct DoGitApp {
     /// dropped on exit, which removes its `instance.txt`.
     instance: Option<Listener>,
     requests: Option<std::sync::mpsc::Receiver<Request>>,
+    /// The Stashes mode.
+    stash: StashView,
+    /// List keys for the stash list, taken in `shortcuts`.
+    stash_nav: NavKeys,
     /// The history's right-click menu: a dialog waiting for a name or a yes.
     commit_dialog: Option<CommitDialog>,
     /// A commit operation running (with the commit's short id).
@@ -324,6 +331,8 @@ impl DoGitApp {
             ask_close: false,
             instance,
             requests,
+            stash: StashView::default(),
+            stash_nav: NavKeys::default(),
             commit_dialog: None,
             commit_job: None,
             commit_result: None,
@@ -394,6 +403,10 @@ impl DoGitApp {
         self.watch = None;
         self.commit_dialog = None;
         self.commit_result = None;
+        self.stash.clear();
+        if self.mode == Mode::Stashes {
+            self.mode = Mode::History;
+        }
         self.state = State::Loading { path, rx };
         self.reloading = None;
         self.selected = None;
@@ -462,6 +475,7 @@ impl DoGitApp {
         } else {
             self.worktree.open(workdir);
         }
+        self.stash.refresh(&loaded.repo.handle.to_thread_local());
         let root = repos::normalize(&loaded.repo.path);
         self.repo_picker.list.record_open(&root);
         self.current_path = Some(root);
@@ -627,6 +641,10 @@ impl DoGitApp {
         self.can_switch() && self.current_path.is_some() && !matches!(self.state, State::Loading { .. }) && self.reloading.is_none()
     }
 
+    fn stashes_mode(&self) -> bool {
+        self.mode == Mode::Stashes && matches!(self.state, State::Ready(_)) && self.worktree.repo_path().is_some()
+    }
+
     fn changes_mode(&self) -> bool {
         self.mode == Mode::Changes && matches!(self.state, State::Ready(_)) && self.worktree.repo_path().is_some()
     }
@@ -636,7 +654,7 @@ impl DoGitApp {
     /// that has the cursor.
     fn shortcuts(&mut self, ctx: &egui::Context) {
         self.worktree_keys = WorktreeKeys::default();
-        if self.repo_picker.is_open() || self.branch_picker.is_open() || self.show_shortcuts || self.commit_dialog.is_some() {
+        if self.repo_picker.is_open() || self.branch_picker.is_open() || self.show_shortcuts || self.commit_dialog.is_some() || self.stash.dialog_open() {
             self.pending_nav.clear();
             return;
         }
@@ -665,6 +683,7 @@ impl DoGitApp {
                 Action::SwitchBranch => self.open_branch_picker(),
                 Action::History => self.set_mode(Mode::History),
                 Action::Changes if self.worktree.repo_path().is_some() && matches!(self.state, State::Ready(_)) => self.set_mode(Mode::Changes),
+                Action::Stashes if self.worktree.repo_path().is_some() && matches!(self.state, State::Ready(_)) => self.set_mode(Mode::Stashes),
                 Action::Reload if self.can_reload() => self.reload(),
                 Action::Fetch | Action::Pull | Action::Push if matches!(self.state, State::Ready(_)) => {
                     if let Some(path) = self.worktree.repo_path().map(Path::to_path_buf) {
@@ -685,6 +704,10 @@ impl DoGitApp {
             return;
         }
         self.show_focus = true;
+        if self.stashes_mode() {
+            self.stash_nav = nav;
+            return;
+        }
         let changes_mode = self.changes_mode();
         if nav.tab != 0 {
             self.focus = self.focus.next(changes_mode, nav.tab < 0);
@@ -719,6 +742,8 @@ impl DoGitApp {
         self.shortcuts_window(ctx);
         self.close_to_tray_window(ctx);
         self.commit_dialog_window(ctx);
+        let can_write = self.can_write();
+        self.stash.dialogs(ctx, can_write);
         match self.branch_picker.show(ctx, self.keymap.label(Action::SwitchBranch)) {
             Some(BranchEvent::CheckedOut) => self.refresh_history(false),
             Some(BranchEvent::Show(id)) => self.select(id),
@@ -865,7 +890,11 @@ impl DoGitApp {
 
     /// Git writes from the history menu: not while loading or while git runs.
     fn can_write(&self) -> bool {
-        matches!(self.state, State::Ready(_)) && !self.remote.is_running() && !self.worktree.is_busy() && self.commit_job.is_none()
+        matches!(self.state, State::Ready(_))
+            && !self.remote.is_running()
+            && !self.worktree.is_busy()
+            && self.commit_job.is_none()
+            && !self.stash.is_busy()
     }
 
     fn menu_picked(&mut self, ctx: &egui::Context, id: ObjectId, pick: MenuPick) {
@@ -1056,6 +1085,12 @@ impl DoGitApp {
         if mode == Mode::Changes && self.mode != Mode::Changes {
             self.worktree.refresh();
         }
+        if mode == Mode::Stashes
+            && self.mode != Mode::Stashes
+            && let State::Ready(loaded) = &self.state
+        {
+            self.stash.refresh(&loaded.repo.handle.to_thread_local());
+        }
         self.mode = mode;
     }
 
@@ -1076,6 +1111,15 @@ impl DoGitApp {
             };
             if ui.add(egui::Button::selectable(self.mode == Mode::Changes, changes)).on_hover_text(tip).clicked() {
                 picked = Some(Mode::Changes);
+            }
+            let stashes = self.stash.count();
+            let (text, tip) = match stashes {
+                0 => ("Stashes".to_string(), "No stashes".to_string()),
+                1 => ("Stashes 1".to_string(), "1 stash".to_string()),
+                n => (format!("Stashes {n}"), format!("{n} stashes")),
+            };
+            if ui.add(egui::Button::selectable(self.mode == Mode::Stashes, text)).on_hover_text(self.keymap.tip(&tip, Action::Stashes)).clicked() {
+                picked = Some(Mode::Stashes);
             }
         });
         if let Some(mode) = picked {
@@ -1181,6 +1225,11 @@ impl DoGitApp {
             watch::Poll::Idle => {}
             watch::Poll::Wait(after) => ctx.request_repaint_after(after),
             watch::Poll::Ready(changes) => {
+                if changes.stash
+                    && let State::Ready(loaded) = &self.state
+                {
+                    self.stash.refresh(&loaded.repo.handle.to_thread_local());
+                }
                 if changes.history {
                     self.refresh_history(true); // re-reads the status when done
                 } else if changes.status {
@@ -1660,7 +1709,13 @@ impl eframe::App for DoGitApp {
     /// move through our lists instead of egui's focus between buttons. A text
     /// box with the cursor and the windows (which have their own list) keep them.
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
-        if self.repo_picker.is_open() || self.branch_picker.is_open() || self.show_shortcuts || self.commit_dialog.is_some() || ctx.text_edit_focused() {
+        if self.repo_picker.is_open()
+            || self.branch_picker.is_open()
+            || self.show_shortcuts
+            || self.commit_dialog.is_some()
+            || self.stash.dialog_open()
+            || ctx.text_edit_focused()
+        {
             return;
         }
         self.pending_nav.extend(NavKeys::take(&mut raw_input.events));
@@ -1673,6 +1728,12 @@ impl eframe::App for DoGitApp {
         self.poll_loading(ctx);
         self.poll_reloading(ctx);
         self.poll_commit_op(ctx);
+        if self.stash.poll(ctx) {
+            self.worktree.refresh();
+            if let State::Ready(loaded) = &self.state {
+                self.stash.refresh(&loaded.repo.handle.to_thread_local());
+            }
+        }
         self.watched_changes(ctx);
         // Here and not in `ui`: when the window is fully covered eframe runs
         // only `logic`, and closes unless `logic` sends CancelClose.
@@ -1764,6 +1825,27 @@ impl eframe::App for DoGitApp {
                     self.worktree.diff_view(ui);
                 }
             });
+            self.pickers(&ctx);
+            return;
+        }
+        if self.stashes_mode()
+            && let State::Ready(loaded) = &self.state
+        {
+            let handle = loaded.repo.handle.clone();
+            self.stash.sync(&ctx, &handle);
+            let can_write = self.can_write();
+            let has_changes = self.worktree.status().is_some_and(|s| !s.entries.is_empty());
+            Panel::right("details").resizable(true).default_size(360.0).show(ui, |ui| {
+                fill_panel(ui);
+                self.stash.details(ui, can_write);
+            });
+            Panel::bottom("diff").resizable(true).default_size(340.0).show(ui, |ui| {
+                fill_panel(ui);
+                self.stash.diff_view(ui);
+            });
+            let nav = std::mem::take(&mut self.stash_nav);
+            let show_focus = self.show_focus;
+            egui::CentralPanel::default_margins().show(ui, |ui| self.stash.list(ui, &nav, can_write, has_changes, show_focus));
             self.pickers(&ctx);
             return;
         }

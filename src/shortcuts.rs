@@ -20,6 +20,7 @@ pub enum Action {
     SwitchBranch,
     History,
     Changes,
+    Stashes,
     Reload,
     Fetch,
     Pull,
@@ -65,6 +66,7 @@ const TABLE: &[Info] = &[
     Info { action: Action::SwitchBranch, name: "switch_branch", description: "Switch branch", scope: Scope::Everywhere, keys: &["Cmd+B"] },
     Info { action: Action::History, name: "history", description: "History", scope: Scope::Everywhere, keys: &["Cmd+1"] },
     Info { action: Action::Changes, name: "changes", description: "Changes", scope: Scope::Everywhere, keys: &["Cmd+2"] },
+    Info { action: Action::Stashes, name: "stashes", description: "Stashes", scope: Scope::Everywhere, keys: &["Cmd+3"] },
     Info { action: Action::Reload, name: "reload", description: "Reload", scope: Scope::Everywhere, keys: &["F5", "Cmd+R"] },
     Info { action: Action::Fetch, name: "fetch", description: "Fetch", scope: Scope::Everywhere, keys: &["Cmd+Shift+F"] },
     Info { action: Action::Pull, name: "pull", description: "Pull", scope: Scope::Everywhere, keys: &["Cmd+Shift+L"] },
@@ -82,11 +84,12 @@ const TABLE: &[Info] = &[
 ];
 
 impl Action {
-    pub const ALL: [Action; 18] = [
+    pub const ALL: [Action; 19] = [
         Action::OpenRepo,
         Action::SwitchBranch,
         Action::History,
         Action::Changes,
+        Action::Stashes,
         Action::Reload,
         Action::Fetch,
         Action::Pull,
