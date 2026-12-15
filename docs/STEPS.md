@@ -83,7 +83,8 @@ math in a UI-free module with tests, and keep `app.rs` to drawing and input.
 Status: ✅ done · 🔄 in progress · ⬜ not started
 
 Ideas not yet scheduled as a step (packaging for macOS and Linux and
-updates, faster file history; more custom theming, on hold) are in [LATER.md](LATER.md). The
+updates, faster file history, search, Homebrew; more custom theming, on
+hold) are in [LATER.md](LATER.md). The
 UI work (steps 23–25) is closed for now.
 
 1. ✅ **Open a repository; show branches, remotes and tags in a sidebar.**
@@ -169,7 +170,8 @@ UI work (steps 23–25) is closed for now.
      files as a folder tree that scrolls on its own (section 9).
 
    Left for later:
-   - Search and filter in the history (summary, author, hash, path).
+   - Search and filter in the history (summary, author, hash, path):
+     now item "Search" in LATER.md.
    - Settings: the remote-badge choice (Important / All, UI.md section 7),
      font size and the "Current branch only" default. The settings menu
      (gear at the right of the toolbar) exists since step 10; settings go
