@@ -1,12 +1,13 @@
 //! The pieces the views are made of: a row's graph, its badges, highlighted
-//! text, buttons, the strips that resize panels, and a scrollbar (GPUI has
+//! text, buttons, dialogs, the strips that resize panels, and a scrollbar (GPUI has
 //! no widgets of its own).
 
 use std::ops::Range;
 
 use gpui::{
-    AnyElement, App, Bounds, ClickEvent, Div, DragMoveEvent, Empty, FontWeight, HighlightStyle, Hsla, IntoElement, PathBuilder, Pixels,
-    ScrollHandle, SharedString, StyledText, Window, canvas, div, fill, font, point, prelude::*, px, quad, size,
+    AnyElement, App, Bounds, ClickEvent, Deferred, Div, DragMoveEvent, Empty, FontWeight, HighlightStyle, Hsla, IntoElement, MouseButton,
+    MouseDownEvent, PathBuilder, Pixels, ScrollHandle, SharedString, Stateful, StyledText, UniformListScrollHandle, Window, anchored, canvas,
+    deferred, div, fill, font, point, prelude::*, px, quad, size,
 };
 
 use crate::badges::{Badge, RowBadges};
@@ -134,7 +135,7 @@ pub struct Button {
 }
 
 impl Button {
-    pub fn on_click(self, act: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> impl IntoElement {
+    pub fn on_click(self, act: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Stateful<Div> {
         let hover = color(self.hover);
         let button = div().id(self.id).flex_shrink_0().px_2().py(px(2.0)).rounded(px(4.0)).border_1().border_color(color(self.line)).child(self.label);
         if self.enabled {
@@ -143,6 +144,76 @@ impl Button {
             button.text_color(color(self.weak))
         }
     }
+}
+
+/// What a row of a file tree says: a mark (a file's change letter), then the name.
+pub fn tree_label(depth: usize, mark: &'static str, mark_color: Hsla, name: String) -> Div {
+    div()
+        .flex()
+        .flex_1()
+        .min_w_0()
+        .items_center()
+        .gap_1()
+        .child(div().ml(px(depth as f32 * 14.0)).w(px(14.0)).flex_shrink_0().text_center().text_color(mark_color).child(mark))
+        .child(div().flex_1().min_w_0().truncate().child(name))
+}
+
+pub fn folder_label(depth: usize, open: bool, name: &str, files: usize, theme: &Theme) -> Div {
+    tree_label(depth, if open { "▾" } else { "▸" }, color(theme.weak), format!("{name}  ({files})"))
+}
+
+/// Rows of height `row` that fit in a list, less one to keep the place.
+pub fn page(list: &UniformListScrollHandle, row: f32) -> isize {
+    let height = list.0.borrow().base_handle.bounds().size.height;
+    ((height / px(row)) as isize - 1).max(1)
+}
+
+/// The circle of one choice among several.
+pub fn radio(on: bool, theme: &Theme) -> Div {
+    let dot = color(if on { theme.badge_current } else { theme.weak });
+    div()
+        .flex()
+        .items_center()
+        .justify_center()
+        .flex_shrink_0()
+        .size(px(14.0))
+        .rounded_full()
+        .border_1()
+        .border_color(dot)
+        .when(on, |el| el.child(div().size(px(8.0)).rounded_full().bg(dot)))
+}
+
+/// The box of a dialog, with its title; show it with `over_window`.
+pub fn dialog_panel(title: &'static str, theme: &Theme) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap_3()
+        .w(px(420.0))
+        .p_4()
+        .rounded(px(8.0))
+        .border_1()
+        .border_color(color(theme.line))
+        .bg(color(theme.panel))
+        .shadow_lg()
+        .child(div().text_size(px(15.0)).font_weight(FontWeight::SEMIBOLD).child(title))
+}
+
+/// Show `panel` over everything else in the window, which the mouse then
+/// cannot reach; pressing beside the panel calls `outside`.
+pub fn over_window(panel: Div, outside: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static, window: &Window) -> Deferred {
+    let size = window.viewport_size();
+    let backdrop = div()
+        .occlude()
+        .flex()
+        .items_center()
+        .justify_center()
+        .w(size.width)
+        .h(size.height)
+        .bg(gpui::black().opacity(0.4))
+        .on_mouse_down(MouseButton::Left, outside)
+        .child(panel.occlude());
+    deferred(anchored().position(point(px(0.0), px(0.0))).child(backdrop))
 }
 
 /// A line of weak text where a list would be.

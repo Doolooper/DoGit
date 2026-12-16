@@ -8,8 +8,9 @@ use gpui::{Action, App, KeyBinding, KeyBindingContextPredicate, actions};
 actions!(
     dogit,
     [
-        Open, Reload, Quit, ShowHistory, ShowChanges, Search, CloseSearch, NextMatch, PreviousMatch, Up, Down, PageUp, PageDown, First,
-        Last, Expand, Collapse, ToggleStaged, StageAll, UnstageAll, Commit
+        Open, Reload, Quit, ShowHistory, ShowChanges, ShowStashes, Search, CloseSearch, NextMatch, PreviousMatch, Up, Down, PageUp, PageDown, First,
+        Last, Expand, Collapse, ToggleStaged, StageAll, UnstageAll, Commit,
+        Confirm, Cancel
     ]
 );
 
@@ -21,24 +22,31 @@ pub fn bind(key: &str, action: impl Action, context: &str, cx: &App) -> KeyBindi
 }
 
 pub fn init(cx: &mut App) {
+    // Everywhere, except that a dialog keeps the keys to itself.
+    const MAIN: &str = "DoGit && !Dialog";
     let mut keys = vec![
-        bind("secondary-o", Open, "", cx),
-        bind("secondary-r", Reload, "", cx),
-        bind("f5", Reload, "", cx),
+        bind("secondary-o", Open, MAIN, cx),
+        bind("secondary-r", Reload, MAIN, cx),
+        bind("f5", Reload, MAIN, cx),
         bind("secondary-q", Quit, "", cx),
-        bind("secondary-1", ShowHistory, "", cx),
-        bind("secondary-2", ShowChanges, "", cx),
-        bind("secondary-f", Search, "", cx),
-        bind("escape", CloseSearch, "", cx),
-        bind("up", Up, "", cx),
-        bind("down", Down, "", cx),
-        bind("pageup", PageUp, "", cx),
-        bind("pagedown", PageDown, "", cx),
-        bind("home", First, "", cx),
-        bind("end", Last, "", cx),
-        bind("secondary-shift-s", StageAll, "", cx),
-        bind("secondary-shift-u", UnstageAll, "", cx),
-        bind("secondary-enter", Commit, "", cx),
+        bind("secondary-1", ShowHistory, MAIN, cx),
+        bind("secondary-2", ShowChanges, MAIN, cx),
+        bind("secondary-3", ShowStashes, MAIN, cx),
+        bind("secondary-f", Search, MAIN, cx),
+        bind("escape", CloseSearch, MAIN, cx),
+        bind("up", Up, MAIN, cx),
+        bind("down", Down, MAIN, cx),
+        bind("pageup", PageUp, MAIN, cx),
+        bind("pagedown", PageDown, MAIN, cx),
+        bind("home", First, MAIN, cx),
+        bind("end", Last, MAIN, cx),
+        bind("secondary-shift-s", StageAll, MAIN, cx),
+        bind("secondary-shift-u", UnstageAll, MAIN, cx),
+        bind("secondary-enter", Commit, MAIN, cx),
+        bind("enter", Confirm, "Dialog", cx),
+        bind("escape", Cancel, "Dialog", cx),
+        bind("up", Up, "Dialog", cx),
+        bind("down", Down, "Dialog", cx),
         bind("enter", NextMatch, "Search", cx),
         bind("shift-enter", PreviousMatch, "Search", cx),
         bind("space", ToggleStaged, "Files", cx),

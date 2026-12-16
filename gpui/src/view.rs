@@ -1,6 +1,6 @@
 //! The window: toolbar, the History mode (history with search, commit
-//! details and the diff of one file) and the Changes mode (`changes.rs`).
-//! Git work runs on GPUI's background threads.
+//! details and the diff of one file), and the Changes (`changes.rs`) and
+//! Stashes (`stashes.rs`) modes. Git work runs on GPUI's background threads.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -23,6 +23,7 @@ use crate::graph::{self, Graph};
 use crate::keys::*;
 use crate::parts::{self, EdgeAt, LANE_WIDTH, MAX_GRAPH_LANES};
 use crate::search::{self, Query};
+use crate::stashes::Stashes;
 use crate::theme::{Theme, color};
 
 const ROW: f32 = 24.0;
@@ -96,6 +97,7 @@ struct Selected {
 enum Mode {
     History,
     Changes,
+    Stashes,
 }
 
 /// The borders that can be dragged in the History mode.
@@ -111,6 +113,8 @@ pub struct DoGit {
     mode: Mode,
     /// The working copy; `None` without a repository, or for a bare one.
     changes: Option<Entity<Changes>>,
+    /// There when `changes` is.
+    stashes: Option<Entity<Stashes>>,
     selected: Option<Selected>,
     search_open: bool,
     search_field: Entity<Field>,
@@ -134,10 +138,8 @@ impl DoGit {
         cx.subscribe(&search_field, |this, _, _: &Changed, cx| this.search(cx)).detach();
         // Files change while another program has the keyboard.
         cx.observe_window_activation(window, |this, window, cx| {
-            if window.is_window_active()
-                && let Some(changes) = &this.changes
-            {
-                changes.update(cx, |changes, cx| changes.refresh(cx));
+            if window.is_window_active() {
+                this.refresh_files(cx);
             }
         })
         .detach();
@@ -151,6 +153,7 @@ impl DoGit {
             state: State::Empty,
             mode: Mode::History,
             changes: None,
+            stashes: None,
             selected: None,
             search_open: false,
             search_field,
@@ -187,6 +190,7 @@ impl DoGit {
             self.state = State::Loading(path.clone());
             self.selected = None;
             self.changes = None;
+            self.stashes = None;
             self.search_open = false;
         }
         let job = cx.background_spawn(async move {
@@ -215,6 +219,7 @@ impl DoGit {
                 self.state = State::Failed(format!("{error:#}"));
                 self.selected = None;
                 self.changes = None;
+                self.stashes = None;
                 return;
             }
         };
@@ -222,11 +227,18 @@ impl DoGit {
         let commit = previous.and_then(|id| loaded.repo.index_of.get(&id).copied());
         if self.changes.is_none() && loaded.repo.handle.to_thread_local().workdir().is_some() {
             let (path, handle) = (loaded.repo.path.clone(), loaded.repo.handle.clone());
-            let changes = cx.new(|cx| Changes::new(path, handle, cx));
+            let changes = cx.new(|cx| Changes::new(path.clone(), handle.clone(), cx));
             cx.subscribe(&changes, |this, _, _: &Committed, cx| this.reload_history(cx)).detach();
-            // The toolbar shows how many files are changed.
+            let stashes = cx.new(|cx| {
+                let mut stashes = Stashes::new(path, handle, changes.clone(), cx);
+                stashes.set_visible(self.mode == Mode::Stashes, cx);
+                stashes
+            });
+            // The toolbar shows how many files are changed and how many stashes there are.
             cx.observe(&changes, |_, _, cx| cx.notify()).detach();
+            cx.observe(&stashes, |_, _, cx| cx.notify()).detach();
             self.changes = Some(changes);
+            self.stashes = Some(stashes);
         }
         self.state = State::Ready(Box::new(loaded));
         match (&mut self.selected, commit) {
@@ -294,11 +306,10 @@ impl DoGit {
 
     /// Move the cursor of the current mode's list by `by` rows.
     fn step(&mut self, by: isize, cx: &mut Context<Self>) {
-        if self.mode == Mode::Changes {
-            if let Some(changes) = &self.changes {
-                changes.update(cx, |changes, cx| changes.step(by, cx));
-            }
-            return;
+        match self.mode {
+            Mode::History => {}
+            Mode::Changes => return self.with_changes(cx, |changes, cx| changes.step(by, cx)),
+            Mode::Stashes => return self.with_stashes(cx, |stashes, cx| stashes.step(by, cx)),
         }
         let State::Ready(loaded) = &self.state else { return };
         let last = loaded.rows().saturating_sub(1);
@@ -310,10 +321,13 @@ impl DoGit {
         }
     }
 
-    /// Rows that fit in the history, less one to keep the place.
-    fn page(&self) -> isize {
-        let height = self.history.0.borrow().base_handle.bounds().size.height;
-        ((height / px(ROW)) as isize - 1).max(1)
+    /// How far Page Up and Page Down go in the current mode's list.
+    fn page(&self, cx: &App) -> isize {
+        match (self.mode, &self.changes, &self.stashes) {
+            (Mode::Changes, Some(changes), _) => changes.read(cx).page(),
+            (Mode::Stashes, _, Some(stashes)) => stashes.read(cx).page(),
+            _ => parts::page(&self.history, ROW),
+        }
     }
 
     fn scroll_to_selected(&self) {
@@ -396,17 +410,19 @@ impl DoGit {
         if self.mode != mode {
             self.mode = mode;
             self.focus_mode(window, cx);
-            if mode == Mode::Changes {
+            if mode != Mode::History {
                 self.with_changes(cx, |changes, cx| changes.refresh(cx));
             }
+            self.with_stashes(cx, |stashes, cx| stashes.set_visible(mode == Mode::Stashes, cx));
             cx.notify();
         }
     }
 
     /// Give the keyboard to the current mode's list.
     fn focus_mode(&self, window: &mut Window, cx: &mut Context<Self>) {
-        match (self.mode, &self.changes) {
-            (Mode::Changes, Some(changes)) => changes.focus_handle(cx).focus(window, cx),
+        match (self.mode, &self.changes, &self.stashes) {
+            (Mode::Changes, Some(changes), _) => changes.focus_handle(cx).focus(window, cx),
+            (Mode::Stashes, _, Some(stashes)) => stashes.focus_handle(cx).focus(window, cx),
             _ => self.focus.focus(window, cx),
         }
     }
@@ -416,6 +432,18 @@ impl DoGit {
         if let Some(changes) = &self.changes {
             changes.update(cx, act);
         }
+    }
+
+    fn with_stashes(&self, cx: &mut Context<Self>, act: impl FnOnce(&mut Stashes, &mut Context<Stashes>)) {
+        if let Some(stashes) = &self.stashes {
+            stashes.update(cx, act);
+        }
+    }
+
+    /// Read the status and the stash list again.
+    fn refresh_files(&self, cx: &mut Context<Self>) {
+        self.with_changes(cx, |changes, cx| changes.refresh(cx));
+        self.with_stashes(cx, |stashes, cx| stashes.refresh(cx));
     }
 
     fn open(&mut self, _: &Open, _: &mut Window, cx: &mut Context<Self>) {
@@ -432,7 +460,7 @@ impl DoGit {
 
     fn reload(&mut self, _: &Reload, _: &mut Window, cx: &mut Context<Self>) {
         self.reload_history(cx);
-        self.with_changes(cx, |changes, cx| changes.refresh(cx));
+        self.refresh_files(cx);
     }
 
     fn reload_history(&mut self, cx: &mut Context<Self>) {
@@ -452,6 +480,7 @@ impl DoGit {
             State::Empty | State::Failed(_) => ("DoGit".into(), String::new()),
         };
         let changed = self.changes.as_ref().and_then(|changes| changes.read(cx).count()).filter(|&n| n > 0);
+        let stashed = self.stashes.as_ref().map(|stashes| stashes.read(cx).count()).filter(|&n| n > 0);
         let tab = |id: &'static str, label: String, mode: Mode, cx: &mut Context<Self>| {
             let (on, hover) = (self.mode == mode, color(theme.hover));
             div()
@@ -477,7 +506,8 @@ impl DoGit {
             .child(tab("history-mode", "History".into(), Mode::History, cx))
             .when(self.changes.is_some(), |el| {
                 let label = changed.map_or("Changes".into(), |n| format!("Changes ({n})"));
-                el.child(tab("changes-mode", label, Mode::Changes, cx))
+                let stashes = stashed.map_or("Stashes".into(), |n| format!("Stashes ({n})"));
+                el.child(tab("changes-mode", label, Mode::Changes, cx)).child(tab("stashes-mode", stashes, Mode::Stashes, cx))
             })
             .child(parts::button("search", "Search", true, theme).on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.open_search(&Search, window, cx))))
             .child(parts::button("reload", "Reload", true, theme).on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.reload(&Reload, window, cx))))
@@ -698,13 +728,15 @@ impl Render for DoGit {
         let theme = Theme::of(window, cx);
         self.timing("drawing");
         let centered = |text: String| div().size_full().flex().items_center().justify_center().text_color(color(theme.weak)).child(text).into_any_element();
-        let body = match (&self.state, self.mode, &self.changes) {
+        let working_copy = self.changes.as_ref().zip(self.stashes.as_ref());
+        let body = match (&self.state, self.mode, working_copy) {
             (State::Empty, ..) => centered("No repository open".into()),
             (State::Loading(_), ..) => centered("Reading the history…".into()),
             (State::Failed(error), ..) => centered(error.clone()),
-            (State::Ready(_), Mode::Changes, Some(changes)) => changes.clone().into_any_element(),
-            (State::Ready(_), Mode::Changes, None) => centered("This repository has no working copy.".into()),
             (State::Ready(loaded), Mode::History, _) => self.history_mode(loaded, theme, cx).into_any_element(),
+            (State::Ready(_), _, None) => centered("This repository has no working copy.".into()),
+            (State::Ready(_), Mode::Changes, Some((changes, _))) => changes.clone().into_any_element(),
+            (State::Ready(_), Mode::Stashes, Some((_, stashes))) => stashes.clone().into_any_element(),
         };
         div()
             .id("dogit")
@@ -716,6 +748,7 @@ impl Render for DoGit {
             .on_action(cx.listener(Self::close_search))
             .on_action(cx.listener(|this, _: &ShowHistory, window, cx| this.show_mode(Mode::History, window, cx)))
             .on_action(cx.listener(|this, _: &ShowChanges, window, cx| this.show_mode(Mode::Changes, window, cx)))
+            .on_action(cx.listener(|this, _: &ShowStashes, window, cx| this.show_mode(Mode::Stashes, window, cx)))
             .on_action(cx.listener(|this, _: &StageAll, _, cx| this.with_changes(cx, Changes::stage_all)))
             .on_action(cx.listener(|this, _: &UnstageAll, _, cx| this.with_changes(cx, Changes::unstage_all)))
             .on_action(cx.listener(|this, _: &Commit, _, cx| {
@@ -726,8 +759,8 @@ impl Render for DoGit {
             }))
             .on_action(cx.listener(|this, _: &Up, _, cx| this.step(-1, cx)))
             .on_action(cx.listener(|this, _: &Down, _, cx| this.step(1, cx)))
-            .on_action(cx.listener(|this, _: &PageUp, _, cx| this.step(-this.page(), cx)))
-            .on_action(cx.listener(|this, _: &PageDown, _, cx| this.step(this.page(), cx)))
+            .on_action(cx.listener(|this, _: &PageUp, _, cx| this.step(-this.page(cx), cx)))
+            .on_action(cx.listener(|this, _: &PageDown, _, cx| this.step(this.page(cx), cx)))
             .on_action(cx.listener(|this, _: &First, _, cx| this.step(isize::MIN, cx)))
             .on_action(cx.listener(|this, _: &Last, _, cx| this.step(isize::MAX, cx)))
             .flex()
@@ -748,6 +781,7 @@ mod tests {
 
     use super::*;
     use crate::changes::Side;
+    use crate::stash::StashOp;
     use crate::worktree::tests_support::{TempDir, git, temp_repo};
 
     /// The window on `repo`.
@@ -1003,6 +1037,121 @@ mod tests {
         assert_eq!(text(cx), "ix the parserfix the parser");
     }
 
+    /// A repository with `a.txt` committed, changed as each of `stashes` in turn, oldest first.
+    fn stashed(stashes: &[&str]) -> (TempDir, PathBuf) {
+        let (tmp, repo) = temp_repo();
+        std::fs::write(repo.join("a.txt"), "one\n").unwrap();
+        git(&repo, &["add", "."]);
+        git(&repo, &["commit", "-q", "-m", "first"]);
+        for name in stashes {
+            std::fs::write(repo.join("a.txt"), format!("one\n{name}\n")).unwrap();
+            git(&repo, &["stash", "push", "-q", "-m", name]);
+        }
+        (tmp, repo)
+    }
+
+    /// The window on `repo`, in the Stashes mode.
+    fn open_stashes(repo: &Path, cx: &mut TestAppContext) -> (Entity<DoGit>, Entity<Stashes>, VisualTestContext) {
+        let (view, mut cx) = open(repo, cx);
+        keys(&mut cx, &cmd("3"));
+        let stashes = view.read_with(&cx, |view, _| view.stashes.clone().unwrap());
+        (view, stashes, cx)
+    }
+
+    fn press(stashes: &Entity<Stashes>, op: StashOp, cx: &mut VisualTestContext) {
+        cx.update(|window, cx| stashes.update(cx, |stashes, cx| stashes.press(op, window, cx)));
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn stashes_the_working_copy_from_the_dialog(cx: &mut TestAppContext) {
+        let (_tmp, repo) = stashed(&[]);
+        std::fs::write(repo.join("a.txt"), "one\ntwo\n").unwrap();
+        std::fs::write(repo.join("new.txt"), "new\n").unwrap();
+        let (view, stashes, cx) = &mut open_stashes(&repo, cx);
+        let is_open = |cx: &mut VisualTestContext| stashes.read_with(cx, |s, _| s.dialog_open());
+        let ask = |cx: &mut VisualTestContext| {
+            cx.simulate_click(point(px(60.0), px(56.0)), Modifiers::none());
+            cx.run_until_parked();
+        };
+        ask(cx);
+        assert!(is_open(cx));
+        // The rest of the window is out of reach, by key and by mouse.
+        keys(cx, &cmd("1"));
+        assert_eq!(view.read_with(cx, |view, _| view.mode), Mode::Stashes);
+        assert!(is_open(cx));
+        cx.simulate_click(point(px(1240.0), px(19.0)), Modifiers::none());
+        cx.run_until_parked();
+        assert!(!is_open(cx)); // beside the dialog: closes it
+        ask(cx);
+        keys(cx, "escape");
+        assert!(!is_open(cx));
+        assert_eq!(git(&repo, &["stash", "list"]), "");
+
+        ask(cx);
+        cx.simulate_input("half done");
+        keys(cx, "down enter"); // also untracked files
+        assert!(!is_open(cx));
+        stashes.read_with(cx, |s, _| {
+            assert_eq!(s.result(), Some(&Ok("Stashed".into())));
+            assert_eq!(s.titles(), ["half done"]);
+            assert_eq!(s.paths(), ["a.txt", "new.txt"]);
+            assert_eq!(s.additions(), Some(1));
+        });
+        assert_eq!(git(&repo, &["status", "--porcelain"]), "");
+        // Nothing left to stash: the button does nothing.
+        ask(cx);
+        assert!(!is_open(cx));
+        // The keyboard is back with the list, and the window's shortcuts work.
+        keys(cx, &cmd("2"));
+        assert_eq!(view.read_with(cx, |view, _| view.mode), Mode::Changes);
+    }
+
+    #[gpui::test]
+    fn pops_and_drops_the_selected_stash(cx: &mut TestAppContext) {
+        let (_tmp, repo) = stashed(&["oldest", "middle", "newest"]);
+        let (_view, stashes, cx) = &mut open_stashes(&repo, cx);
+        let selected = |cx: &mut VisualTestContext| stashes.read_with(cx, |s, _| s.selected_title().map(String::from));
+        let titles = |cx: &mut VisualTestContext| stashes.read_with(cx, |s, _| s.titles().join(" "));
+        assert_eq!((titles(cx).as_str(), selected(cx).as_deref()), ("newest middle oldest", Some("newest")));
+        keys(cx, "down");
+        press(stashes, StashOp::Drop, cx);
+        keys(cx, "escape");
+        assert_eq!(titles(cx), "newest middle oldest");
+        press(stashes, StashOp::Drop, cx);
+        keys(cx, "enter");
+        // The one that took its place is selected, and its files are read.
+        assert_eq!((titles(cx).as_str(), selected(cx).as_deref()), ("newest oldest", Some("oldest")));
+        assert_eq!(stashes.read_with(cx, |s, _| s.paths().join(" ")), "a.txt");
+        press(stashes, StashOp::Pop, cx);
+        assert_eq!(stashes.read_with(cx, |s, _| s.result().cloned()), Some(Ok("Popped stash@{1}".into())));
+        assert_eq!(std::fs::read_to_string(repo.join("a.txt")).unwrap(), "one\noldest\n");
+        assert_eq!((titles(cx).as_str(), selected(cx).as_deref()), ("newest", Some("newest")));
+        // One made elsewhere shows after a reload.
+        git(&repo, &["stash", "push", "-q", "-m", "elsewhere"]);
+        keys(cx, "f5");
+        assert_eq!((titles(cx).as_str(), selected(cx).as_deref()), ("elsewhere newest", Some("newest")));
+    }
+
+    #[gpui::test]
+    fn a_stash_that_conflicts_is_kept_and_shows_in_changes(cx: &mut TestAppContext) {
+        let (_tmp, repo) = stashed(&["mine"]);
+        std::fs::write(repo.join("a.txt"), "one\ntheirs\n").unwrap();
+        git(&repo, &["commit", "-q", "-a", "-m", "second"]);
+        let (view, stashes, cx) = &mut open_stashes(&repo, cx);
+        press(stashes, StashOp::Pop, cx);
+        stashes.read_with(cx, |s, _| {
+            assert!(s.result().is_some_and(|result| result.is_err()));
+            assert_eq!(s.titles(), ["mine"]);
+        });
+        // The status was read again, and git commands can run again.
+        view.read_with(cx, |view, cx| {
+            let changes = view.changes.as_ref().unwrap().read(cx);
+            assert_eq!(changes.paths(Side::Unstaged), ["a.txt"]);
+            assert!(!changes.is_busy());
+        });
+    }
+
     /// Draw the screens of the repository at `DOGIT_TEST_REPO` into PNG files in
     /// the folder `DOGIT_SHOTS`, with the system's own text and GPU drawing.
     /// It commits nothing and stages nothing.
@@ -1049,6 +1198,13 @@ mod tests {
             press(&mut cx, &letters("a long line of details that has to wrap in the box to be seen whole and "));
             press(&mut cx, "shift-up shift-left");
             shoot(&mut cx, "changes");
+            press(&mut cx, &cmd("3"));
+            shoot(&mut cx, "stashes");
+            let stashes = cx.update(|cx| view.read(cx).stashes.clone().unwrap());
+            cx.update_window(window, |_, window, cx| stashes.update(cx, |stashes, cx| stashes.ask_push(window, cx))).unwrap();
+            press(&mut cx, "h a l f down");
+            shoot(&mut cx, "stash-dialog");
+            press(&mut cx, "escape");
             press(&mut cx, &cmd("1"));
         }
     }

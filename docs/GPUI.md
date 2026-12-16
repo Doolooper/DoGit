@@ -20,14 +20,19 @@ cargo run --release --manifest-path gpui/Cargo.toml -- /path/to/some/repo
   selected file, and committing (Cmd/Ctrl+Enter). The status is read again
   after each action and when the window comes to the front. Conflicted files
   are listed with their diff, but cannot be resolved here yet.
+- Stashes (Cmd/Ctrl+3): the list, a stash's files as a folder tree and
+  their diffs; stashing from a dialog (message, and what to take: Up/Down
+  or a click), Apply, Pop, and Drop, which asks first. The list is read
+  again after each command, on reload, and when the window comes to the
+  front. Missing from the egui app's: the right-click menu on a stash.
 - Arrow keys, Page Up/Down, Home/End; Cmd/Ctrl+O, R and Q; panels that
   resize; scrollbars; light and dark following the system.
 
 `gpui/` is a crate of its own, so its dependencies and lock file stay out of
-the app's. It compiles twelve UI-free modules straight from `src/` with
-`#[path]`, all unchanged: `badges`, `conflicts`, `diff`, `errlog`,
-`file_history`, `file_tree`, `git`, `graph`, `highlight`, `search`, `stash`,
-`worktree`.
+the app's. It compiles fourteen UI-free modules straight from `src/` with
+`#[path]`, all unchanged: `badges`, `branches`, `conflicts`, `diff`,
+`errlog`, `file_history`, `file_tree`, `fuzzy`, `git`, `graph`, `highlight`,
+`search`, `stash`, `worktree`.
 
 | File | Purpose |
 |---|---|
@@ -35,10 +40,11 @@ the app's. It compiles twelve UI-free modules straight from `src/` with
 | `gpui/src/keys.rs` | The shortcuts |
 | `gpui/src/view.rs` | The window: toolbar, History mode, search, background jobs; UI tests |
 | `gpui/src/changes.rs` | The Changes mode |
-| `gpui/src/diff_view.rs` | The diff panel, used by both modes |
+| `gpui/src/stashes.rs` | The Stashes mode and its dialogs |
+| `gpui/src/diff_view.rs` | The diff panel, used by all modes |
 | `gpui/src/edit.rs` | A text field's text: cursor, selection, undo, input method offsets (UI-free) |
 | `gpui/src/field.rs` | The text field, one line or several |
-| `gpui/src/parts.rs` | A row's graph, badges, marked and highlighted text, buttons, resize strips, the scrollbar |
+| `gpui/src/parts.rs` | A row's graph, badges, marked and highlighted text, buttons, dialogs, resize strips, the scrollbar |
 | `gpui/src/theme.rs` | The Light and Dark colours |
 
 ## Measured
@@ -46,11 +52,12 @@ the app's. It compiles twelve UI-free modules straight from `src/` with
 macOS 27.3, M1 Pro, **Low Power Mode on**, `gpui` 0.3.0 against the egui app
 at step 28. Same release profile, four runs each, taking turns; ranges are
 lowest to highest. "Large" is a generated repository of 249,989 commits,
-"small" is this one (55 commits).
+"small" is this one (55 commits). Memory, start and CPU are from before the
+Stashes mode; the binary is with it.
 
 | | GPUI | egui |
 |---|---|---|
-| Binary | 6,414,528 bytes | 6,575,520 bytes |
+| Binary | 6,530,672 bytes | 6,575,520 bytes |
 | Binary, bare window only | 4,572,592 bytes | 4,111,504 bytes |
 | Memory, bare window (one run) | 69 MB | 74 MB |
 | Memory, small repository | 63–71 MB | 110–140 MB |
@@ -66,7 +73,8 @@ features**, so its binary, memory and CPU time will grow. The bare windows
 are the fair size comparison: GPUI itself costs about 0.46 MB more.
 
 Search, text fields, Changes and committing added 315,600 bytes to the GPUI
-build (from 6,098,928) and no new crate. "CPU time while idle" was none in
+build (from 6,098,928), and the Stashes mode 116,144; neither a new crate.
+"CPU time while idle" was none in
 six of eight GPUI runs; the first two, right after a build, used 0.1–0.3 s
 in four seconds, not looked into.
 
@@ -88,6 +96,7 @@ in four seconds, not looked into.
   text inputs is 10,711,984 bytes, 6.1 MB over the bare window. Our own field
   (`edit.rs`, `field.rs`, started from GPUI's `input` example) is about 800
   lines with its tests, and covers search and commit messages.
+- Scrolling a larger repository by hand was fine.
 - **Focus can vanish.** When the focused element is no longer drawn, no
   shortcut works until a click; `cx.on_focus_lost` puts it back (tested).
 - **Ids matter.** GPUI keeps drag state by element id: two resize strips
@@ -97,8 +106,9 @@ in four seconds, not looked into.
 - `open_window` returns a task in 0.3.0, not the window.
 - GPUI has no scrollbars or text fields. The scrollbar here is our own, 50
   lines.
-
-Scrolling a larger repository by hand was fine.
+- **A dialog is about 30 lines.** A `deferred` box over the window that
+  blocks the mouse, with a key context (`Dialog`) that the window's
+  shortcuts are bound not to work in (tested).
 
 ## Not checked
 
@@ -113,10 +123,10 @@ Scrolling a larger repository by hand was fine.
 ## What a full move still needs
 
 1. Compile on Windows and Linux in CI, before anything else is ported.
-2. Menus, dialogs and tooltips of our own, as `gpui-component` is too big.
+2. Menus and tooltips of our own, as `gpui-component` is too big.
 3. Take egui's types out of the four modules above, so both front ends share
    them.
-4. The rest of the screens: Stashes mode, resolving conflicts, branch and
+4. The rest of the screens: resolving conflicts, branch and
    repository windows, blame and file history, commit menu and its
    dialogs, fetch/pull/push with progress, settings, themes and accent.
 5. The app around the window: tray, single instance, watching `.git`, start

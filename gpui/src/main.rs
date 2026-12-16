@@ -1,4 +1,4 @@
-//! DoGit's history, search, diffs and commits drawn with GPUI: an experiment
+//! DoGit's history, search, diffs, commits and stashes drawn with GPUI: an experiment
 //! to compare with the egui app (see docs/GPUI.md).
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
@@ -7,6 +7,9 @@
 #[allow(dead_code)]
 #[path = "../../src/badges.rs"]
 mod badges;
+#[allow(dead_code)]
+#[path = "../../src/branches.rs"]
+mod branches;
 #[allow(dead_code)]
 #[path = "../../src/conflicts.rs"]
 mod conflicts;
@@ -22,6 +25,9 @@ mod file_history;
 #[allow(dead_code)]
 #[path = "../../src/file_tree.rs"]
 mod file_tree;
+#[allow(dead_code)]
+#[path = "../../src/fuzzy.rs"]
+mod fuzzy;
 #[allow(dead_code)]
 #[path = "../../src/git.rs"]
 mod git;
@@ -47,6 +53,7 @@ mod edit;
 mod field;
 mod keys;
 mod parts;
+mod stashes;
 mod theme;
 mod view;
 
@@ -54,7 +61,7 @@ use std::path::PathBuf;
 use std::time::Instant;
 
 use gpui::{App, Bounds, Menu, MenuItem, TitlebarOptions, WindowBounds, WindowOptions, prelude::*, px, size};
-use keys::{Open, Quit, Reload, Search, ShowChanges, ShowHistory};
+use keys::{Open, Quit, Reload, Search, ShowChanges, ShowHistory, ShowStashes};
 use view::DoGit;
 
 fn main() {
@@ -74,6 +81,7 @@ fn main() {
             Menu::new("View").items([
                 MenuItem::action("History", ShowHistory),
                 MenuItem::action("Changes", ShowChanges),
+                MenuItem::action("Stashes", ShowStashes),
                 MenuItem::action("Search the History", Search),
             ]),
         ]);

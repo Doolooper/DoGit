@@ -149,6 +149,29 @@ impl Changes {
         self.status.as_ref().map(|status| status.entries.len())
     }
 
+    /// A git command runs, from here or from the Stashes mode.
+    pub fn is_busy(&self) -> bool {
+        self.busy
+    }
+
+    /// Start no git command here until `release`. False if one is running.
+    pub fn hold(&mut self, cx: &mut Context<Self>) -> bool {
+        cx.notify();
+        !std::mem::replace(&mut self.busy, true)
+    }
+
+    /// The command `hold` was for is done, and may have changed files.
+    pub fn release(&mut self, cx: &mut Context<Self>) {
+        self.busy = false;
+        self.refresh(cx);
+        cx.notify();
+    }
+
+    /// Rows that fit in a list, less one to keep the place.
+    pub fn page(&self) -> isize {
+        parts::page(&self.lists[0].scroll, ROW)
+    }
+
     fn list(&self, side: Side) -> &List {
         &self.lists[side as usize]
     }
@@ -435,10 +458,8 @@ impl Changes {
         let on_cursor = self.cursor.as_ref().is_some_and(|(at, here)| *at == side && *here == place);
         let sign = if side == Side::Staged { "−" } else { "+" };
         let (hover, weak) = (color(theme.hover), color(theme.weak));
-        let (depth, mark, mark_color, name) = match &list.rows[row] {
-            TreeRow::Folder { name, depth, expanded, files, .. } => {
-                (*depth, if *expanded { "▾" } else { "▸" }, weak, format!("{name}  ({})", files.len()))
-            }
+        let label = match &list.rows[row] {
+            TreeRow::Folder { name, depth, expanded, files, .. } => parts::folder_label(*depth, *expanded, name, files.len(), theme),
             TreeRow::File { index, depth, name } => {
                 let entry = &list.entries[*index];
                 let (letter, letter_color) = letter(entry, side, theme);
@@ -447,7 +468,7 @@ impl Changes {
                     (Some(old), _) if side == Side::Staged => format!("{name} ← {old}"),
                     _ => name.clone(),
                 };
-                (*depth, letter, letter_color, name)
+                parts::tree_label(*depth, letter, letter_color, name)
             }
         };
         let stage = div()
@@ -475,8 +496,7 @@ impl Changes {
                 .pr_3()
                 .map(|el| if on_cursor { el.bg(color(theme.selection)) } else { el.hover(move |el| el.bg(hover)) })
                 .child(stage)
-                .child(div().ml(px(depth as f32 * 14.0)).w(px(14.0)).flex_shrink_0().text_center().text_color(mark_color).child(mark))
-                .child(div().flex_1().min_w_0().truncate().child(name))
+                .child(label)
                 .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                     this.focus.focus(window, cx);
                     if let Place::Folder(key) = &place {
