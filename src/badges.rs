@@ -36,6 +36,38 @@ pub struct RowBadges {
     pub folded: Vec<String>,
 }
 
+impl Badge {
+    /// What it is, for its tooltip.
+    pub fn about(&self) -> String {
+        let mut tip = match self.kind {
+            RefKind::Head => "HEAD (detached)".to_string(),
+            RefKind::Local => format!("Branch {}", self.full),
+            RefKind::Remote => format!("Remote branch {}", self.full),
+            RefKind::Tag => format!("Tag {}", self.full),
+        };
+        if self.current && self.kind == RefKind::Local {
+            tip.push_str(" (checked out)");
+        }
+        if let Some(upstream) = &self.synced_with {
+            tip.push_str(&format!("\nIn sync with {upstream}"));
+        }
+        tip
+    }
+}
+
+impl RowBadges {
+    /// The refs behind the `+N` chip, for its tooltip.
+    pub fn about_folded(&self) -> String {
+        const SHOWN: usize = 15;
+        let mut text = self.folded.iter().take(SHOWN).cloned().collect::<Vec<_>>().join("\n");
+        if self.folded.len() > SHOWN {
+            text.push_str(&format!("\n… and {} more", self.folded.len() - SHOWN));
+        }
+        text.push_str("\n\nClick to open in the branch window");
+        text
+    }
+}
+
 /// What the badge rules need to know about the repository.
 #[derive(Debug, Default)]
 pub struct BadgeRules {
@@ -169,6 +201,18 @@ mod tests {
         let row = r.row(&labels(&[(Remote, "origin/main"), (Local, "main")]));
         assert_eq!(shown(&row), ["*main ~origin/main"]);
         assert!(row.folded.is_empty());
+    }
+
+    #[test]
+    fn tooltips_have_the_full_names() {
+        let r = rules(Some("feature/x"), &[("feature/x", "origin/feature/x")], &[]);
+        let row = r.row(&labels(&[(Local, "feature/x"), (Remote, "origin/feature/x"), (Tag, "v1")]));
+        let about: Vec<String> = row.badges.iter().map(Badge::about).collect();
+        assert!(about.contains(&"Branch feature/x (checked out)\nIn sync with origin/feature/x".to_string()), "{about:?}");
+        assert!(about.contains(&"Tag v1".to_string()), "{about:?}");
+        let many = RowBadges { badges: Vec::new(), folded: (0..17).map(|i| format!("b{i}")).collect() };
+        let text = many.about_folded();
+        assert!(text.starts_with("b0\nb1\n") && text.contains("b14\n… and 2 more\n") && !text.contains("b15"), "{text}");
     }
 
     #[test]

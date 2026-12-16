@@ -70,6 +70,18 @@ impl WorkingStatus {
     pub fn conflicted(&self) -> impl Iterator<Item = &StatusEntry> {
         self.entries.iter().filter(|e| e.is_conflicted())
     }
+
+    /// The state of the working copy in a few words, for the tooltip of Changes.
+    pub fn about(&self) -> String {
+        let files = |n: usize, what: &str| format!("{n} {what}{}", if n == 1 { "" } else { "s" });
+        let conflicts = self.conflicted().count();
+        match &self.operation {
+            Some(op) => format!("{}, {} in conflict", op.kind.doing(), files(conflicts, "file")),
+            None if conflicts > 0 => format!("{} in conflict", files(conflicts, "file")),
+            None if self.entries.is_empty() => "working copy clean".into(),
+            None => files(self.entries.len(), "changed file"),
+        }
+    }
 }
 
 /// Run `git -C <repo> <args>`, feeding `stdin` if given, and return stdout.
@@ -381,6 +393,21 @@ fn read_worktree(workdir: &Path, path: &str) -> Result<Option<Vec<u8>>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn says_the_state_of_the_working_copy() {
+        let conflict = "u UU N... 100644 100644 100644 100644 a b c conflict.rs\0";
+        assert_eq!(parse_status("").about(), "working copy clean");
+        assert_eq!(parse_status("? one.txt\0").about(), "1 changed file");
+        assert_eq!(parse_status("? one.txt\0? two.txt\0").about(), "2 changed files");
+        // After applying a stash, say: nothing to continue.
+        let mut status = parse_status(&format!("? one.txt\0{conflict}"));
+        assert_eq!(status.about(), "1 file in conflict");
+        status.operation = Some(Operation { kind: crate::conflicts::OpKind::Merge, detail: String::new() });
+        assert_eq!(status.about(), "Merging, 1 file in conflict");
+        status.entries.clear();
+        assert_eq!(status.about(), "Merging, 0 files in conflict");
+    }
 
     #[test]
     fn parses_porcelain_v2() {

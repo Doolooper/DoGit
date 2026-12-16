@@ -406,6 +406,19 @@ impl Changes {
         !self.busy && !self.list(Side::Staged).entries.is_empty() && !self.message.read(cx).text().trim().is_empty()
     }
 
+    /// What the Commit button does, or why it does nothing.
+    fn about_commit(&self, cx: &App) -> String {
+        if self.busy {
+            "Another git command is running".into()
+        } else if self.list(Side::Staged).entries.is_empty() {
+            "Stage a file to commit it".into()
+        } else if !self.can_commit(cx) {
+            "Write a message to commit".into()
+        } else {
+            keys::tip("Commit the staged files", Action::Commit, cx)
+        }
+    }
+
     pub fn commit(&mut self, cx: &mut Context<Self>) {
         if self.can_commit(cx) {
             let message = self.message.read(cx).text().to_string();
@@ -461,6 +474,10 @@ impl Changes {
         let button = parts::button(all, all, !self.busy && count > 0, theme).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| match side {
             Side::Staged => this.unstage_all(cx),
             _ => this.stage_all(cx),
+        }));
+        let button = button.tooltip(parts::tip(match side {
+            Side::Staged => keys::tip("Unstage everything", Action::UnstageAll, cx),
+            _ => keys::tip("Stage everything", Action::StageAll, cx),
         }));
         let rows = uniform_list(
             title,
@@ -521,6 +538,7 @@ impl Changes {
             .text_color(weak)
             .hover(move |el| el.bg(color(theme.line)))
             .child(sign)
+            .tooltip(parts::tip(if side == Side::Staged { keys::tip("Unstage", Action::Unstage, cx) } else { keys::tip("Stage", Action::Stage, cx) }))
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                 cx.stop_propagation();
                 this.stage_row(side, row, cx);
@@ -582,7 +600,7 @@ impl Changes {
                     .flex()
                     .gap_2()
                     .items_center()
-                    .child(parts::button("commit", label, self.can_commit(cx), theme).on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.commit(cx))))
+                    .child(parts::button("commit", label, self.can_commit(cx), theme).on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.commit(cx))).tooltip(parts::tip(self.about_commit(cx))))
                     .child(div().text_color(color(theme.weak)).child(if self.busy {
                         "Running git…".into()
                     } else {

@@ -406,11 +406,11 @@ impl Render for Settings {
     }
 }
 
-/// The settings' button in the toolbar, with the number of problems.
+/// What is beside the gear in the toolbar: the number of problems.
 pub fn label(problems: usize) -> String {
     match problems {
-        0 => "⚙".into(),
-        problems => format!("⚙ {problems}"),
+        0 => String::new(),
+        problems => problems.to_string(),
     }
 }
 

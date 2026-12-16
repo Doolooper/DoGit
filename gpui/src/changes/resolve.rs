@@ -240,7 +240,7 @@ impl Changes {
                         .gap_2()
                         .px_2()
                         .child(div().flex_shrink_0().font_weight(FontWeight::SEMIBOLD).text_color(warn).child(op.map_or("Conflicts", |op| op.kind.doing())))
-                        .when_some(op, |el, op| el.child(div().min_w_0().truncate().child(op.detail.clone()))),
+                        .when_some(op, |el, op| el.child(parts::cut("detail", op.detail.clone()))),
                 )
                 .child(div().px_2().child(text))
                 .when(op.is_some(), |el| {
@@ -251,11 +251,13 @@ impl Changes {
                             .px_2()
                             .child(
                                 parts::button("continue", "Continue", !self.busy && n == 0, theme)
-                                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.continue_op(cx))),
+                                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.continue_op(cx)))
+                                    .tooltip(parts::tip(if n > 0 { "Resolve every file first" } else { "Finish it with the files as they are staged" })),
                             )
                             .child(
                                 parts::button("abort", "Abort…", !self.busy, theme)
-                                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.ask_abort(window, cx))),
+                                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.ask_abort(window, cx)))
+                                    .tooltip(parts::tip("Go back to before it started")),
                             ),
                     )
                 })
@@ -284,9 +286,9 @@ impl Changes {
                 .px_2()
                 .map(|el| if on_cursor { el.bg(color(theme.selection)) } else { el.hover(move |el| el.bg(hover)) })
                 .child(div().w(pt(8.0)).flex_shrink_0().text_color(color(theme.deleted)).child("!"))
-                .child(div().min_w_0().truncate().child(name))
+                .child(div().id("name").min_w_0().truncate().child(name).tooltip(parts::tip(entry.path.clone())))
                 .child(div().flex_shrink_0().text_color(color(theme.weak)).child(entry.conflict?.describe()))
-                .when(entry.markers, |el| el.child(div().flex_shrink_0().text_color(color(theme.modified)).child("· markers")))
+                .when(entry.markers, |el| el.child(div().id("markers").flex_shrink_0().text_color(color(theme.modified)).child("· markers").tooltip(parts::tip("The file still has <<<<<<< conflict markers"))))
                 .child(div().flex_1())
                 .child(
                     div()

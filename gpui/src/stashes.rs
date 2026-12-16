@@ -17,6 +17,7 @@ use crate::diff::{self, FileChange};
 use crate::field::Field;
 use crate::file_tree::{self, TreeRow};
 use crate::keys::{Cancel, Confirm, Down, Up};
+use crate::icons;
 use crate::look::{self, pt};
 use crate::parts::{self, EdgeAt};
 use crate::stash::{self, Include, Stash, StashOp};
@@ -422,15 +423,16 @@ impl Stashes {
             .border_color(color(theme.line))
             .child(
                 parts::button("stash-changes", "Stash changes…", self.can_stash(cx), theme)
-                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.ask_push(window, cx))),
+                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.ask_push(window, cx)))
+                    .tooltip(parts::tip("Put the uncommitted changes aside")),
             )
             .when_some(result, |el, (text, text_color, dismiss)| {
                 el.child(div().id("result").flex_1().min_w_0().max_h(pt(90.0)).overflow_y_scroll().text_color(color(text_color)).child(text))
                     .when(dismiss, |el| {
-                        el.child(parts::button("dismiss", "✕", true, theme).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        el.child(parts::button("dismiss", "", true, theme).icon(icons::CLOSE).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                             this.result = None;
                             cx.notify();
-                        })))
+                        })).tooltip(parts::tip("Dismiss")))
                     })
             })
     }
@@ -479,9 +481,9 @@ impl Stashes {
                 .px_3()
                 .map(|el| if self.selected == Some(stash.id) { el.bg(color(theme.selection)) } else { el.hover(move |el| el.bg(hover)) })
                 .child(mono(24.0).child(stash.index.to_string()))
-                .child(div().flex_1().min_w_0().truncate().child(stash.title.clone()))
+                .child(parts::cut("title", stash.title.clone()).flex_1())
                 .child(
-                    div().w(pt(150.0)).pl_3().flex_shrink_0().truncate().text_color(weak).child(stash.branch.clone().unwrap_or_else(|| "detached".into())),
+                    parts::cut("branch", stash.branch.clone().unwrap_or_else(|| "detached".into())).w(pt(150.0)).pl_3().flex_shrink_0().text_color(weak),
                 )
                 .child(div().w(pt(100.0)).pl_2().flex_shrink_0().text_color(weak).child(format!("{} ago", branches::relative_age(now, stash.time_seconds))))
                 .child(mono(72.0).child(stash.id.to_hex_with_len(8).to_string()))
@@ -502,7 +504,11 @@ impl Stashes {
         let weak = color(theme.weak);
         let can_write = self.can_write(cx);
         let op = |id: &'static str, label: &'static str, op: StashOp, cx: &mut Context<Self>| {
-            parts::button(id, label, can_write, theme).on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.start_selected(op, window, cx)))
+            parts::button(id, label, can_write, theme).on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.start_selected(op, window, cx))).tooltip(parts::tip(match op {
+                StashOp::Apply => "Put the changes back and keep the stash",
+                StashOp::Pop => "Put the changes back and drop the stash",
+                _ => "Delete the stash",
+            }))
         };
         let origin = match &stash.branch {
             Some(branch) => format!("on {branch}"),

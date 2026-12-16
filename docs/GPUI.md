@@ -90,6 +90,11 @@ cargo run --release --manifest-path gpui/Cargo.toml -- /path/to/some/repo
 - `ui_font` and `code_font`, by the name of an installed font (in any case)
   or a font file, and `code_size`. One that cannot be used is named among the
   problems. Rows and columns of code grow with a larger `code_size`.
+- The egui app's icons in the toolbar, with the counts beside them; what a
+  button does, its count in words and its shortcut are in its tooltip. Every
+  other button that is not plain has a tooltip too. A name that is cut off
+  (summary, author, path, branch) shows the whole when the mouse rests on it,
+  one that fits shows nothing; a badge and `+N` always say their full names.
 - Arrow keys, Page Up/Down, Home/End; panels that resize; scrollbars.
 
 `gpui/` is a crate of its own, so its dependencies and lock file stay out of
@@ -106,7 +111,7 @@ both run, what the egui app writes last wins.
 |---|---|
 | `gpui/src/main.rs` | The shared modules and the window |
 | `gpui/src/keys.rs` | The shortcuts, those of the config and the fixed ones, as GPUI's bindings; the menu bar |
-| `gpui/src/icons.rs` | The signs of ⌘ and the other modifiers, for `shortcuts.rs` |
+| `gpui/src/icons.rs` | The icons (`gpui/assets/icons/`, Phosphor outlines) and reading them; the signs of ⌘ and the other modifiers, for `shortcuts.rs` |
 | `gpui/src/look.rs` | Zoom, code size and the fonts in use; `pt` for every size of an element |
 | `gpui/src/fonts.rs` | Finding the fonts of the config, and the name in a font file |
 | `gpui/src/view.rs` | The window: toolbar, History mode, search, background jobs; UI tests |
@@ -123,7 +128,7 @@ both run, what the egui app writes last wins.
 | `gpui/src/commit_menu.rs` | The right-click menu of a commit and its dialogs |
 | `gpui/src/edit.rs` | A text field's text: cursor, selection, undo, input method offsets (UI-free) |
 | `gpui/src/field.rs` | The text field, one line or several |
-| `gpui/src/parts.rs` | A row's graph, badges, marked and highlighted text, buttons, dialogs, menus, tooltips, resize strips, the scrollbar |
+| `gpui/src/parts.rs` | A row's graph, badges, marked and highlighted text, text that is cut off, icons, buttons, dialogs, menus, tooltips, resize strips, the scrollbar |
 | `gpui/src/settings.rs` | The config: applying it, and the settings menu |
 | `gpui/src/shortcut_list.rs` | The Keyboard shortcuts window |
 | `gpui/src/theme.rs` | The colours of the four presets, the accent, and which are shown; contrast tests |
@@ -138,7 +143,7 @@ Stashes mode and everything added after it; the binary is with all of it.
 
 | | GPUI | egui |
 |---|---|---|
-| Binary | 7,163,232 bytes | 6,575,504 bytes |
+| Binary | 7,212,800 bytes | 6,575,504 bytes |
 | Binary, bare window only | 4,572,592 bytes | 4,111,504 bytes |
 | Memory, bare window (one run) | 69 MB | 74 MB |
 | Memory, small repository | 63–71 MB | 110–140 MB |
@@ -160,7 +165,8 @@ blame 66,400, fetch, pull and push 66,384, and the menus of commits and
 stashes 49,888; none of them a new crate. Watching the repository added
 51,712, with `notify` (the version and features of the egui app; four new
 crates on macOS). Settings, themes and the accent added 66,480; shortcuts, zoom and
-fonts 82,976, with no new crate. The GPUI build is now the larger one, with
+fonts 82,976, with no new crate. Icons and tooltips added 49,568 (they cost
+the egui app 2,688, which had an icon font already). The GPUI build is now the larger one, with
 fewer features.
 
 Fonts from the config, on this repository, five runs each: the window is on
@@ -200,6 +206,14 @@ right after a build, used 0.1–0.3 s in four seconds, not looked into.
   what it got with what a made-up name gets, to tell the user. A font file is
   used by the family name inside it, which GPUI does not tell: hence our own
   reader of that name (no crate).
+- **`svg()` is dear.** Icons drawn with it made the binary 595,888 bytes
+  larger: nothing else uses GPUI's SVG renderer, so the linker had left it
+  out. The same outlines painted as paths (`parts::icon`) look the same and
+  came to 49,568 with all the tooltips. The icon font of the egui app cannot
+  be used: on macOS GPUI loads no font without an "m".
+- **Text knows whether it was cut.** `StyledText::layout()` has the text as
+  it was drawn, so a tooltip can show the whole only when it differs
+  (`parts::cut`).
 - **Shift with a symbol** comes as the symbol alone on macOS (`cmd-+`, not
   `cmd-shift-=`), so `keys.rs` binds both ways of saying it, for a US
   keyboard.
@@ -265,17 +279,12 @@ right after a build, used 0.1–0.3 s in four seconds, not looked into.
 - `tray-icon` beside GPUI's event loop.
 - The shortcuts with a real keyboard, above all symbols on layouts other than
   US: the tests send the keys as GPUI would name them.
-- The toolbar when zoomed in a small window: it needs about 760 points at
-  zoom 1.0, so half as much again at 1.5.
 
 ## What a full move still needs
 
 1. Compile on Windows and Linux in CI, before anything else is ported.
-2. Tooltips on the other buttons and cut-off names (`parts::tip`; the blame
-   and Fetch, Pull and Push have them). Icons for the toolbar: with words it
-   needs a window 760 wide, and cuts the repository's name short there.
-3. Take egui's types out of the three modules above, so both front ends share
+2. Take egui's types out of the three modules above, so both front ends share
    them.
-4. The history of HEAD only.
-5. The app around the window: tray, single instance, start at sign-in,
+3. The history of HEAD only.
+4. The app around the window: tray, single instance, start at sign-in,
    toolbar in the title bar.

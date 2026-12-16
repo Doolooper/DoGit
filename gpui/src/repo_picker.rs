@@ -309,7 +309,7 @@ impl RepoPicker {
         let base = picker::row(i);
         let base = match open.rows.get(i)? {
             Row::Header(title) => return Some(picker::header(base, title, theme)),
-            Row::Typed(path) => base.pl_2().child(picker::mark()).child(div().flex_1().min_w_0().truncate().child(format!("Open {}", path.display()))),
+            Row::Typed(path) => base.pl_2().child(picker::mark()).child(parts::cut("typed", format!("Open {}", path.display())).flex_1()),
             Row::Repo { path, pinned, highlight } => {
                 let exists = open.exists(path);
                 let group = format!("repository-{i}");
@@ -319,7 +319,8 @@ impl RepoPicker {
                     let el = el.flex_shrink_0().w(pt(18.0)).text_center().rounded(pt(3.0)).text_color(color(theme.weak)).hover(move |el| el.bg(hover));
                     if on { el } else { el.invisible().group_hover(group.clone(), |el| el.visible()) }
                 };
-                let star = div().id("pin").child(if *pinned { "★" } else { "☆" });
+                let pin_tip = format!("{} ({})", if *pinned { "Unpin" } else { "Pin to the top" }, shortcuts::cmd("P"));
+                let star = div().id("pin").tooltip(parts::tip(pin_tip)).child(if *pinned { "★" } else { "☆" });
                 let star = if *pinned { star.flex_shrink_0().w(pt(18.0)).text_center().text_color(color(theme.modified)) } else { on_hover(star) };
                 let (pin_path, remove_path) = (path.clone(), path.clone());
                 let is_current = open.current.as_ref().is_some_and(|current| repos::same_path(current, path));
@@ -336,14 +337,14 @@ impl RepoPicker {
                         cx.stop_propagation();
                         this.toggle_pin(&pin_path, cx);
                     })))
-                    .child(div().flex_shrink_0().max_w(pt(220.0)).truncate().when(!exists, |el| el.text_color(color(theme.weak))).child(repos::display_name(path)))
-                    .child(div().flex_1().min_w_0().truncate().pl_2().text_size(pt(12.0)).text_color(color(theme.weak)).child(parts::marked(&full, highlight, theme)))
-                    .child(picker::small(state, theme).max_w(pt(160.0)).truncate())
+                    .child(parts::cut("name", repos::display_name(path)).flex_shrink_0().max_w(pt(220.0)).when(!exists, |el| el.text_color(color(theme.weak))))
+                    .child(parts::cut_styled("path", full.to_string(), parts::marked(&full, highlight, theme)).flex_1().pl_2().text_size(pt(12.0)).text_color(color(theme.weak)))
+                    .child(parts::cut("state", state).flex_shrink_0().max_w(pt(160.0)).text_size(pt(12.0)).text_color(color(theme.weak)))
                     .when(is_current, |el| el.child(picker::mark().text_color(color(theme.badge_current)).child("●")))
                     // As wide as the × of the others.
                     .when(*pinned, |el| el.child(div().flex_shrink_0().w(pt(18.0))))
                     .when(!pinned, |el| {
-                        el.child(on_hover(div().id("remove").child("×")).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        el.child(on_hover(div().id("remove").tooltip(parts::tip("Remove from the list (Del)")).child("×")).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                             cx.stop_propagation();
                             this.remove(&remove_path, cx);
                         })))
@@ -432,7 +433,7 @@ impl Render for RepoPicker {
                     .items_center()
                     .gap_2()
                     .child(div().flex_1().min_w_0().child(self.search.clone()))
-                    .child(parts::button("add", "Add…", true, theme).on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.add(cx)))),
+                    .child(parts::button("add", "Add…", true, theme).on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.add(cx))).tooltip(parts::tip("Choose a folder with a Git repository"))),
             )
             .child(list)
             .child(footer);

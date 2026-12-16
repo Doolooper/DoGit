@@ -354,7 +354,7 @@ impl CommitMenu {
                     .flex()
                     .flex_col()
                     .gap_2()
-                    .child(div().truncate().text_color(color(theme.weak)).child(format!("At {} {}", target.short(), target.repo.commits[target.commit].summary)))
+                    .child(parts::cut("at", format!("At {} {}", target.short(), target.repo.commits[target.commit].summary)).text_color(color(theme.weak)))
                     .child(self.name.clone())
                     .child(div().text_color(color(theme.modified)).child(shown))
                     .when(!tag, |el| el.child(div().child(choice(0, "Create and check it out", true, cx)).child(choice(1, "Only create it", false, cx))));

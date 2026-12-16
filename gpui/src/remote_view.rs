@@ -7,9 +7,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::Duration;
 
-use gpui::{ClickEvent, Context, Entity, EventEmitter, SharedString, Stateful, Task, Window, div, prelude::*, relative};
+use gpui::{ClickEvent, Context, Entity, EventEmitter, Stateful, Task, Window, div, prelude::*, relative};
 
 use crate::changes::Changes;
+use crate::icons::{self, Icon};
 use crate::keys;
 use crate::look::pt;
 use crate::parts;
@@ -198,7 +199,7 @@ impl Remote {
                     .overflow_hidden()
                     .bg(color(theme.hover))
                     .child(div().absolute().top_0().left_0().h_full().w(relative(running.percent.unwrap_or(0.0))).bg(color(theme.selection)))
-                    .child(div().relative().truncate().child(text)),
+                    .child(parts::cut("progress", text).relative()),
             )
             .child(cancel.on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.cancel(cx))).debug_selector(|| "cancel-remote".into()))
     }
@@ -209,31 +210,33 @@ impl Remote {
         let status = changes.status();
         let (branch, upstream) = (status.and_then(|s| s.branch.as_ref()), status.and_then(|s| s.upstream.as_ref()));
         let (ahead, behind) = status.map_or((0, 0), |s| (s.ahead, s.behind));
-        let count = |name: &str, arrow: char, n: u32| SharedString::from(if n > 0 { format!("{name} {arrow}{n}") } else { name.into() });
+        // Icons, with the counts beside them and the names in the tooltips.
+        let count = |n: u32| if n > 0 { n.to_string() } else { String::new() };
 
         let waits = |op: Option<&RemoteOp>| op.is_none() && changes.is_busy();
         let pull_tip = match (branch, upstream) {
             (Some(_), Some(_)) if waits(ops.pull.as_ref()) => "Pull: another git command is running".into(),
-            (Some(_), Some(upstream)) => keys::tip(&format!("git pull from {upstream}{}", commits(behind, "behind")), Action::Pull, cx),
-            _ => "The current branch has no upstream to pull from".into(),
+            (Some(_), Some(upstream)) => keys::tip(&format!("Pull: git pull from {upstream}{}", commits(behind, "behind")), Action::Pull, cx),
+            _ => "Pull: the current branch has no upstream to pull from".into(),
         };
-        let (push_label, push_tip) = match (branch, upstream) {
-            (None, _) => ("Push".into(), "Check out a branch to push".into()),
-            (_, Some(upstream)) => (count("Push", '↑', ahead), keys::tip(&format!("git push to {upstream}{}", commits(ahead, "ahead")), Action::Push, cx)),
-            (Some(_), None) if waits(ops.push.as_ref()) => ("Publish".into(), "Publish: another git command is running".into()),
-            (Some(branch), None) => ("Publish".into(), keys::tip(&format!("Push {branch} for the first time and track it"), Action::Push, cx)),
+        let (push_icon, push_count, push_tip) = match (branch, upstream) {
+            (None, _) => (icons::PUSH, String::new(), "Push: check out a branch to push".into()),
+            (_, Some(upstream)) => (icons::PUSH, count(ahead), keys::tip(&format!("Push: git push to {upstream}{}", commits(ahead, "ahead")), Action::Push, cx)),
+            (Some(_), None) if waits(ops.push.as_ref()) => (icons::PUBLISH, String::new(), "Publish: another git command is running".into()),
+            (Some(branch), None) => (icons::PUBLISH, String::new(), keys::tip(&format!("Publish: push {branch} for the first time and track it"), Action::Push, cx)),
         };
-        let button = |id: &'static str, label: SharedString, enabled: bool, tip: String, act: fn(&mut Self, &mut Context<Self>), cx: &mut Context<Self>| -> Stateful<gpui::Div> {
+        let button = |id: &'static str, icon: Icon, label: String, enabled: bool, tip: String, act: fn(&mut Self, &mut Context<Self>), cx: &mut Context<Self>| -> Stateful<gpui::Div> {
             parts::button(id, label, enabled, theme)
+                .icon(icon)
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| act(this, cx)))
                 .tooltip(parts::tip(tip))
                 .debug_selector(|| id.into())
         };
-        let fetch_tip = keys::tip("git fetch from every remote, and forget branches deleted there", Action::Fetch, cx);
+        let fetch_tip = keys::tip("Fetch: git fetch from every remote, and forget branches deleted there", Action::Fetch, cx);
         div()
-            .child(button("fetch", "Fetch".into(), true, fetch_tip, Self::fetch, cx))
-            .child(button("pull", count("Pull", '↓', behind), ops.pull.is_some(), pull_tip, Self::pull, cx))
-            .child(button("push", push_label, ops.push.is_some(), push_tip, Self::push, cx))
+            .child(button("fetch", icons::FETCH, String::new(), true, fetch_tip, Self::fetch, cx))
+            .child(button("pull", icons::PULL, count(behind), ops.pull.is_some(), pull_tip, Self::pull, cx))
+            .child(button("push", push_icon, push_count, ops.push.is_some(), push_tip, Self::push, cx))
             .children(match &self.last {
                 Some((name, Ended::Done(summary))) => Some((format!("✓ {name} done"), summary.clone())),
                 Some((name, Ended::Cancelled)) => Some((format!("{name} cancelled"), String::new())),

@@ -30,7 +30,7 @@ pub fn header(file: Option<(&str, Hsla, &str)>, diff: Option<&Read>, theme: &The
         .px_3()
         .py_1()
         .when_some(file, |el, (letter, color, path)| {
-            el.child(div().text_color(color).child(letter.to_string())).child(div().min_w_0().truncate().child(path.to_string()))
+            el.child(div().text_color(color).child(letter.to_string())).child(parts::cut("path", path.to_string()))
         })
         .when_some(counts, |el, (added, deleted)| {
             el.child(div().text_color(color(theme.added)).child(format!("+{added}")))

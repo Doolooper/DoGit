@@ -27,7 +27,8 @@ use crate::file_history;
 use crate::file_menu::{Ask, FileMenu, MenuEvent, Target};
 use crate::git::{self, CommitText, RepoData};
 use crate::graph::{self, Graph};
-use crate::keys::*;
+use crate::icons::{self, Icon};
+use crate::keys::{self, *};
 use crate::look::{self, pt};
 use crate::parts::{self, EdgeAt, LANE_WIDTH, MAX_GRAPH_LANES};
 use crate::remote_view::{Remote, Synced};
@@ -35,6 +36,7 @@ use crate::repo_picker::{RepoEvent, RepoPicker, Source};
 use crate::search::{self, Query};
 use crate::settings::{self, Settings, SettingsEvent};
 use crate::shortcut_list::{Closed, ShortcutList};
+use crate::shortcuts::{self, Action};
 use crate::stashes::Stashes;
 use crate::theme::{Theme, color};
 use crate::watch::{self, GitDirs, Poll, RepoWatcher};
@@ -1020,6 +1022,13 @@ impl DoGit {
     fn toolbar(&self, theme: &'static Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let name_of = |path: &Path| path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned();
         let mut branch = None;
+        let path = match &self.state {
+            State::Ready(loaded) => Some(&loaded.repo.path),
+            State::Loading(path) => Some(path),
+            State::Empty | State::Failed(_) => None,
+        };
+        let repository_tip = keys::tip(if path.is_some() { "Switch repository" } else { "Open a repository" }, Action::OpenRepo, cx);
+        let repository_tip = path.map_or(repository_tip.clone(), |path| format!("{}\n{repository_tip}", path.display()));
         let (name, detail) = match &self.state {
             State::Ready(loaded) => {
                 branch = Some(match (&loaded.repo.head_branch, loaded.repo.head_id) {
@@ -1037,16 +1046,24 @@ impl DoGit {
         let stashed = self.stashes.as_ref().map(|stashes| stashes.read(cx).count()).filter(|&n| n > 0);
         let problems = self.settings.read(cx).problems().len();
         let attention = self.changes.as_ref().is_some_and(|changes| changes.read(cx).needs_attention());
-        let tab = |id: &'static str, label: String, mode: Mode, cx: &mut Context<Self>| {
+        let tab = |id: &'static str, icon: Icon, count: Option<usize>, tip: String, mode: Mode, cx: &mut Context<Self>| {
             let (on, hover) = (self.mode == mode, color(theme.hover));
+            let hue = if attention && mode == Mode::Changes { theme.modified } else { theme.text };
             div()
                 .id(id)
+                .debug_selector(|| id.into())
+                .flex()
+                .flex_shrink_0()
+                .items_center()
+                .gap_1()
                 .px_2()
                 .py(pt(2.0))
                 .rounded(pt(4.0))
                 .map(|el| if on { el.bg(color(theme.selection)) } else { el.hover(move |el| el.bg(hover)) })
-                .when(attention && mode == Mode::Changes, |el| el.text_color(color(theme.modified)))
-                .child(label)
+                .text_color(color(hue))
+                .child(parts::icon(icon, hue))
+                .children(count.map(|n| n.to_string()))
+                .tooltip(parts::tip(tip))
                 .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.show_mode(mode, window, cx)))
         };
         div()
@@ -1060,52 +1077,71 @@ impl DoGit {
             .border_color(color(theme.line))
             .child(
                 parts::button("repository", format!("{name} ▾"), !self.is_syncing(cx), theme)
+                    .icon(icons::FOLDER)
                     .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.open(&Open, window, cx)))
                     .flex_shrink(1.0)
                     .min_w_0()
                     .max_w(pt(260.0))
-                    .truncate()
-                    .font_weight(gpui::FontWeight::SEMIBOLD),
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .debug_selector(|| "repository".into())
+                    .tooltip(parts::tip(repository_tip)),
             )
             .when_some(branch, |el, branch| {
+                // The name is in it too: it may be cut off.
+                let tip = format!("{branch}\n{}", keys::tip("Switch branch", Action::SwitchBranch, cx));
                 el.child(
                     parts::button("branch", format!("{branch} ▾"), true, theme)
+                        .icon(icons::BRANCH)
                         .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.open_branches(None, window, cx)))
                         .flex_shrink(1.0)
                         .min_w_0()
                         .max_w(pt(320.0))
-                        .truncate(),
+                        .debug_selector(|| "branch".into())
+                        .tooltip(parts::tip(tip)),
                 )
             })
             .children(self.remote.clone())
             .child(match self.commit_menu.read(cx).status() {
                 // What the menu of a commit does or did, until it is clicked.
-                Some(status) => div()
-                    .id("commit-status")
+                Some(status) => parts::cut("commit-status", status)
                     .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .child(status)
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.commit_menu.update(cx, CommitMenu::dismiss)))
                     .into_any_element(),
-                None => div().flex_1().min_w_0().truncate().text_color(color(theme.weak)).child(detail).into_any_element(),
+                None => parts::cut("detail", detail).flex_1().text_color(color(theme.weak)).into_any_element(),
             })
-            .child(tab("history-mode", "History".into(), Mode::History, cx))
+            .child(tab("history-mode", icons::HISTORY, None, keys::tip("History", Action::History, cx), Mode::History, cx))
             .when(self.changes.is_some(), |el| {
-                let label = changed.map_or("Changes".into(), |n| format!("Changes ({n})"));
-                let stashes = stashed.map_or("Stashes".into(), |n| format!("Stashes ({n})"));
-                el.child(tab("changes-mode", label, Mode::Changes, cx)).child(tab("stashes-mode", stashes, Mode::Stashes, cx))
+                let about = self.changes.as_ref().and_then(|changes| changes.read(cx).status()).map(|status| format!("Changes: {}", status.about()));
+                let changes_tip = keys::tip(&about.unwrap_or("Changes".into()), Action::Changes, cx);
+                let stashes = stashed.map_or("none".into(), |n| format!("{n} stash{}", if n == 1 { "" } else { "es" }));
+                let stashes_tip = keys::tip(&format!("Stashes: {stashes}"), Action::Stashes, cx);
+                el.child(tab("changes-mode", icons::CHANGES, changed, changes_tip, Mode::Changes, cx))
+                    .child(tab("stashes-mode", icons::STASHES, stashed, stashes_tip, Mode::Stashes, cx))
             })
-            .child(parts::button("search", "Search", true, theme).on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.open_search(&Search, window, cx))))
-            .child(parts::button("reload", "Reload", true, theme).on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.reload(&Reload, window, cx))))
+            .child(
+                parts::button("search", "", true, theme)
+                    .icon(icons::SEARCH)
+                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.open_search(&Search, window, cx)))
+                    .debug_selector(|| "search".into())
+                    .tooltip(parts::tip(keys::tip("Search the history", Action::Search, cx))),
+            )
+            .child(
+                parts::button("reload", "", true, theme)
+                    .icon(icons::RELOAD)
+                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.reload(&Reload, window, cx)))
+                    .debug_selector(|| "reload".into())
+                    .tooltip(parts::tip(keys::tip("Reload", Action::Reload, cx))),
+            )
             .child(
                 parts::button("settings", settings::label(problems), true, theme)
+                    .icon(icons::SETTINGS)
+                    .hue(if problems > 0 { theme.modified } else { theme.text })
                     .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.open_settings(&OpenSettings, window, cx)))
-                    .text_size(pt(15.0))
-                    .line_height(pt(19.0))
-                    .when(problems > 0, |el| el.text_color(color(theme.modified)))
                     .debug_selector(|| "settings".into())
-                    .tooltip(parts::tip(if problems > 0 { "Settings: the config file has problems; see Keyboard shortcuts".into() } else { "Settings".into() })),
+                    .tooltip(parts::tip(match problems {
+                        0 => format!("Settings ({})", shortcuts::cmd(",")),
+                        _ => "Settings: the config file has problems; see Keyboard shortcuts".into(),
+                    })),
             )
     }
 
@@ -1127,9 +1163,9 @@ impl DoGit {
                 .border_color(color(theme.line))
                 .child(div().flex_shrink_0().font_weight(gpui::FontWeight::SEMIBOLD).text_color(color(theme.deleted)).child(title))
                 .child(div().id("error").flex_1().min_w_0().max_h(pt(120.0)).overflow_y_scroll().child(error))
-                .child(close.debug_selector(|| "dismiss".into()))
+                .child(close.debug_selector(|| "dismiss".into()).tooltip(parts::tip("Dismiss")))
         };
-        let close = || parts::button("dismiss", "✕", true, theme);
+        let close = || parts::button("dismiss", "", true, theme).icon(icons::CLOSE);
         let remote = remote.map(|error| {
             bar("sync-error", error, close().on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.with_remote(cx, Remote::dismiss))))
         });
@@ -1180,7 +1216,12 @@ impl DoGit {
             .border_color(color(theme.line))
             .child(div().flex_1().max_w(pt(420.0)).child(self.search_field.clone()))
             .child(div().flex_1().text_color(color(theme.weak)).child(found))
-            .child(parts::button("close-search", "✕", true, theme).on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.close_search(&CloseSearch, window, cx))))
+            .child(
+                parts::button("close-search", "", true, theme)
+                    .icon(icons::CLOSE)
+                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.close_search(&CloseSearch, window, cx)))
+                    .tooltip(parts::tip("Show the whole history again (Esc)")),
+            )
     }
 
     /// The bar above the history while it is one file's.
@@ -1202,9 +1243,14 @@ impl DoGit {
             .border_b_1()
             .border_color(color(theme.line))
             .child(div().flex_shrink_0().child("History of"))
-            .child(div().min_w_0().truncate().font_weight(gpui::FontWeight::SEMIBOLD).child(following.path.clone()))
-            .child(div().flex_1().min_w_0().truncate().text_color(state_color).child(format!("·  {state}")))
-            .child(parts::button("all-commits", "✕ All commits", true, theme).on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.close_file_history(cx))))
+            .child(parts::cut("followed", following.path.clone()).font_weight(gpui::FontWeight::SEMIBOLD))
+            .child(parts::cut("state", format!("·  {state}")).flex_1().text_color(state_color))
+            .child(
+                parts::button("all-commits", "All commits", true, theme)
+                    .icon(icons::CLOSE)
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.close_file_history(cx)))
+                    .tooltip(parts::tip("Show the whole history again (Esc)")),
+            )
     }
 
     fn history(&self, loaded: &Loaded, theme: &'static Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -1268,7 +1314,7 @@ impl DoGit {
                     .items_center()
                     .map(|el| if selected.file == Some(i) { el.bg(color(theme.selection)) } else { el.hover(move |el| el.bg(hover)) })
                     .child(div().w(pt(12.0)).flex_shrink_0().text_color(theme.change(file.kind)).child(file.kind.letter()))
-                    .child(div().truncate().child(file.path.clone()))
+                    .child(parts::cut("path", file.path.clone()))
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.select_file(i, cx)))
             })),
         };
@@ -1329,8 +1375,8 @@ impl DoGit {
         };
         let switch = div().flex().flex_1().flex_shrink_0().justify_end().gap_1();
         let switch = switch
-            .child(side("show-diff", "Diff", false, cx).tooltip(parts::tip("What this commit changed".into())))
-            .child(side("show-blame", "Blame", true, cx).tooltip(parts::tip("Who last changed each line".into())));
+            .child(side("show-diff", "Diff", false, cx).tooltip(parts::tip("What this commit changed")))
+            .child(side("show-blame", "Blame", true, cx).tooltip(parts::tip("Who last changed each line")));
         let weak = color(theme.weak);
         let body = match (self.blame, file, &selected.blame) {
             (false, ..) => diff_view::body(selected.diff.as_ref(), &self.diff_scroll, theme),
@@ -1429,7 +1475,7 @@ fn history_row(
                     .when_some(loaded.badges.get(&commit.id), |el, badges| {
                         el.child(parts::badges(badges, theme)).when_some(badges.folded.first().cloned(), |el, first| {
                             let more = div().id("folded").debug_selector(|| "folded".into()).flex_shrink_0().px_1().rounded(pt(3.0)).text_color(weak).cursor_pointer();
-                            el.child(more.hover(move |el| el.bg(color(theme.line))).child(format!("+{}", badges.folded.len())).on_click(cx.listener(
+                            el.child(more.hover(move |el| el.bg(color(theme.line))).child(format!("+{}", badges.folded.len())).tooltip(parts::tip(badges.about_folded())).on_click(cx.listener(
                                 move |this, _: &ClickEvent, window, cx| {
                                     cx.stop_propagation();
                                     this.open_branches(Some(&first), window, cx);
@@ -1437,9 +1483,9 @@ fn history_row(
                             )))
                         })
                     })
-                    .child(div().flex_1().truncate().child(marked(&commit.summary))),
+                    .child(parts::cut_styled("summary", commit.summary.to_string(), marked(&commit.summary)).flex_1()),
             )
-            .child(div().w(pt(150.0)).pl_3().flex_shrink_0().truncate().child(marked(&commit.author_name)))
+            .child(parts::cut_styled("author", commit.author_name.to_string(), marked(&commit.author_name)).w(pt(150.0)).pl_3().flex_shrink_0())
             .child(div().w(pt(130.0)).pl_2().flex_shrink_0().text_color(weak).child(git::format_time(commit.time_seconds, commit.time_offset)))
             .child(div().w(pt(look::for_code(80.0, cx))).flex_shrink_0().font(look::code_font(cx)).text_size(look::code_size(cx)).text_color(weak).child(hash))
             .debug_selector(|| format!("row-{row}"))
@@ -2978,6 +3024,65 @@ mod tests {
         cx.run_until_parked();
     }
 
+    /// Rest the mouse on an element; whether the tooltip that says `text` came.
+    fn says(element: &'static str, text: &str, cx: &mut VisualTestContext) -> bool {
+        // Away from the element first, so that it is entered.
+        cx.simulate_mouse_move(point(px(600.0), px(790.0)), None, Modifiers::none());
+        cx.run_until_parked();
+        let at = cx.debug_bounds(element).unwrap_or_else(|| panic!("no {element}")).center();
+        cx.simulate_mouse_move(at, None, Modifiers::none());
+        cx.executor().advance_clock(Duration::from_secs(1));
+        cx.run_until_parked();
+        cx.debug_bounds(format!("tip: {text}").leak()).is_some()
+    }
+
+    #[gpui::test]
+    fn the_icons_of_the_toolbar_say_what_they_are(cx: &mut TestAppContext) {
+        let (_tmp, repo) = sixty();
+        std::fs::write(repo.join("f1.rs"), "changed\n").unwrap();
+        let config = with_keys(&[("reload", &["F7"]), ("stashes", &[]), ("changes", &["F8"]), ("search", &["F9"])]);
+        let (_view, cx) = &mut open_with(Some(&repo), Box::new(RepoList::default), config, cx);
+        assert!(says("reload", "Reload (F7)", cx));
+        assert!(says("search", "Search the history (F9)", cx));
+        assert!(says("changes-mode", "Changes: 1 changed file (F8)", cx));
+        assert!(says("stashes-mode", "Stashes: none", cx));
+        assert!(says("pull", "Pull: the current branch has no upstream to pull from", cx), "a disabled button has one too");
+        let path = git::load(&repo).unwrap().path;
+        assert!(says("repository", &format!("{}\n{}", path.display(), cx.update(|_, cx| keys::tip("Switch repository", Action::OpenRepo, cx))), cx));
+    }
+
+    #[gpui::test]
+    fn the_toolbar_fits_the_smallest_window_with_long_names(cx: &mut TestAppContext) {
+        let (_tmp, repo) = sixty();
+        git(&repo, &["checkout", "-q", "-b", "feature/a-branch-with-a-name-that-goes-on-and-on-for-a-while"]);
+        for zoom in [1.0, 1.5] {
+            let mut config = Config::default();
+            config.zoom = zoom;
+            let (_view, cx) = &mut open_with(Some(&repo), Box::new(RepoList::default), config, cx);
+            cx.simulate_resize(size(px(760.0), px(400.0)));
+            cx.run_until_parked();
+            let mut right = px(0.0);
+            for id in ["repository", "branch", "fetch", "pull", "push", "history-mode", "changes-mode", "stashes-mode", "search", "reload", "settings"] {
+                let bounds = cx.debug_bounds(id).unwrap();
+                assert!(bounds.left() >= right && bounds.size.width > px(20.0), "zoom {zoom}, {id}: {bounds:?} after {right:?}");
+                right = bounds.right();
+            }
+            assert!(right <= px(760.0), "zoom {zoom}: {right:?}");
+        }
+    }
+
+    #[gpui::test]
+    fn only_text_that_is_cut_off_has_itself_as_tooltip(cx: &mut TestAppContext) {
+        let (_tmp, repo) = temp_repo();
+        let long = "a summary that goes on ".repeat(20).trim().to_string();
+        for message in [&long, "short"] {
+            git(&repo, &["commit", "-q", "--allow-empty", "-m", message]);
+        }
+        let (_view, cx) = &mut open(&repo, cx);
+        assert!(!says("row-0", "short", cx));
+        assert!(says("row-1", &long, cx));
+    }
+
     /// `[keys]` of a config file.
     fn with_keys(keys: &[(&str, &[&str])]) -> Config {
         let keys = keys.iter().map(|(action, keys)| (action.to_string(), keys.iter().map(|key| key.to_string()).collect())).collect();
@@ -3323,7 +3428,7 @@ mod tests {
         cx.update(|window, _| window.activate_window());
         cx.run_until_parked();
         assert_eq!(colours(view, cx).0, crate::theme::PAPER.panel);
-        assert_eq!(settings.read_with(cx, |settings, _| settings::label(settings.problems().len())), "⚙ 1");
+        assert_eq!(settings.read_with(cx, |settings, _| settings::label(settings.problems().len())), "1");
 
         // Edited elsewhere, then changed here before that was read: both stay.
         edit("[general]\ntheme = \"light\"\nlight_theme = \"paper\"\nzoom = 2.0\n", 10);
@@ -3489,6 +3594,18 @@ mod tests {
                 press(&mut cx, &cmd(key));
                 shoot(&mut cx, name);
             }
+        }
+        // Tooltips, of a button and of a name that is cut off.
+        cx.update(|cx| settings.update(cx, |settings, cx| settings.configure(|config| (config.code_size, config.ui_font) = (12.5, String::new()), cx)));
+        cx.run_until_parked();
+        for (name, zoom, at) in [("button", 1.0, gpui::point(px(278.0), px(19.0))), ("row", 1.5, gpui::point(px(100.0), px(155.0)))] {
+            cx.update(|cx| settings.update(cx, |settings, cx| settings.configure(|config| config.zoom = zoom, cx)));
+            cx.run_until_parked();
+            let moved = gpui::MouseMoveEvent { position: at, pressed_button: None, modifiers: Modifiers::none() };
+            cx.update_window(window, |_, window, cx| window.dispatch_event(gpui::PlatformInput::MouseMove(moved), cx)).unwrap();
+            cx.advance_clock(Duration::from_secs(1));
+            cx.run_until_parked();
+            cx.capture_screenshot(window).unwrap().save(shots.join(format!("tooltip-{name}.png"))).unwrap();
         }
     }
 }

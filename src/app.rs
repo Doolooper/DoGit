@@ -1455,9 +1455,9 @@ impl DoGitApp {
     fn mode_switch(&mut self, ui: &mut egui::Ui) {
         let changed = self.worktree.status().map(|s| s.entries.len()).unwrap_or(0);
         let conflicts = self.worktree.status().map_or(0, |s| s.conflicted().count());
-        let in_progress = self.worktree.status().and_then(|s| s.operation.as_ref()).map(|op| op.kind.doing());
+        let in_progress = self.worktree.status().is_some_and(|s| s.operation.is_some());
         let changes = if changed == 0 { icons::CHANGES.to_string() } else { format!("{} {changed}", icons::CHANGES) };
-        let changes = if conflicts > 0 || in_progress.is_some() {
+        let changes = if conflicts > 0 || in_progress {
             egui::RichText::new(changes).color(ui.visuals().warn_fg_color)
         } else {
             egui::RichText::new(changes)
@@ -1468,15 +1468,8 @@ impl DoGitApp {
             if ui.add(egui::Button::selectable(self.mode == Mode::History, icons::HISTORY)).on_hover_text(self.keymap.tip("History", Action::History)).clicked() {
                 picked = Some(Mode::History);
             }
-            let tip = if let Some(doing) = in_progress {
-                self.keymap.tip(&format!("Changes: {doing}, {conflicts} file{} in conflict", if conflicts == 1 { "" } else { "s" }), Action::Changes)
-            } else if conflicts > 0 {
-                self.keymap.tip(&format!("Changes: {conflicts} file{} in conflict", if conflicts == 1 { "" } else { "s" }), Action::Changes)
-            } else if changed == 0 {
-                self.keymap.tip("Changes: working copy clean", Action::Changes)
-            } else {
-                self.keymap.tip(&format!("Changes: {changed} changed file{}", if changed == 1 { "" } else { "s" }), Action::Changes)
-            };
+            let about = self.worktree.status().map_or("working copy clean".into(), |s| s.about());
+            let tip = self.keymap.tip(&format!("Changes: {about}"), Action::Changes);
             if ui.add(egui::Button::selectable(self.mode == Mode::Changes, changes)).on_hover_text(tip).clicked() {
                 picked = Some(Mode::Changes);
             }

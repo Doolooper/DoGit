@@ -5,8 +5,8 @@
 use std::ops::Range;
 
 use gpui::{
-    AnyElement, AnyView, App, Bounds, ClickEvent, Context, Deferred, Div, DragMoveEvent, Empty, FontWeight, HighlightStyle, Hsla, IntoElement,
-    MouseDownEvent, PathBuilder, Pixels, Point, ScrollHandle, SharedString, Stateful, StyledText, UniformListScrollHandle, Window, anchored, canvas,
+    AnyElement, AnyView, App, Bounds, ClickEvent, Context, Deferred, Div, DragMoveEvent, ElementId, Empty, FillOptions, FillRule, FontWeight, HighlightStyle, Hsla, IntoElement,
+    MouseDownEvent, PathBuilder, PathStyle, Pixels, Point, ScrollHandle, SharedString, Stateful, StyledText, UniformListScrollHandle, Window, anchored, canvas,
     deferred, div, fill, point, prelude::*, px, quad, relative, size,
 };
 
@@ -14,6 +14,7 @@ use crate::badges::{Badge, RowBadges};
 use crate::git::RefKind;
 use crate::graph::{GraphRow, Y};
 use crate::highlight::{self, Language, State};
+use crate::icons::{self, Icon, Piece};
 use crate::look::{self, pt};
 use crate::theme::{Theme, color};
 
@@ -63,10 +64,10 @@ pub fn badges(row: &RowBadges, theme: &Theme) -> Div {
         .flex_shrink_0()
         .items_center()
         .gap_1()
-        .children(row.badges.iter().map(|badge| one_badge(badge, theme)))
+        .children(row.badges.iter().enumerate().map(|(i, badge)| one_badge(badge, theme).id(("badge", i)).tooltip(tip(badge.about()))))
 }
 
-fn one_badge(badge: &Badge, theme: &Theme) -> impl IntoElement {
+fn one_badge(badge: &Badge, theme: &Theme) -> Div {
     let (border, name, prefix) = match (badge.current, badge.kind) {
         (true, _) => (color(theme.badge_current), gpui::white(), gpui::white().opacity(0.75)),
         (_, RefKind::Local | RefKind::Head) => (color(theme.badge_local), color(theme.text), color(theme.weak)),
@@ -112,13 +113,54 @@ pub fn marked(text: &str, marks: &[usize], theme: &Theme) -> StyledText {
     StyledText::new(SharedString::from(text.to_owned())).with_highlights(ranges.into_iter().map(|range| (range, style)))
 }
 
+/// An icon as high as the text beside it.
+pub fn icon(icon: Icon, hue: u32) -> Div {
+    let shape = canvas(|_, _, _| (), move |bounds, _, window, _| paint_icon(icon, bounds, color(hue), window));
+    // As high as a line, so that a button with only an icon is as high as the others.
+    div().flex().flex_shrink_0().items_center().h(pt(21.0)).child(shape.size(pt(16.0)))
+}
+
+fn paint_icon(icon: Icon, bounds: Bounds<Pixels>, hue: Hsla, window: &mut Window) {
+    let scale = bounds.size.width / icons::SIDE;
+    let at = |[x, y]: [f32; 2]| bounds.origin + point(scale * x, scale * y);
+    let rule = FillOptions { fill_rule: FillRule::NonZero };
+    let mut path = PathBuilder::fill().with_style(PathStyle::Fill(rule));
+    for piece in icons::outline(icon) {
+        match piece {
+            Piece::Move(to) => path.move_to(at(to)),
+            Piece::Line(to) => path.line_to(at(to)),
+            Piece::Curve(bend, to) => path.curve_to(at(to), at(bend)),
+            Piece::Close => path.close(),
+        }
+    }
+    if let Ok(path) = path.build() {
+        window.paint_path(path, hue);
+    }
+}
+
+/// One line of text; what does not fit is cut off, and then the whole is its tooltip.
+pub fn cut(id: impl Into<ElementId>, text: impl Into<SharedString>) -> Stateful<Div> {
+    let text = text.into();
+    cut_styled(id, text.clone(), StyledText::new(text))
+}
+
+/// The same for text with styles: `styled` says `text`.
+pub fn cut_styled(id: impl Into<ElementId>, text: impl Into<SharedString>, styled: StyledText) -> Stateful<Div> {
+    let (text, layout) = (text.into(), styled.layout().clone());
+    div().id(id).min_w_0().truncate().child(styled).tooltip(move |_, cx| {
+        // The layout has the text as it was drawn.
+        if layout.text() == *text { cx.new(|_| Empty).into() } else { cx.new(|_| Tip(text.clone())).into() }
+    })
+}
+
 /// A button; give it its `on_click`, which a disabled one ignores.
 pub fn button(id: &'static str, label: impl Into<SharedString>, enabled: bool, theme: &Theme) -> Button {
-    Button { id, label: label.into(), enabled, text: theme.text, weak: theme.weak, line: theme.line, hover: theme.hover }
+    Button { id, icon: None, label: label.into(), enabled, text: theme.text, weak: theme.weak, line: theme.line, hover: theme.hover }
 }
 
 pub struct Button {
     id: &'static str,
+    icon: Option<Icon>,
     label: SharedString,
     enabled: bool,
     text: u32,
@@ -128,13 +170,37 @@ pub struct Button {
 }
 
 impl Button {
+    /// An icon before the label, which can be empty.
+    pub fn icon(self, icon: Icon) -> Self {
+        Self { icon: Some(icon), ..self }
+    }
+
+    /// In this colour instead of the text's.
+    pub fn hue(self, hue: u32) -> Self {
+        Self { text: hue, ..self }
+    }
+
     pub fn on_click(self, act: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Stateful<Div> {
         let hover = color(self.hover);
-        let button = div().id(self.id).flex_shrink_0().px_2().py(pt(2.0)).rounded(pt(4.0)).border_1().border_color(color(self.line)).child(self.label);
+        let hue = if self.enabled { self.text } else { self.weak };
+        let button = div()
+            .id(self.id)
+            .flex()
+            .flex_shrink_0()
+            .items_center()
+            .gap_1()
+            .px_2()
+            .py(pt(2.0))
+            .rounded(pt(4.0))
+            .border_1()
+            .border_color(color(self.line))
+            .text_color(color(hue))
+            .children(self.icon.map(|shape| icon(shape, hue)))
+            .when(!self.label.is_empty(), |el| el.child(div().min_w_0().truncate().child(self.label)));
         if self.enabled {
-            button.text_color(color(self.text)).hover(move |el| el.bg(hover)).on_click(act)
+            button.hover(move |el| el.bg(hover)).on_click(act)
         } else {
-            button.text_color(color(self.weak))
+            button
         }
     }
 }
@@ -148,7 +214,7 @@ pub fn tree_label(depth: usize, mark: &'static str, mark_color: Hsla, name: Stri
         .items_center()
         .gap_1()
         .child(div().ml(pt(depth as f32 * 14.0)).w(pt(14.0)).flex_shrink_0().text_center().text_color(mark_color).child(mark))
-        .child(div().flex_1().min_w_0().truncate().child(name))
+        .child(cut("name", name).flex_1())
 }
 
 pub fn folder_label(depth: usize, open: bool, name: &str, files: usize, theme: &Theme) -> Div {
@@ -278,8 +344,8 @@ pub fn git_said(error: &str) -> String {
 }
 
 /// What an element says when the mouse rests on it, for its `tooltip`.
-pub fn tip(text: String) -> impl Fn(&mut Window, &mut App) -> AnyView {
-    let text = SharedString::from(text);
+pub fn tip(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> AnyView {
+    let text = text.into();
     move |_, cx| cx.new(|_| Tip(text.clone())).into()
 }
 
@@ -289,6 +355,7 @@ impl Render for Tip {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::of(window, cx);
         div()
+            .debug_selector(|| format!("tip: {}", self.0))
             .max_w(pt(480.0))
             .px_2()
             .py_1()

@@ -22,7 +22,7 @@ pub fn paint_row(ui: &egui::Ui, painter: &Painter, x: f32, cy: f32, row: &RowBad
     let mut x = x;
     for (k, badge) in row.badges.iter().enumerate() {
         let rect = paint_badge(painter, x, cy, badge, &font, visuals);
-        let tip = tooltip(badge);
+        let tip = badge.about();
         ui.interact(rect, ui.scope_id().with(("badge", row_index, k)), Sense::hover()).on_hover_text(tip);
         x = rect.right() + GAP;
     }
@@ -33,7 +33,7 @@ pub fn paint_row(ui: &egui::Ui, painter: &Painter, x: f32, cy: f32, row: &RowBad
         let response = ui.interact(rect, ui.scope_id().with(("folded", row_index)), Sense::click());
         let color = if response.hovered() { visuals.text_color() } else { visuals.weak_text_color() };
         painter.galley(Pos2::new(rect.left() + 2.0, cy - galley.size().y / 2.0), galley, color);
-        let response = response.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(folded_list(&row.folded));
+        let response = response.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(row.about_folded());
         if response.clicked() {
             clicked = row.folded.first().cloned();
         }
@@ -141,30 +141,4 @@ fn paint_cloud(painter: &Painter, center: Pos2, color: Color32) {
     painter.circle_filled(Pos2::new(x + 0.2, y - 1.6), 3.1, color);
     painter.circle_filled(Pos2::new(x + 3.4, y + 0.5), 2.4, color);
     painter.rect_filled(Rect::from_min_max(Pos2::new(x - 3.0, y + 0.5), Pos2::new(x + 3.4, y + 2.9)), CornerRadius::ZERO, color);
-}
-
-fn tooltip(badge: &Badge) -> String {
-    let mut tip = match badge.kind {
-        RefKind::Head => "HEAD (detached)".to_string(),
-        RefKind::Local => format!("Branch {}", badge.full),
-        RefKind::Remote => format!("Remote branch {}", badge.full),
-        RefKind::Tag => format!("Tag {}", badge.full),
-    };
-    if badge.current && badge.kind == RefKind::Local {
-        tip.push_str(" (checked out)");
-    }
-    if let Some(upstream) = &badge.synced_with {
-        tip.push_str(&format!("\nIn sync with {upstream}"));
-    }
-    tip
-}
-
-fn folded_list(folded: &[String]) -> String {
-    const SHOWN: usize = 15;
-    let mut text = folded.iter().take(SHOWN).cloned().collect::<Vec<_>>().join("\n");
-    if folded.len() > SHOWN {
-        text.push_str(&format!("\n… and {} more", folded.len() - SHOWN));
-    }
-    text.push_str("\n\nClick to open in the branch window");
-    text
 }

@@ -320,16 +320,13 @@ impl BranchPicker {
             Row::Folder { name, depth, count, expanded, .. } => base
                 .pl(indent(*depth))
                 .child(picker::mark().text_color(color(theme.weak)).child(if *expanded { "▾" } else { "▸" }))
-                .child(div().flex_1().min_w_0().truncate().child(format!("{name}/")))
+                .child(parts::cut("name", format!("{name}/")).flex_1())
                 .child(small(count.to_string())),
             Row::Ref { section, index, depth, label, highlight } => {
                 let branch = open.catalog.get(*section, *index);
-                let name = div()
+                let name = parts::cut_styled("name", label.clone(), parts::marked(label, highlight, theme))
                     .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .when(branch.is_head, |el| el.font_weight(gpui::FontWeight::SEMIBOLD))
-                    .child(parts::marked(label, highlight, theme));
+                    .when(branch.is_head, |el| el.font_weight(gpui::FontWeight::SEMIBOLD));
                 let base = base
                     .pl(indent(*depth))
                     .child(picker::mark().when(branch.is_head, |el| el.text_color(color(theme.badge_current)).child("●")))
@@ -339,11 +336,11 @@ impl BranchPicker {
                     base.child(button("checkout", "Checkout", !branch.is_head).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                         cx.stop_propagation();
                         this.activate(cx);
-                    })).py_0().text_size(pt(12.0)))
+                    })).tooltip(parts::tip("Enter")).py_0().text_size(pt(12.0)))
                     .child(button("show", "Show", branch.target.is_some()).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                         cx.stop_propagation();
                         this.show_in_history(cx);
-                    })).py_0().text_size(pt(12.0)))
+                    })).tooltip(parts::tip(format!("Show in the history ({})", shortcuts::cmd("Enter")))).py_0().text_size(pt(12.0)))
                 } else if branch.is_head {
                     base.child(small("current".into()))
                 } else {
