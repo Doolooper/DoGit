@@ -1219,6 +1219,9 @@ $env:DOGIT_TEST_REPO = "D:\path\to\repo"; cargo test --release load_real_repo --
 
 ## Moving to GPUI: what maps to what
 
+An experiment with GPUI 0.3.0 (history, commit details and diffs) is in
+`gpui/`; what it measured and what is left are in [GPUI.md](GPUI.md).
+
 GPUI is retained/immediate hybrid, GPU-rendered, and has few built-in widgets
 (`gpui-component` adds many). The UI-free modules move unchanged; only
 `app.rs` and `main.rs` are rewritten. GPUI names below are from its 2025
@@ -1250,8 +1253,9 @@ Things to check before switching:
 
 - GPUI's API is pre-1.0 and follows Zed's needs, so pin a version (or git
   revision) and expect breaking changes.
-- Compare binary size and startup time against the egui build. GPUI apps are
-  larger; the size target may need relaxing.
+- Compare binary size and startup time against the egui build. Measured on
+  macOS in [GPUI.md](GPUI.md): a bare GPUI window is 0.46 MB larger than a
+  bare egui one. Not yet measured with every feature, or on Windows or Linux.
 - Linux and Windows backends are newer than macOS; test all three early.
 
 ## Running
