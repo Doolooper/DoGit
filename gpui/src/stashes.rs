@@ -1,5 +1,5 @@
 //! The Stashes mode: the stash list, the selected stash's files and diff,
-//! and the dialogs to stash and to drop. Git work is in `stash.rs`.
+//! the right-click menu, and the dialogs to stash and to drop. Git work is in `stash.rs`.
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -8,8 +8,8 @@ use std::sync::Arc;
 
 use gix::ObjectId;
 use gpui::{
-    App, ClickEvent, ClipboardItem, Context, DragMoveEvent, Entity, FocusHandle, Focusable, FontWeight, Pixels, ScrollStrategy, Task,
-    UniformListScrollHandle, Window, div, prelude::*, px, uniform_list,
+    App, ClickEvent, ClipboardItem, Context, DragMoveEvent, Entity, FocusHandle, Focusable, FontWeight, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels,
+    Point, ScrollStrategy, Task, UniformListScrollHandle, Window, div, prelude::*, px, uniform_list,
 };
 
 use crate::changes::Changes;
@@ -32,6 +32,20 @@ enum Dialog {
     /// Yes or no before dropping.
     Drop(Stash),
 }
+
+/// The right-click menu of a stash.
+struct Menu {
+    stash: Stash,
+    /// The choice the arrow keys are on.
+    at: usize,
+    position: Point<Pixels>,
+}
+
+const MENU: [(StashOp, &str, &str); 3] = [
+    (StashOp::Apply, "Apply", "Put the changes back, keep the stash"),
+    (StashOp::Pop, "Pop", "Put the changes back, drop the stash"),
+    (StashOp::Drop, "Drop…", "Delete the stash"),
+];
 
 /// The files of a stash, as a folder tree.
 struct Files {
@@ -63,6 +77,8 @@ pub struct Stashes {
     /// Files and diffs are read only while the mode is shown.
     visible: bool,
     dialog: Option<Dialog>,
+    menu: Option<Menu>,
+    /// The keyboard's place in either.
     dialog_focus: FocusHandle,
     message: Entity<Field>,
     /// What the running command is doing.
@@ -109,6 +125,7 @@ impl Stashes {
             diff: None,
             visible: false,
             dialog: None,
+            menu: None,
             dialog_focus: cx.focus_handle(),
             message: cx.new(|cx| Field::new("Message (optional)", false, cx)),
             running: None,
@@ -139,7 +156,7 @@ impl Stashes {
     /// The mode is shown or left. A dialog does not wait for it to come back.
     pub fn set_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
         self.visible = visible;
-        self.dialog = None;
+        self.close_open();
         if visible {
             self.refresh(cx);
             self.read_files(cx);
@@ -149,6 +166,7 @@ impl Stashes {
     /// Close what is open over the window.
     pub fn close_open(&mut self) {
         self.dialog = None;
+        self.menu = None;
     }
 
     /// Read the list again; what is shown stays until it is there.
@@ -172,6 +190,10 @@ impl Stashes {
         if self.position().is_none() {
             let list = self.list();
             self.selected = list.get(at.min(list.len().saturating_sub(1))).map(|s| s.id);
+        }
+        // A menu about a stash that is gone, or has another number now.
+        if self.menu.as_ref().is_some_and(|menu| !self.list().contains(&menu.stash)) {
+            self.menu = None;
         }
         self.read_files(cx);
     }
@@ -275,9 +297,34 @@ impl Stashes {
         }
     }
 
+    pub fn open_menu(&mut self, row: usize, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(stash) = self.list().get(row).cloned() else { return };
+        self.select(row, cx);
+        self.menu = Some(Menu { stash, at: 0, position });
+        self.dialog_focus.focus(window, cx);
+        // Or the press that opens it gives the keyboard to the list below.
+        window.prevent_default();
+        cx.notify();
+    }
+
+    /// Run what the arrow keys are on in the menu, unless git is busy: then it waits.
+    fn pick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.can_write(cx)
+            && let Some(menu) = self.menu.take()
+        {
+            self.close_dialog(window, cx);
+            self.start(MENU[menu.at].0, menu.stash, window, cx);
+        }
+    }
+
     /// Run `op` on the selected stash; dropping asks first.
-    fn start(&mut self, op: StashOp, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(stash) = self.position().map(|at| self.list()[at].clone()) else { return };
+    fn start_selected(&mut self, op: StashOp, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(at) = self.position() {
+            self.start(op, self.list()[at].clone(), window, cx);
+        }
+    }
+
+    fn start(&mut self, op: StashOp, stash: Stash, window: &mut Window, cx: &mut Context<Self>) {
         if op == StashOp::Drop {
             self.dialog = Some(Dialog::Drop(stash));
             self.dialog_focus.focus(window, cx);
@@ -294,7 +341,7 @@ impl Stashes {
     }
 
     fn close_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.dialog = None;
+        self.close_open();
         self.focus.focus(window, cx);
         cx.notify();
     }
@@ -433,6 +480,11 @@ impl Stashes {
                 )
                 .child(div().w(px(100.0)).pl_2().flex_shrink_0().text_color(weak).child(format!("{} ago", branches::relative_age(now, stash.time_seconds))))
                 .child(mono().w(px(72.0)).child(stash.id.to_hex_with_len(8).to_string()))
+                .debug_selector(|| format!("stash-{row}"))
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |this, event: &MouseDownEvent, window, cx| this.open_menu(row, event.position, window, cx)),
+                )
                 .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                     this.focus.focus(window, cx);
                     this.select(row, cx);
@@ -445,7 +497,7 @@ impl Stashes {
         let weak = color(theme.weak);
         let can_write = self.can_write(cx);
         let op = |id: &'static str, label: &'static str, op: StashOp, cx: &mut Context<Self>| {
-            parts::button(id, label, can_write, theme).on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.start(op, window, cx)))
+            parts::button(id, label, can_write, theme).on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.start_selected(op, window, cx)))
         };
         let origin = match &stash.branch {
             Some(branch) => format!("on {branch}"),
@@ -582,22 +634,10 @@ impl Stashes {
         let (title, confirm, body) = match dialog {
             Dialog::Push(include) => {
                 let options = Include::ALL.into_iter().enumerate().map(|(i, option)| {
-                    let hover = color(theme.hover);
-                    div()
-                        .id(("include", i))
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .px_1()
-                        .py(px(2.0))
-                        .rounded(px(4.0))
-                        .hover(move |el| el.bg(hover))
-                        .child(parts::radio(option == *include, theme))
-                        .child(option.label())
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            this.dialog = Some(Dialog::Push(option));
-                            cx.notify();
-                        }))
+                    parts::choice(i, option.label(), option == *include, theme).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.dialog = Some(Dialog::Push(option));
+                        cx.notify();
+                    }))
                 });
                 let options: Vec<_> = options.collect();
                 ("Stash changes", "Stash", div().flex().flex_col().gap_2().child(self.message.clone()).child(div().children(options)))
@@ -628,6 +668,50 @@ impl Stashes {
                     ),
             );
         parts::over_window(panel, cancel, window)
+    }
+}
+
+impl Stashes {
+    fn menu_over(&self, menu: &Menu, theme: &'static Theme, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let can_write = self.can_write(cx);
+        let rows = MENU.iter().enumerate().map(|(i, (_, label, hint))| {
+            parts::menu_item(i, label, hint, i == menu.at, can_write, theme)
+                .debug_selector(|| format!("stash-{label}"))
+                .on_mouse_move(cx.listener(move |this, _: &MouseMoveEvent, _, cx| {
+                    if let Some(menu) = &mut this.menu
+                        && menu.at != i
+                    {
+                        menu.at = i;
+                        cx.notify();
+                    }
+                }))
+                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                    if let Some(menu) = &mut this.menu {
+                        menu.at = i;
+                    }
+                    this.pick(window, cx);
+                }))
+        });
+        let rows: Vec<_> = rows.collect();
+        let step = |by: isize| {
+            move |this: &mut Self, cx: &mut Context<Self>| {
+                if let Some(menu) = &mut this.menu {
+                    menu.at = menu.at.saturating_add_signed(by).min(MENU.len() - 1);
+                    cx.notify();
+                }
+            }
+        };
+        let (up, down) = (step(-1), step(1));
+        let panel = parts::menu_panel(theme)
+            .children(rows)
+            .key_context("Dialog")
+            .track_focus(&self.dialog_focus)
+            .on_action(cx.listener(|this, _: &Confirm, window, cx| this.pick(window, cx)))
+            .on_action(cx.listener(|this, _: &Cancel, window, cx| this.close_dialog(window, cx)))
+            .on_action(cx.listener(move |this, _: &Up, _, cx| up(this, cx)))
+            .on_action(cx.listener(move |this, _: &Down, _, cx| down(this, cx)));
+        let outside = cx.listener(|this, _: &MouseDownEvent, window, cx| this.close_dialog(window, cx));
+        parts::menu_over_window(panel, menu.position, outside, window)
     }
 }
 
@@ -662,6 +746,7 @@ impl Render for Stashes {
                     .when(selected.is_some(), |el| el.child(self.diff(theme))),
             )
             .when_some(selected.as_ref(), |el, stash| el.child(self.details(stash, theme, cx)))
+            .when_some(self.menu.as_ref(), |el, menu| el.child(self.menu_over(menu, theme, window, cx)))
             .when_some(self.dialog.clone(), |el, dialog| el.child(self.dialog(&dialog, theme, window, cx)))
     }
 }
@@ -701,7 +786,12 @@ pub mod tests {
 
         /// As the Apply, Pop and Drop… buttons.
         pub fn press(&mut self, op: StashOp, window: &mut Window, cx: &mut Context<Self>) {
-            self.start(op, window, cx);
+            self.start_selected(op, window, cx);
+        }
+
+        /// The choice of the open menu the arrow keys are on.
+        pub fn menu(&self) -> Option<&'static str> {
+            self.menu.as_ref().map(|menu| MENU[menu.at].1)
         }
     }
 }

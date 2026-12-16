@@ -70,12 +70,6 @@ fn with_key(text: &str, key: char) -> String {
     if cfg!(target_os = "macos") { format!("{text} (⇧⌘{key})") } else { format!("{text} (Ctrl+Shift+{key})") }
 }
 
-/// What git said, without our "git push failed: " before it: the bar has a title.
-fn reason(error: &str) -> String {
-    let said = error.strip_prefix("git ").and_then(|rest| rest.split_once(" failed: ")).map(|(_, said)| said);
-    said.filter(|said| !said.trim().is_empty()).unwrap_or(error).to_string()
-}
-
 impl Remote {
     pub fn new(path: PathBuf, changes: Entity<Changes>, cx: &mut Context<Self>) -> Self {
         // The counts and the upstream are in the status.
@@ -160,7 +154,7 @@ impl Remote {
                 let ended = match result {
                     Ok(summary) => Ended::Done(summary),
                     Err(_) if cancelled => Ended::Cancelled,
-                    Err(error) => Ended::Failed(reason(&format!("{error:#}"))),
+                    Err(error) => Ended::Failed(parts::git_said(&format!("{error:#}"))),
                 };
                 this.last = Some((name, ended));
                 cx.emit(Synced);
@@ -298,13 +292,6 @@ mod tests {
             self.last = Some(("Push", Ended::Failed(error.into())));
             cx.notify();
         }
-    }
-
-    #[test]
-    fn keeps_what_git_said() {
-        assert_eq!(reason("git push failed: To x\n ! [rejected] git failed: no"), "To x\n ! [rejected] git failed: no");
-        assert_eq!(reason("git pull failed: "), "git pull failed: ");
-        assert_eq!(reason("this repository has no remote to push to"), "this repository has no remote to push to");
     }
 
     #[test]

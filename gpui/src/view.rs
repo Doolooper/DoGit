@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use gix::ObjectId;
 use gpui::{
-    AnyWindowHandle, App, ClickEvent, Context, DragMoveEvent, Entity, FocusHandle, Focusable, MouseButton, MouseDownEvent, Pixels, ScrollHandle, ScrollStrategy,
+    AnyWindowHandle, App, ClickEvent, Context, DragMoveEvent, Entity, FocusHandle, Focusable, MouseButton, MouseDownEvent, Pixels, Point, ScrollHandle, ScrollStrategy,
     SharedString, Task, UniformListScrollHandle, Window, div, prelude::*, px, uniform_list,
 };
 
@@ -18,6 +18,7 @@ use crate::badges::{BadgeRules, RowBadges};
 use crate::blame_view;
 use crate::branch_picker::{BranchPicker, PickerEvent};
 use crate::changes::{Changes, Committed};
+use crate::commit_menu::{self, CommitEvent, CommitMenu};
 use crate::diff::{self, FileChange};
 use crate::diff_view;
 use crate::field::{Changed, Field};
@@ -179,6 +180,7 @@ pub struct DoGit {
     branch_picker: Entity<BranchPicker>,
     repo_picker: Entity<RepoPicker>,
     file_menu: Entity<FileMenu>,
+    commit_menu: Entity<CommitMenu>,
     /// Select the commit HEAD is at when the history is read: a checkout moved it.
     to_head: bool,
     selected: Option<Selected>,
@@ -250,6 +252,20 @@ impl DoGit {
             }
         })
         .detach();
+        let commit_menu = cx.new(CommitMenu::new);
+        cx.subscribe_in(&commit_menu, window, |this, _, event: &CommitEvent, window, cx| match event {
+            CommitEvent::Closed => this.picker_closed(window, cx),
+            CommitEvent::Done { moved } => {
+                if *moved {
+                    this.to_head = true;
+                    this.close_file_history(cx);
+                }
+                this.reload_history(cx);
+            }
+        })
+        .detach();
+        // The toolbar says what it does and did.
+        cx.observe(&commit_menu, |_, _, cx| cx.notify()).detach();
         let window_handle = window.window_handle();
         let focus = cx.focus_handle();
         focus.focus(window, cx);
@@ -263,6 +279,7 @@ impl DoGit {
             branch_picker,
             repo_picker,
             file_menu,
+            commit_menu,
             window: window_handle,
             to_head: false,
             selected: None,
@@ -315,6 +332,7 @@ impl DoGit {
             self.tracing = Task::ready(());
             self.to_head = false;
             self.close_pickers(cx);
+            self.commit_menu.update(cx, |menu, cx| menu.forget(cx));
         }
         let job = cx.background_spawn(async move {
             let repo = match previous {
@@ -534,6 +552,14 @@ impl DoGit {
         });
     }
 
+    /// The menu of a commit, which is selected.
+    fn open_commit_menu(&mut self, commit: usize, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        self.select(commit, cx);
+        let State::Ready(loaded) = &self.state else { return };
+        let target = commit_menu::Target { repo: Arc::clone(&loaded.repo), commit, changes: self.changes.clone() };
+        self.commit_menu.update(cx, |menu, cx| menu.open(target, position, window, cx));
+    }
+
     /// The branch window, at the ref `at` or the current branch.
     fn open_branches(&mut self, at: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
         let State::Ready(loaded) = &self.state else { return };
@@ -553,11 +579,13 @@ impl DoGit {
         self.branch_picker.update(cx, |picker, cx| picker.close(cx));
         self.repo_picker.update(cx, |picker, cx| picker.close(cx));
         self.file_menu.update(cx, |menu, cx| menu.close(cx));
+        self.commit_menu.update(cx, |menu, cx| menu.close(cx));
     }
 
     /// Take the keyboard back, unless the other window opened in its place.
     fn picker_closed(&self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.branch_picker.read(cx).is_open() && !self.repo_picker.read(cx).is_open() && !self.file_menu.read(cx).is_open() {
+        let open = self.branch_picker.read(cx).is_open() || self.repo_picker.read(cx).is_open() || self.file_menu.read(cx).is_open();
+        if !open && !self.commit_menu.read(cx).is_open() {
             self.focus_mode(window, cx);
         }
     }
@@ -879,7 +907,18 @@ impl DoGit {
                 )
             })
             .children(self.remote.clone())
-            .child(div().flex_1().min_w_0().truncate().text_color(color(theme.weak)).child(detail))
+            .child(match self.commit_menu.read(cx).status() {
+                // What the menu of a commit does or did, until it is clicked.
+                Some(status) => div()
+                    .id("commit-status")
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .child(status)
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.commit_menu.update(cx, CommitMenu::dismiss)))
+                    .into_any_element(),
+                None => div().flex_1().min_w_0().truncate().text_color(color(theme.weak)).child(detail).into_any_element(),
+            })
             .child(tab("history-mode", "History".into(), Mode::History, cx))
             .when(self.changes.is_some(), |el| {
                 let label = changed.map_or("Changes".into(), |n| format!("Changes ({n})"));
@@ -890,13 +929,14 @@ impl DoGit {
             .child(parts::button("reload", "Reload", true, theme).on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.reload(&Reload, window, cx))))
     }
 
-    /// Why the last fetch, pull or push failed, in git's words.
-    fn sync_error(&self, theme: &'static Theme, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
-        let (name, error) = self.remote.as_ref()?.read(cx).error()?;
-        let (title, error) = (format!("{name} failed"), error.to_string());
-        let close = parts::button("dismiss", "✕", true, theme).on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.with_remote(cx, Remote::dismiss)));
-        Some(
+    /// Why the last fetch, pull or push failed, and the last command from the
+    /// menu of a commit, in git's words.
+    fn errors(&self, theme: &'static Theme, cx: &mut Context<Self>) -> Vec<gpui::Stateful<gpui::Div>> {
+        let remote = self.remote.as_ref().and_then(|remote| remote.read(cx).error()).map(|(name, error)| (format!("{name} failed"), error.to_string()));
+        let commit = self.commit_menu.read(cx).error().map(|(name, error)| (format!("{name} failed"), error.to_string()));
+        let bar = |id: &'static str, (title, error): (String, String), close: gpui::Stateful<gpui::Div>| {
             div()
+                .id(id)
                 .flex()
                 .flex_shrink_0()
                 .items_start()
@@ -906,9 +946,18 @@ impl DoGit {
                 .border_b_1()
                 .border_color(color(theme.line))
                 .child(div().flex_shrink_0().font_weight(gpui::FontWeight::SEMIBOLD).text_color(color(theme.deleted)).child(title))
-                .child(div().id("sync-error").flex_1().min_w_0().max_h(px(120.0)).overflow_y_scroll().child(error))
-                .child(close.debug_selector(|| "dismiss".into())),
-        )
+                .child(div().id("error").flex_1().min_w_0().max_h(px(120.0)).overflow_y_scroll().child(error))
+                .child(close.debug_selector(|| "dismiss".into()))
+        };
+        let close = || parts::button("dismiss", "✕", true, theme);
+        let remote = remote.map(|error| {
+            bar("sync-error", error, close().on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.with_remote(cx, Remote::dismiss))))
+        });
+        let commit = commit.map(|error| {
+            let dismiss = cx.listener(|this: &mut Self, _: &ClickEvent, _, cx| this.commit_menu.update(cx, CommitMenu::dismiss));
+            bar("commit-error", error, close().on_click(dismiss))
+        });
+        remote.into_iter().chain(commit).collect()
     }
 
     fn no_repository(&self, why: String, theme: &'static Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -1210,6 +1259,11 @@ fn history_row(
             .child(div().w(px(150.0)).pl_3().flex_shrink_0().truncate().child(marked(&commit.author_name)))
             .child(div().w(px(130.0)).pl_2().flex_shrink_0().text_color(weak).child(git::format_time(commit.time_seconds, commit.time_offset)))
             .child(div().w(px(80.0)).flex_shrink_0().font(parts::mono()).text_size(px(12.0)).text_color(weak).child(hash))
+            .debug_selector(|| format!("row-{row}"))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, event: &MouseDownEvent, window, cx| this.open_commit_menu(index, event.position, window, cx)),
+            )
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                 this.focus.focus(window, cx);
                 this.select(index, cx);
@@ -1274,11 +1328,12 @@ impl Render for DoGit {
             .text_color(color(theme.text))
             .text_size(px(13.0))
             .child(self.toolbar(theme, cx))
-            .children(self.sync_error(theme, cx))
+            .children(self.errors(theme, cx))
             .child(div().flex_1().min_h_0().child(body))
             .child(self.branch_picker.clone())
             .child(self.repo_picker.clone())
             .child(self.file_menu.clone())
+            .child(self.commit_menu.clone())
     }
 }
 
@@ -2514,6 +2569,208 @@ mod tests {
         assert_eq!(ended(remote, cx), "Fetch done");
     }
 
+    /// Right-click the commit with this message, and go down to this choice of its menu.
+    fn choose(view: &Entity<DoGit>, message: &str, choice: &str, cx: &mut VisualTestContext) {
+        let row = view.read_with(cx, |view, _| {
+            let State::Ready(loaded) = &view.state else { panic!("no history") };
+            let commit = loaded.repo.commits.iter().position(|commit| commit.summary == message).expect("the commit");
+            loaded.row_of(commit).expect("the commit is shown")
+        });
+        press_on(format!("row-{row}").leak(), MouseButton::Right, cx);
+        assert_eq!(selected_message(view, cx), message);
+        for _ in 0..12 {
+            if menu_at(view, cx) == Some(choice) {
+                return;
+            }
+            keys(cx, "down");
+        }
+        panic!("no {choice} in the menu");
+    }
+
+    /// The choice the arrow keys are on in the menu of a commit, or the title of its dialog.
+    fn menu_at(view: &Entity<DoGit>, cx: &mut VisualTestContext) -> Option<&'static str> {
+        view.read_with(cx, |view, cx| view.commit_menu.read(cx).shown())
+    }
+
+    fn commit_status(view: &Entity<DoGit>, cx: &mut VisualTestContext) -> Option<String> {
+        view.read_with(cx, |view, cx| view.commit_menu.read(cx).status())
+    }
+
+    fn clipboard(cx: &mut VisualTestContext) -> String {
+        cx.read_from_clipboard().and_then(|item| item.text()).unwrap_or_default()
+    }
+
+    #[gpui::test]
+    fn the_menu_of_a_commit_copies_and_closes(cx: &mut TestAppContext) {
+        let (_tmp, repo) = branched();
+        git(&repo, &["commit", "-q", "--allow-empty", "-m", "fourth", "-m", "With details."]);
+        let (view, cx) = &mut open(&repo, cx);
+        choose(view, "second", "Copy hash", cx);
+        keys(cx, "enter");
+        assert_eq!(menu_at(view, cx), None);
+        assert_eq!(clipboard(cx), git(&repo, &["rev-parse", "v1"]).trim());
+        choose(view, "fourth", "Copy message", cx);
+        press_on("commit-Copy message", MouseButton::Left, cx);
+        assert_eq!(clipboard(cx), "fourth\n\nWith details.");
+
+        // Nothing to check out at HEAD: neither the mouse nor the keys can.
+        choose(view, "fourth", "Copy message", cx);
+        press_on("commit-Check out…", MouseButton::Left, cx);
+        assert_eq!(menu_at(view, cx), Some("Copy message"));
+        keys(cx, "down");
+        assert_eq!(menu_at(view, cx), Some("New branch here…"));
+        // The window's shortcuts wait, and the list has the keyboard again after Esc.
+        keys(cx, &cmd("2"));
+        assert_eq!(view.read_with(cx, |view, _| view.mode), Mode::History);
+        keys(cx, "escape down");
+        assert_eq!(menu_at(view, cx), None);
+        assert_ne!(selected_message(view, cx), "fourth");
+    }
+
+    #[gpui::test]
+    fn creates_branches_and_tags_at_a_commit(cx: &mut TestAppContext) {
+        let (_tmp, repo) = branched();
+        let (view, cx) = &mut open(&repo, cx);
+        let at = |name: &str| git(&repo, &["log", "-1", "--format=%s", name]).trim().to_string();
+
+        choose(view, "second", "New branch here…", cx);
+        keys(cx, "enter");
+        assert_eq!(menu_at(view, cx), Some("New branch"));
+        // No name, then a bad one: Enter waits.
+        keys(cx, "enter");
+        cx.simulate_input("a..b");
+        keys(cx, "enter");
+        assert_eq!(menu_at(view, cx), Some("New branch"));
+        keys(cx, &cmd("a"));
+        cx.simulate_input("fix/one");
+        keys(cx, "down enter"); // only create it
+        assert_eq!(menu_at(view, cx), None);
+        assert_eq!(commit_status(view, cx).as_deref(), Some("✓ Created branch fix/one"));
+        assert_eq!((at("fix/one").as_str(), head(&repo).as_str()), ("second", "main"));
+        assert_eq!(selected_message(view, cx), "second");
+
+        choose(view, "first", "New branch here…", cx);
+        keys(cx, "enter");
+        cx.simulate_input("fix/two");
+        keys(cx, "enter");
+        assert_eq!(head(&repo), "fix/two");
+        assert_eq!(std::fs::read_to_string(repo.join("a.txt")).unwrap(), "one\n");
+
+        choose(view, "third", "New tag here…", cx);
+        keys(cx, "enter");
+        cx.simulate_input("v2");
+        keys(cx, "enter");
+        assert_eq!(at("v2"), "third");
+        // Git says no: the reason is shown until it is dismissed.
+        choose(view, "third", "New tag here…", cx);
+        keys(cx, "enter");
+        cx.simulate_input("v2");
+        keys(cx, "enter");
+        let error = view.read_with(cx, |view, cx| view.commit_menu.read(cx).error().map(|(name, error)| format!("{name}: {error}")));
+        assert!(error.as_ref().is_some_and(|error| error.starts_with("New tag: ") && error.contains("already exists")), "{error:?}");
+        press_on("dismiss", MouseButton::Left, cx);
+        assert!(view.read_with(cx, |view, cx| view.commit_menu.read(cx).error().is_none()));
+    }
+
+    #[gpui::test]
+    fn checkout_and_reset_ask_first(cx: &mut TestAppContext) {
+        let (_tmp, repo) = branched();
+        let (view, cx) = &mut open(&repo, cx);
+        let message = || git(&repo, &["log", "-1", "--format=%s"]).trim().to_string();
+        std::fs::write(repo.join("a.txt"), "not committed\n").unwrap();
+
+        choose(view, "second", "Reset to here, hard…", cx);
+        keys(cx, "enter");
+        assert_eq!(menu_at(view, cx), Some("Reset (hard)"));
+        keys(cx, "escape");
+        assert_eq!((menu_at(view, cx), message().as_str()), (None, "third"));
+        assert_eq!(std::fs::read_to_string(repo.join("a.txt")).unwrap(), "not committed\n");
+
+        choose(view, "second", "Reset to here, hard…", cx);
+        keys(cx, "enter enter");
+        assert_eq!((message().as_str(), head(&repo).as_str()), ("second", "main"));
+        assert_eq!(std::fs::read_to_string(repo.join("a.txt")).unwrap(), "two\n");
+        assert_eq!(selected_message(view, cx), "second");
+
+        choose(view, "first", "Check out…", cx);
+        keys(cx, "enter enter");
+        assert_eq!((message().as_str(), head(&repo).as_str()), ("first", "HEAD"));
+        assert_eq!(selected_message(view, cx), "first");
+    }
+
+    #[gpui::test]
+    fn cherry_picks_and_reverts(cx: &mut TestAppContext) {
+        let (_tmp, repo) = branched();
+        git(&repo, &["checkout", "-q", "topic/a"]);
+        commit_file(&repo, "new.txt", "new\n");
+        git(&repo, &["checkout", "-q", "main"]);
+        let (view, cx) = &mut open(&repo, cx);
+        let changes = view.read_with(cx, |view, _| view.changes.clone().unwrap());
+
+        // The new commit is selected.
+        choose(view, "new.txt: new", "Cherry-pick", cx);
+        keys(cx, "enter");
+        assert!(repo.join("new.txt").exists());
+        let is_head = |cx: &mut VisualTestContext| view.read_with(cx, |view, _| view.head_commit() == view.selected.as_ref().map(|s| s.commit));
+        assert!(is_head(cx));
+        let new = selected_message(view, cx);
+        assert_eq!(new, "new.txt: new");
+        choose(view, "third", "Revert", cx);
+        keys(cx, "enter");
+        assert!(is_head(cx));
+        assert_eq!(selected_message(view, cx), "Revert \"third\"");
+        assert_eq!(std::fs::read_to_string(repo.join("a.txt")).unwrap(), "two\n");
+
+        // While git runs, only copying is offered.
+        assert!(changes.update(cx, |changes, cx| changes.hold(cx)));
+        choose(view, "on topic", "Copy message", cx);
+        keys(cx, "down");
+        assert_eq!(menu_at(view, cx), Some("Copy message"));
+        keys(cx, "escape");
+        changes.update(cx, |changes, cx| changes.release(cx));
+        cx.run_until_parked();
+
+        // It stops on a conflict: git says why, and Changes has the rest.
+        choose(view, "on topic", "Cherry-pick", cx);
+        keys(cx, "enter");
+        assert!(view.read_with(cx, |view, cx| view.commit_menu.read(cx).error().is_some()));
+        assert_eq!(lists(&changes, cx)[0], "a.txt");
+        assert!(!changes.read_with(cx, |changes, _| changes.is_busy()));
+    }
+
+    #[gpui::test]
+    fn the_menu_of_a_stash_acts_on_it(cx: &mut TestAppContext) {
+        let (_tmp, repo) = stashed(&["oldest", "middle", "newest"]);
+        let (view, stashes, cx) = &mut open_stashes(&repo, cx);
+        let menu = |cx: &mut VisualTestContext| stashes.read_with(cx, |s, _| s.menu());
+        let titles = |cx: &mut VisualTestContext| stashes.read_with(cx, |s, _| s.titles().join(" "));
+        press_on("stash-1", MouseButton::Right, cx);
+        assert_eq!(stashes.read_with(cx, |s, _| s.selected_title().map(String::from)).as_deref(), Some("middle"));
+        assert_eq!(menu(cx), Some("Apply"));
+        keys(cx, "escape");
+        assert_eq!(menu(cx), None);
+
+        press_on("stash-1", MouseButton::Right, cx);
+        keys(cx, "down down enter");
+        assert!(stashes.read_with(cx, |s, _| s.dialog_open()));
+        keys(cx, "enter");
+        assert_eq!(titles(cx), "newest oldest");
+
+        press_on("stash-1", MouseButton::Right, cx);
+        press_on("stash-Pop", MouseButton::Left, cx);
+        assert_eq!(titles(cx), "newest");
+        assert_eq!(std::fs::read_to_string(repo.join("a.txt")).unwrap(), "one\noldest\n");
+
+        // Dropped in a terminal: the menu about it goes, and the keys still work.
+        press_on("stash-0", MouseButton::Right, cx);
+        git(&repo, &["stash", "drop", "-q"]);
+        stashes.update(cx, |stashes, cx| stashes.refresh(cx));
+        cx.run_until_parked();
+        assert_eq!(menu(cx), None);
+        keys(cx, &cmd("1"));
+        assert_eq!(view.read_with(cx, |view, _| view.mode), Mode::History);
+    }
+
     /// Draw the screens of the repository at `DOGIT_TEST_REPO` into PNG files in
     /// the folder `DOGIT_SHOTS`, with the system's own text and GPU drawing.
     /// It commits nothing and stages nothing, but fetches.
@@ -2566,6 +2823,22 @@ mod tests {
             shoot(&mut cx, "search");
             press(&mut cx, "escape");
             // The history of the file whose diff is open, its blame, and the menu.
+            let commit = cx.update(|cx| view.read(cx).selected.as_ref().unwrap().commit);
+            let at = gpui::point(px(300.0), px(200.0));
+            let open = |cx: &mut gpui::HeadlessAppContext| {
+                cx.update_window(window, |_, window, cx| view.update(cx, |view, cx| view.open_commit_menu(commit, at, window, cx))).unwrap();
+                cx.run_until_parked();
+            };
+            open(&mut cx);
+            press(&mut cx, "down down");
+            shoot(&mut cx, "commit-menu");
+            press(&mut cx, "down enter a . . b");
+            shoot(&mut cx, "new-branch");
+            press(&mut cx, "escape");
+            open(&mut cx);
+            press(&mut cx, "down down down down down down down down down enter");
+            shoot(&mut cx, "reset");
+            press(&mut cx, "escape");
             let file = cx.update(|cx| view.read(cx).selected.as_ref().and_then(|s| s.change()).unwrap().path.clone());
             let target = Target { path: file.clone(), history: Some(file.clone()), blame: true };
             cx.update_window(window, |_, window, cx| view.update(cx, |view, cx| view.show_file_history(file, None, window, cx))).unwrap();
@@ -2606,6 +2879,9 @@ mod tests {
             press(&mut cx, &cmd("3"));
             shoot(&mut cx, "stashes");
             let stashes = cx.update(|cx| view.read(cx).stashes.clone().unwrap());
+            cx.update_window(window, |_, window, cx| stashes.update(cx, |stashes, cx| stashes.open_menu(0, at, window, cx))).unwrap();
+            shoot(&mut cx, "stash-menu");
+            press(&mut cx, "escape");
             cx.update_window(window, |_, window, cx| stashes.update(cx, |stashes, cx| stashes.ask_push(window, cx))).unwrap();
             press(&mut cx, "h a l f down");
             shoot(&mut cx, "stash-dialog");

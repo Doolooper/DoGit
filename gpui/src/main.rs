@@ -11,6 +11,9 @@ mod badges;
 #[path = "../../src/branches.rs"]
 mod branches;
 #[allow(dead_code)]
+#[path = "../../src/commit_ops.rs"]
+mod commit_ops;
+#[allow(dead_code)]
 #[path = "../../src/conflicts.rs"]
 mod conflicts;
 #[allow(dead_code)]
@@ -55,6 +58,7 @@ mod worktree;
 mod blame_view;
 mod branch_picker;
 mod changes;
+mod commit_menu;
 mod diff_view;
 mod edit;
 mod field;

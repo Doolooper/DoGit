@@ -23,6 +23,12 @@ cargo run --release --manifest-path gpui/Cargo.toml -- /path/to/some/repo
   follows HEAD after a commit, and blame starts 120 ms after a commit is
   selected, so that holding an arrow key does not start one `git blame` per
   commit.
+- The right-click menu of a commit, as in the egui app: copy its hash or
+  message, check it out, put a branch or tag on it, cherry-pick or revert
+  it, reset the branch to it (the three kinds are in the menu itself, not a
+  menu of their own). A name is checked as it is typed; a checkout and a
+  reset ask first. The toolbar says what was done; why git refused is in a
+  bar below it.
 - The repository window (Cmd/Ctrl+O, the repository button, and by itself
   when there is nothing to open), as in the egui app: pinned and recent
   repositories with their branches, search, a typed path, Add… with the
@@ -51,16 +57,16 @@ cargo run --release --manifest-path gpui/Cargo.toml -- /path/to/some/repo
   merge.
 - Stashes (Cmd/Ctrl+3): the list, a stash's files as a folder tree and
   their diffs; stashing from a dialog (message, and what to take: Up/Down
-  or a click), Apply, Pop, and Drop, which asks first. The list is read
-  again after each command, on reload, and when the window comes to the
-  front. Missing from the egui app's: the right-click menu on a stash.
+  or a click), Apply, Pop, and Drop, which asks first, by button or
+  right click. The list is read again after each command, on reload, and
+  when the window comes to the front.
 - Arrow keys, Page Up/Down, Home/End; Cmd/Ctrl+O, R and Q; panels that
   resize; scrollbars; light and dark following the system.
 
 `gpui/` is a crate of its own, so its dependencies and lock file stay out of
-the app's. It compiles sixteen UI-free modules straight from `src/` with
-`#[path]`: `badges`, `branches`, `conflicts`, `diff`,
-`errlog`, `file_history`, `file_tree`, `fuzzy`, `git`, `graph`, `highlight`,
+the app's. It compiles seventeen UI-free modules straight from `src/` with
+`#[path]`: `badges`, `branches`, `commit_ops`,
+`conflicts`, `diff`, `errlog`, `file_history`, `file_tree`, `fuzzy`, `git`, `graph`, `highlight`,
 `remote`, `repos`, `search`, `stash`, `worktree`.
 
 Both apps keep the list of repositories in the same `repos.txt`. This one
@@ -82,6 +88,7 @@ both run, what the egui app writes last wins.
 | `gpui/src/diff_view.rs` | The diff panel, used by all modes |
 | `gpui/src/blame_view.rs` | The lines of a blame, in the same panel |
 | `gpui/src/file_menu.rs` | The right-click menu of a file |
+| `gpui/src/commit_menu.rs` | The right-click menu of a commit and its dialogs |
 | `gpui/src/edit.rs` | A text field's text: cursor, selection, undo, input method offsets (UI-free) |
 | `gpui/src/field.rs` | The text field, one line or several |
 | `gpui/src/parts.rs` | A row's graph, badges, marked and highlighted text, buttons, dialogs, menus, tooltips, resize strips, the scrollbar |
@@ -97,7 +104,7 @@ Stashes mode and everything added after it; the binary is with all of it.
 
 | | GPUI | egui |
 |---|---|---|
-| Binary | 6,912,176 bytes | 6,575,520 bytes |
+| Binary | 6,962,064 bytes | 6,575,520 bytes |
 | Binary, bare window only | 4,572,592 bytes | 4,111,504 bytes |
 | Memory, bare window (one run) | 69 MB | 74 MB |
 | Memory, small repository | 63–71 MB | 110–140 MB |
@@ -115,7 +122,8 @@ are the fair size comparison: GPUI itself costs about 0.46 MB more.
 Search, text fields, Changes and committing added 315,600 bytes to the GPUI
 build (from 6,098,928), the Stashes mode 116,144, resolving conflicts 49,712,
 the branch window 132,560, the repository window 66,448, file history and
-blame 66,400, and fetch, pull and push 66,384; none of them a new crate. The GPUI build is
+blame 66,400, fetch, pull and push 66,384, and the menus of commits and
+stashes 49,888; none of them a new crate. The GPUI build is
 now the larger one, with fewer features.
 
 "CPU time while idle" was none in six of eight GPUI runs; the first two,
@@ -185,7 +193,7 @@ right after a build, used 0.1–0.3 s in four seconds, not looked into.
    needs a window 760 wide, and cuts the repository's name short there.
 3. Take egui's types out of the four modules above, so both front ends share
    them.
-4. The rest of the screens: the right-click menus on commits and stashes,
-   commit dialogs, settings, themes and accent.
+4. The rest of the screens: settings (shortcuts, fonts), themes and accent,
+   the history of HEAD only.
 5. The app around the window: tray, single instance, watching `.git`, start
    at sign-in, toolbar in the title bar.

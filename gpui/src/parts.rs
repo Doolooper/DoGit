@@ -169,7 +169,7 @@ pub fn page(list: &UniformListScrollHandle, row: f32) -> isize {
 }
 
 /// The circle of one choice among several.
-pub fn radio(on: bool, theme: &Theme) -> Div {
+fn radio(on: bool, theme: &Theme) -> Div {
     let dot = color(if on { theme.badge_current } else { theme.weak });
     div()
         .flex()
@@ -239,6 +239,48 @@ pub fn menu_row(id: usize, label: &str, hint: &str, on: bool, theme: &Theme) -> 
         .when(on, |el| el.bg(color(theme.selection)))
         .child(label.to_string())
         .child(div().text_size(px(12.0)).text_color(color(theme.weak)).child(hint.to_string()))
+}
+
+/// One choice of a longer menu, on one line. Give it its `on_click` if it is `enabled`.
+pub fn menu_item(id: usize, label: &str, hint: &str, on: bool, enabled: bool, theme: &Theme) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex()
+        .gap_4()
+        .justify_between()
+        .px_2()
+        .py(px(2.0))
+        .rounded(px(4.0))
+        .when(on, |el| el.bg(color(theme.selection)))
+        .child(div().when(!enabled, |el| el.text_color(color(theme.weak)).opacity(0.6)).child(label.to_string()))
+        .child(div().text_size(px(12.0)).text_color(color(theme.weak)).when(!enabled, |el| el.opacity(0.6)).child(hint.to_string()))
+}
+
+/// The line between groups of choices.
+pub fn menu_line(theme: &Theme) -> Div {
+    div().h(px(1.0)).my_1().bg(color(theme.line))
+}
+
+/// One of the options of a dialog, with its circle; give it its `on_click`.
+pub fn choice(id: usize, label: &'static str, on: bool, theme: &Theme) -> Stateful<Div> {
+    let hover = color(theme.hover);
+    div()
+        .id(("choice", id))
+        .flex()
+        .items_center()
+        .gap_2()
+        .px_1()
+        .py(px(2.0))
+        .rounded(px(4.0))
+        .hover(move |el| el.bg(hover))
+        .child(radio(on, theme))
+        .child(label)
+}
+
+/// What git said, without our "git push failed: " before it: a title says that.
+pub fn git_said(error: &str) -> String {
+    let said = error.strip_prefix("git ").and_then(|rest| rest.split_once(" failed: ")).map(|(_, said)| said);
+    said.filter(|said| !said.trim().is_empty()).unwrap_or(error).to_string()
 }
 
 /// What an element says when the mouse rests on it, for its `tooltip`.
@@ -338,4 +380,16 @@ pub fn scrollbar(id: &'static str, handle: &ScrollHandle, theme: &'static Theme)
                 .on_drag(ThumbDrag { id }, |_, _, _, cx| cx.new(|_| Empty)),
         )
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keeps_what_git_said() {
+        assert_eq!(git_said("git push failed: To x\n ! [rejected] git failed: no"), "To x\n ! [rejected] git failed: no");
+        assert_eq!(git_said("git pull failed: "), "git pull failed: ");
+        assert_eq!(git_said("this repository has no remote to push to"), "this repository has no remote to push to");
+    }
 }

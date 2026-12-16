@@ -1224,8 +1224,8 @@ $env:DOGIT_TEST_REPO = "D:\path\to\repo"; cargo test --release load_real_repo --
 ## Moving to GPUI: what maps to what
 
 An experiment with GPUI 0.3.0 (history, search, diffs, staging, commits,
-conflicts, stashes, file history and blame, fetch, pull and push, the branch
-and repository windows) is in `gpui/`; what it measured and what is left are in [GPUI.md](GPUI.md).
+conflicts, stashes, file history and blame, fetch, pull and push, the menus
+of commits and stashes, the branch and repository windows) is in `gpui/`; what it measured and what is left are in [GPUI.md](GPUI.md).
 
 GPUI is retained/immediate hybrid, GPU-rendered, and has few built-in widgets
 (`gpui-component` adds many). The UI-free modules move unchanged; only
