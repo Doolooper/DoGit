@@ -13,8 +13,11 @@ cargo run --release --manifest-path gpui/Cargo.toml -- /path/to/some/repo
 ## What is there
 
 - The history with graph, branch and tag badges, author, date and hash.
-- Commit details (message, parents that can be clicked, changed files) and
-  the highlighted diff of one file.
+- Commit details (message, parents that can be clicked, the changed files as
+  a folder tree) and the highlighted diff of one file. Tab goes from the
+  history to the tree and back, as a click does; an outline shows when the
+  keys are there. A long message scrolls by itself in the upper half, where
+  the egui app has "Show more".
 - Search in the history (Cmd/Ctrl+F), as in the egui app: matches marked,
   Enter and Shift+Enter to step, Esc to close.
 - File history and blame, as in the egui app: right-click a file in a
@@ -152,6 +155,7 @@ both run, what the egui app writes last wins.
 | `gpui/src/picker.rs` | What those two share: rows, list height, footer |
 | `gpui/src/changes.rs` | The Changes mode |
 | `gpui/src/changes/resolve.rs` | Its conflicts box, Resolve menu and Abort question |
+| `gpui/src/files.rs` | The changed files of a commit or a stash as a folder tree: rows, closed folders, the cursor |
 | `gpui/src/stashes.rs` | The Stashes mode and its dialogs |
 | `gpui/src/diff_view.rs` | The diff panel, used by all modes |
 | `gpui/src/blame_view.rs` | The lines of a blame, in the same panel |
@@ -176,7 +180,7 @@ Stashes mode and everything added after it; the binary is with all of it.
 
 | | GPUI | egui |
 |---|---|---|
-| Binary | 7,500,896 bytes | 6,575,520 bytes |
+| Binary | 7,534,080 bytes | 6,575,520 bytes |
 | Binary, bare window only | 4,572,592 bytes | 4,111,504 bytes |
 | Memory, bare window (one run) | 69 MB | 74 MB |
 | Memory, small repository | 63–71 MB | 110–140 MB |
@@ -204,6 +208,7 @@ alone 16,576. The tray, closing to it and single instance added 238,352, with
 four new crates on macOS (`tray-icon`, `muda`, `dpi`, `keyboard-types`); they
 cost the egui app 171,840 (steps 12 and 13). Start at sign-in added 16,560,
 and the toolbar in the title bar with the closing from full screen 16,592.
+The file tree of a commit added 33,184.
 The GPUI build is now the larger one, with
 fewer features.
 
@@ -362,8 +367,5 @@ right after a build, used 0.1–0.3 s in four seconds, not looked into.
 ## What a full move still needs
 
 1. Compile on Windows and Linux in CI, before anything else is ported.
-2. The files of a commit as a folder tree with keys, and Tab to go there:
-   here they are a flat list for the mouse. The tree and its keys are in
-   shared modules already.
-3. A decision on one DoGit: the two apps now have an `instance.txt` and a
+2. A decision on one DoGit: the two apps now have an `instance.txt` and a
    sign-in entry each.

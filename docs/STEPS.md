@@ -1237,7 +1237,7 @@ An experiment with GPUI 0.3.0 (history, search, diffs, staging, commits,
 conflicts, stashes, file history and blame, fetch, pull and push, the menus
 of commits and stashes, the branch and repository windows, watching the
 repository, settings, themes and the accent, custom shortcuts, zoom and fonts,
-toolbar icons and tooltips, the current branch only, the tray, single instance, start at sign-in and the toolbar in the title bar) is in `gpui/`; what it measured and what is left are in [GPUI.md](GPUI.md).
+toolbar icons and tooltips, the current branch only, the tray, single instance, start at sign-in, the toolbar in the title bar and the file tree of a commit) is in `gpui/`; what it measured and what is left are in [GPUI.md](GPUI.md).
 
 GPUI is retained/immediate hybrid, GPU-rendered, and has few built-in widgets
 (`gpui-component` adds many). The UI-free modules move unchanged; only

@@ -13,7 +13,7 @@ actions!(
     dogit,
     [
         Open, Reload, Quit, SwitchBranch, ShowHistory, ShowChanges, ShowStashes, Search, CurrentBranch, CloseSearch, NextMatch, PreviousMatch, Up, Down,
-        PageUp, PageDown, First, Last, Expand, Collapse, ToggleStaged, StageAll, UnstageAll, Commit, Confirm, Cancel, ShowInHistory,
+        PageUp, PageDown, First, Last, NextList, Expand, Collapse, ToggleStaged, StageAll, UnstageAll, Commit, Confirm, Cancel, ShowInHistory,
         TogglePin, RemoveRepo, Fetch, Pull, Push, OpenSettings, ShowShortcuts, ZoomIn, ZoomOut, ZoomReset
     ]
 );
@@ -141,6 +141,8 @@ pub fn apply(entries: &[(String, Vec<String>)], cx: &mut App) -> Vec<String> {
         bind("secondary-p", TogglePin, "Repositories", cx),
         bind("enter", NextMatch, "Search", cx),
         bind("shift-enter", PreviousMatch, "Search", cx),
+        bind("tab", NextList, "DoGit && !Dialog && !Field", cx),
+        bind("shift-tab", NextList, "DoGit && !Dialog && !Field", cx),
         bind("right", Expand, "Files", cx),
         bind("left", Collapse, "Files", cx),
     ];

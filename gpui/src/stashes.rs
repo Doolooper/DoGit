@@ -1,9 +1,7 @@
 //! The Stashes mode: the stash list, the selected stash's files and diff,
 //! the right-click menu, and the dialogs to stash and to drop. Git work is in `stash.rs`.
 
-use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
 use std::sync::Arc;
 
 use gix::ObjectId;
@@ -13,20 +11,19 @@ use gpui::{
 };
 
 use crate::changes::Changes;
-use crate::diff::{self, FileChange};
+use crate::diff;
 use crate::field::Field;
-use crate::file_tree::{self, TreeRow};
+use crate::files::Files;
 use crate::keys::{Cancel, Confirm, Down, Up};
 use crate::icons;
 use crate::look::{self, pt};
-use crate::nav;
+use crate::nav::{self, TreeCursor};
 use crate::parts::{self, EdgeAt};
 use crate::stash::{self, Include, Stash, StashOp};
 use crate::theme::{Theme, color};
 use crate::{branches, diff_view, git};
 
 const ROW: f32 = 24.0;
-const FILE_ROW: f32 = 22.0;
 
 #[derive(Clone)]
 enum Dialog {
@@ -50,18 +47,6 @@ const MENU: [(StashOp, &str, &str); 3] = [
     (StashOp::Drop, "Drop…", "Delete the stash"),
 ];
 
-/// The files of a stash, as a folder tree.
-struct Files {
-    files: Vec<FileChange>,
-    rows: Rc<Vec<TreeRow>>,
-}
-
-/// What a click on a row of the tree is for.
-enum Target {
-    Folder(String),
-    File(usize),
-}
-
 pub struct Stashes {
     path: PathBuf,
     handle: gix::ThreadSafeRepository,
@@ -74,8 +59,6 @@ pub struct Stashes {
     /// The stash `files` is of, or is being read for.
     read: Option<ObjectId>,
     files: Option<Result<Files, String>>,
-    collapsed: HashSet<String>,
-    file: Option<usize>,
     diff: Option<diff_view::Read>,
     /// Files and diffs are read only while the mode is shown.
     visible: bool,
@@ -125,8 +108,6 @@ impl Stashes {
             selected: None,
             read: None,
             files: None,
-            collapsed: HashSet::new(),
-            file: None,
             diff: None,
             visible: false,
             dialog: None,
@@ -235,9 +216,7 @@ impl Stashes {
         }
         self.read = self.selected;
         self.files = None;
-        self.file = None;
         self.diff = None;
-        self.collapsed.clear();
         let Some(id) = self.selected else {
             self.reading = Task::ready(());
             return;
@@ -247,8 +226,7 @@ impl Stashes {
         self.reading = cx.spawn(async move |this, cx| {
             let files = job.await;
             this.update(cx, |this, cx| {
-                this.files = Some(files.map(|files| Files { rows: Rc::default(), files }).map_err(|e| format!("{e:#}")));
-                this.arrange();
+                this.files = Some(files.map(Files::new).map_err(|e| format!("{e:#}")));
                 this.files_scroll.scroll_to_item_strict(0, ScrollStrategy::Top);
                 this.select_file(0, cx);
                 cx.notify();
@@ -257,18 +235,9 @@ impl Stashes {
         });
     }
 
-    /// Lay out the folder tree again.
-    fn arrange(&mut self) {
-        if let Some(Ok(shown)) = &mut self.files {
-            let paths: Vec<&str> = shown.files.iter().map(|f| f.path.as_str()).collect();
-            shown.rows = Rc::new(file_tree::rows(&paths, &self.collapsed));
-        }
-    }
-
     fn select_file(&mut self, index: usize, cx: &mut Context<Self>) {
-        let Some(Ok(shown)) = &self.files else { return };
-        let Some(change) = shown.files.get(index).cloned() else { return };
-        self.file = Some(index);
+        let Some(Ok(files)) = &mut self.files else { return };
+        let Some(change) = files.open_file(index).cloned() else { return };
         self.diff = None;
         self.diff_scroll.scroll_to_item_strict(0, ScrollStrategy::Top);
         let handle = self.handle.clone();
@@ -523,7 +492,7 @@ impl Stashes {
             Some(Ok(shown)) => {
                 let rows = uniform_list(
                     "stash-files",
-                    shown.rows.len(),
+                    shown.rows(),
                     cx.processor(move |this, range: std::ops::Range<usize>, _, cx| range.filter_map(|row| this.file_row(row, theme, cx)).collect()),
                 )
                 .size_full()
@@ -534,7 +503,7 @@ impl Stashes {
                     .flex_col()
                     .flex_1()
                     .min_h_0()
-                    .child(div().px_3().pb_1().font_weight(FontWeight::SEMIBOLD).child(format!("Files ({})", shown.files.len())))
+                    .child(div().px_3().pb_1().font_weight(FontWeight::SEMIBOLD).child(format!("Files ({})", shown.all().len())))
                     .child(div().relative().flex_1().min_h_0().child(rows).child(parts::scrollbar("stash-files-bar", &handle, theme)))
             }
         };
@@ -586,48 +555,21 @@ impl Stashes {
     }
 
     fn file_row(&self, row: usize, theme: &'static Theme, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
-        let Some(Ok(shown)) = &self.files else { return None };
-        let (label, target) = match shown.rows.get(row)? {
-            TreeRow::Folder { key, name, depth, expanded, files } => {
-                (parts::folder_label(*depth, *expanded, name, files.len(), theme), Target::Folder(key.clone()))
+        let Some(Ok(files)) = &self.files else { return None };
+        let (el, target) = files.row(row, theme)?;
+        Some(el.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| match (&target, &mut this.files) {
+            (TreeCursor::Folder(key), Some(Ok(files))) => {
+                files.toggle(key);
+                cx.notify();
             }
-            TreeRow::File { index, depth, name } => {
-                let file = &shown.files[*index];
-                let name = match &file.old_path {
-                    Some(old) => format!("{name} ← {old}"),
-                    None => name.clone(),
-                };
-                (parts::tree_label(*depth, file.kind.letter(), theme.change(file.kind), name), Target::File(*index))
-            }
-        };
-        let selected = matches!(target, Target::File(index) if self.file == Some(index));
-        let hover = color(theme.hover);
-        Some(
-            div()
-                .id(row)
-                .flex()
-                .items_center()
-                .w_full()
-                .h(pt(FILE_ROW))
-                .px_3()
-                .map(|el| if selected { el.bg(color(theme.selection)) } else { el.hover(move |el| el.bg(hover)) })
-                .child(label)
-                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| match &target {
-                    Target::Folder(key) => {
-                        if !this.collapsed.remove(key) {
-                            this.collapsed.insert(key.clone());
-                        }
-                        this.arrange();
-                        cx.notify();
-                    }
-                    Target::File(index) => this.select_file(*index, cx),
-                })),
-        )
+            (TreeCursor::File(index), _) => this.select_file(*index, cx),
+            _ => {}
+        })))
     }
 
     fn diff(&self, theme: &'static Theme) -> impl IntoElement + use<> {
         let file = match &self.files {
-            Some(Ok(shown)) => self.file.and_then(|i| shown.files.get(i)),
+            Some(Ok(files)) => files.open(),
             _ => None,
         };
         let path = file.map(|file| match &file.old_path {
@@ -783,7 +725,7 @@ pub mod tests {
 
         pub fn paths(&self) -> Vec<&str> {
             match &self.files {
-                Some(Ok(shown)) => shown.files.iter().map(|f| f.path.as_str()).collect(),
+                Some(Ok(files)) => files.all().iter().map(|f| f.path.as_str()).collect(),
                 _ => Vec::new(),
             }
         }

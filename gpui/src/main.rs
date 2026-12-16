@@ -93,6 +93,7 @@ mod commit_menu;
 mod diff_view;
 mod edit;
 mod field;
+mod files;
 mod file_menu;
 mod fonts;
 mod icons;

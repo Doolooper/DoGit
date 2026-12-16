@@ -15,13 +15,14 @@ use crate::theme::{Theme, color};
 /// How far an arrow key scrolls.
 const LINE: f32 = 40.0;
 
-/// What the config cannot change. Not the egui app's: Tab goes between no lists here.
+/// What the config cannot change. Not the egui app's: Tab is for the history only.
 fn fixed() -> Vec<(&'static str, String)> {
     vec![
         ("Previous / next row", "Up / Down".into()),
         ("One screen up / down", "Page Up / Page Down".into()),
         ("First / last row", "Home / End".into()),
         ("Close / open a folder", "Left / Right".into()),
+        ("From the history to a commit's files, and back", "Tab".into()),
         ("Next / previous match, in the search box", "Enter / Shift+Enter".into()),
         ("Settings", shortcuts::cmd(",")),
     ]

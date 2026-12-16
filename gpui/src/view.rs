@@ -26,6 +26,7 @@ use crate::diff::{self, FileChange};
 use crate::diff_view;
 use crate::field::{Changed, Field};
 use crate::file_history;
+use crate::files::{self, Files};
 use crate::file_menu::{Ask, FileMenu, MenuEvent, Target};
 use crate::git::{self, CommitText, RepoData};
 use crate::graph::{self, Graph};
@@ -33,7 +34,7 @@ use crate::icons::{self, Icon};
 use crate::instance::Request;
 use crate::keys::{self, *};
 use crate::look::{self, pt};
-use crate::nav;
+use crate::nav::{self, TreeCursor};
 use crate::parts::{self, EdgeAt, LANE_WIDTH, MAX_GRAPH_LANES};
 use crate::remote_view::{Remote, Synced};
 use crate::repos;
@@ -178,8 +179,8 @@ struct Selected {
     /// Index into the repository's commits.
     commit: usize,
     text: Option<CommitText>,
-    files: Result<Vec<FileChange>, String>,
-    file: Option<usize>,
+    /// `None` until read.
+    files: Option<Result<Files, String>>,
     diff: Option<diff_view::Read>,
     /// Read only while the blame is shown.
     blame: Option<blame_view::Read>,
@@ -187,7 +188,7 @@ struct Selected {
 
 impl Selected {
     fn change(&self) -> Option<&FileChange> {
-        self.files.as_ref().ok()?.get(self.file?)
+        self.files.as_ref()?.as_ref().ok()?.open()
     }
 }
 
@@ -215,6 +216,10 @@ enum Split {
 pub struct DoGit {
     window: AnyWindowHandle,
     focus: FocusHandle,
+    /// The file tree of the selected commit.
+    files_focus: FocusHandle,
+    /// In the History mode the keyboard is, or will be again, in that tree.
+    in_files: bool,
     state: State,
     mode: Mode,
     /// The working copy; `None` without a repository, or for a bare one.
@@ -252,6 +257,7 @@ pub struct DoGit {
     blamed: Option<String>,
     blame_scroll: UniformListScrollHandle,
     details_scroll: ScrollHandle,
+    files_scroll: UniformListScrollHandle,
     /// In points at zoom 1.0.
     details_width: f32,
     diff_height: f32,
@@ -363,10 +369,14 @@ impl DoGit {
         // The toolbar says what it does and did.
         cx.observe(&commit_menu, |_, _, cx| cx.notify()).detach();
         let window_handle = window.window_handle();
-        let focus = cx.focus_handle();
+        let (focus, files_focus) = (cx.focus_handle(), cx.focus_handle());
+        cx.on_focus(&focus, window, |this, _, _| this.in_files = false).detach();
+        cx.on_focus(&files_focus, window, |this, _, _| this.in_files = true).detach();
         focus.focus(window, cx);
         let mut this = Self {
             focus,
+            files_focus,
+            in_files: false,
             state: State::Empty,
             mode: Mode::History,
             changes: None,
@@ -395,6 +405,7 @@ impl DoGit {
             blamed: None,
             blame_scroll: UniformListScrollHandle::new(),
             details_scroll: ScrollHandle::new(),
+            files_scroll: UniformListScrollHandle::new(),
             details_width: 380.0,
             diff_height: 300.0,
             places: look::Places::new(cx),
@@ -819,6 +830,7 @@ impl DoGit {
             self.search_open = false;
             self.search(cx);
         }
+        self.in_files = false;
         self.focus_mode(window, cx);
         self.following = Some(Following { path, from, error: None });
         self.read_file_history(true, cx);
@@ -988,7 +1000,9 @@ impl DoGit {
         if let Some(row) = loaded.row_of(commit) {
             self.history.scroll_to_item(row, ScrollStrategy::Nearest);
         }
-        self.selected = Some(Selected { commit, text: None, files: Ok(Vec::new()), file: None, diff: None, blame: None });
+        self.selected = Some(Selected { commit, text: None, files: None, diff: None, blame: None });
+        self.details_scroll.set_offset(Point::default());
+        self.files_scroll.scroll_to_item_strict(0, ScrollStrategy::Top);
         self.blaming = Task::ready(());
         let job = cx.background_spawn(async move {
             let repo = handle.to_thread_local();
@@ -999,13 +1013,13 @@ impl DoGit {
             this.update(cx, |this, cx| {
                 let (State::Ready(loaded), Some(selected)) = (&this.state, &mut this.selected) else { return };
                 selected.text = text.ok();
-                selected.files = files.map_err(|e| format!("{e:#}"));
+                selected.files = Some(files.map(Files::new).map_err(|e| format!("{e:#}")));
                 let path = path.as_ref().or_else(|| loaded.file.as_ref()?.paths.get(&id));
                 let is_it = |file: &FileChange| path == Some(&file.path) || path.is_some() && path == file.old_path.as_ref();
-                if let Ok(files) = &selected.files
-                    && !files.is_empty()
+                if let Some(Ok(files)) = &selected.files
+                    && !files.all().is_empty()
                 {
-                    let at = files.iter().position(is_it).unwrap_or(0);
+                    let at = files.all().iter().position(is_it).unwrap_or(0);
                     this.select_file(at, cx);
                 }
                 cx.notify();
@@ -1018,8 +1032,11 @@ impl DoGit {
     fn select_file(&mut self, index: usize, cx: &mut Context<Self>) {
         let State::Ready(loaded) = &self.state else { return };
         let Some(selected) = &mut self.selected else { return };
-        let Some(change) = selected.files.as_ref().ok().and_then(|files| files.get(index)).cloned() else { return };
-        selected.file = Some(index);
+        let Some(Ok(files)) = &mut selected.files else { return };
+        let Some(change) = files.open_file(index).cloned() else { return };
+        if let Some(row) = files.cursor_row() {
+            self.files_scroll.scroll_to_item(row, ScrollStrategy::Nearest);
+        }
         selected.diff = None;
         selected.blame = None;
         self.blaming = Task::ready(());
@@ -1053,6 +1070,30 @@ impl DoGit {
         let at = self.selected.as_ref().and_then(|s| loaded.row_of(s.commit));
         if let Some(commit) = nav::step(at, loaded.rows(), by).and_then(|row| loaded.commit_at(row)) {
             self.select(commit, cx);
+        }
+    }
+
+    /// Move or fold in the file tree; `act` gets the rows of a page and says
+    /// which file to open.
+    fn move_in_files(&mut self, cx: &mut Context<Self>, act: impl FnOnce(&mut Files, isize) -> Option<usize>) {
+        let page = parts::page(&self.files_scroll, files::ROW, cx);
+        let Some(Ok(files)) = self.selected.as_mut().and_then(|s| s.files.as_mut()) else { return };
+        match act(files, page) {
+            Some(index) => self.select_file(index, cx),
+            None => {
+                if let Some(row) = files.cursor_row() {
+                    self.files_scroll.scroll_to_item(row, ScrollStrategy::Nearest);
+                }
+                cx.notify();
+            }
+        }
+    }
+
+    /// Tab: from the history to the files of the commit, and back.
+    fn next_list(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.mode == Mode::History {
+            self.in_files = !self.in_files;
+            self.focus_mode(window, cx);
         }
     }
 
@@ -1158,6 +1199,7 @@ impl DoGit {
     fn show_mode(&mut self, mode: Mode, window: &mut Window, cx: &mut Context<Self>) {
         if self.mode != mode {
             self.mode = mode;
+            self.in_files = false;
             self.close_open(cx);
             self.close_pickers(cx);
             self.focus_mode(window, cx);
@@ -1174,6 +1216,7 @@ impl DoGit {
         match (self.mode, &self.changes, &self.stashes) {
             (Mode::Changes, Some(changes), _) => changes.focus_handle(cx).focus(window, cx),
             (Mode::Stashes, _, Some(stashes)) => stashes.focus_handle(cx).focus(window, cx),
+            _ if self.in_files && self.selected.is_some() => self.files_focus.focus(window, cx),
             _ => self.focus.focus(window, cx),
         }
     }
@@ -1535,65 +1578,121 @@ impl DoGit {
                 }))
         });
         let files = match &selected.files {
-            Err(error) => div().px_3().text_color(color(theme.palette.deleted)).child(error.clone()),
-            Ok(files) => div().flex().flex_col().children(files.iter().enumerate().map(|(i, file)| {
-                let hover = color(theme.hover);
-                let target = Target { path: file.path.clone(), history: Some(file.path.clone()), blame: can_blame(file) };
+            None => div(),
+            Some(Err(error)) => div().px_3().text_color(color(theme.palette.deleted)).child(error.clone()),
+            Some(Ok(files)) => {
+                let rows = uniform_list(
+                    "files",
+                    files.rows(),
+                    cx.processor(move |this, range: std::ops::Range<usize>, _, cx| range.filter_map(|row| this.file_row(row, theme, cx)).collect()),
+                )
+                .size_full()
+                .track_scroll(&self.files_scroll);
+                let handle = self.files_scroll.0.borrow().base_handle.clone();
+                let title = match files.all().len() {
+                    0 => "No file changes".into(),
+                    n => format!("Files ({n})"),
+                };
+                let merge = commit.parents.len() > 1;
+                let about = "A merge: its changes are shown against its first parent, the branch it was merged into.";
+                let compared = div().id("compared").text_color(weak).child("vs first parent").tooltip(parts::tip(about));
                 div()
-                    .id(("file", i))
-                    .debug_selector(|| format!("file-{i}"))
-                    .on_mouse_down(
-                        MouseButton::Right,
-                        cx.listener(move |this, event: &MouseDownEvent, window, cx| {
-                            this.select_file(i, cx);
-                            this.file_menu.update(cx, |menu, cx| menu.open(target.clone(), event.position, window, cx));
-                        }),
-                    )
                     .flex()
-                    .gap_2()
-                    .px_3()
-                    .h(pt(22.0))
-                    .items_center()
-                    .map(|el| if selected.file == Some(i) { el.bg(color(theme.selection)) } else { el.hover(move |el| el.bg(hover)) })
-                    .child(div().w(pt(12.0)).flex_shrink_0().text_color(theme.change(file.kind)).child(file.kind.letter()))
-                    .child(parts::cut("path", file.path.clone()))
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.select_file(i, cx)))
-            })),
+                    .flex_col()
+                    .size_full()
+                    .child(div().flex().gap_2().px_3().pt_2().pb_1().child(div().font_weight(gpui::FontWeight::SEMIBOLD).child(title)).when(merge, |el| el.child(compared)))
+                    .child(div().relative().flex_1().min_h_0().child(rows).child(parts::scrollbar("files-bar", &handle, theme)))
+            }
         };
-        let content = div()
+        let about = div()
             .id("details")
-            .size_full()
+            .min_h_0()
             .overflow_y_scroll()
             .track_scroll(&self.details_scroll)
             .flex()
             .flex_col()
             .gap_2()
+            .px_3()
             .py_3()
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .px_3()
-                    .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child(commit.summary.clone()))
-                    .when(!body.is_empty(), |el| el.child(body))
-                    .child(field("Commit", commit.id.to_string()))
-                    .child(field("Author", format!("{}{email}", commit.author_name)))
-                    .child(field("Date", git::format_time(commit.time_seconds, commit.time_offset)))
-                    .child(div().flex().gap_2().child(div().w(pt(52.0)).text_color(weak).child("Parents")).children(parents)),
-            )
-            .child(files);
+            .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child(commit.summary.clone()))
+            .child(field("Commit", commit.id.to_string()))
+            .child(field("Author", format!("{}{email}", commit.author_name)))
+            .child(field("Date", git::format_time(commit.time_seconds, commit.time_offset)))
+            .child(div().flex().gap_2().child(div().w(pt(52.0)).text_color(weak).child("Parents")).children(parents))
+            .when(!body.is_empty(), |el| el.child(body));
         div()
             .relative()
+            .flex()
+            .flex_col()
             .flex_shrink_0()
             .w(pt(self.details_width))
             .max_w(relative(parts::MOST_WIDTH))
             .h_full()
             .border_l_1()
             .border_color(color(theme.line))
-            .child(content)
-            .child(parts::scrollbar("details-bar", &self.details_scroll, theme))
+            // A long message scrolls, so that it leaves room for the files.
+            .child(
+                div()
+                    .relative()
+                    .flex()
+                    .flex_col()
+                    .flex_shrink_0()
+                    .max_h(relative(0.5))
+                    .border_b_1()
+                    .border_color(color(theme.line))
+                    .child(about)
+                    .child(parts::scrollbar("details-bar", &self.details_scroll, theme)),
+            )
+            .child(
+                div()
+                    .debug_selector(|| "files".into())
+                    .key_context("Files")
+                    .track_focus(&self.files_focus)
+                    .on_action(cx.listener(|this, _: &Up, _, cx| this.move_in_files(cx, |files, _| files.step(-1))))
+                    .on_action(cx.listener(|this, _: &Down, _, cx| this.move_in_files(cx, |files, _| files.step(1))))
+                    .on_action(cx.listener(|this, _: &PageUp, _, cx| this.move_in_files(cx, |files, page| files.step(-page))))
+                    .on_action(cx.listener(|this, _: &PageDown, _, cx| this.move_in_files(cx, |files, page| files.step(page))))
+                    .on_action(cx.listener(|this, _: &First, _, cx| this.move_in_files(cx, |files, _| files.step(isize::MIN))))
+                    .on_action(cx.listener(|this, _: &Last, _, cx| this.move_in_files(cx, |files, _| files.step(isize::MAX))))
+                    .on_action(cx.listener(|this, _: &Expand, _, cx| this.move_in_files(cx, |files, _| files.fold(true))))
+                    .on_action(cx.listener(|this, _: &Collapse, _, cx| this.move_in_files(cx, |files, _| files.fold(false))))
+                    .flex_1()
+                    .min_h_0()
+                    // An outline while the keyboard is used here: else it is in the history.
+                    .border_1()
+                    .border_color(gpui::transparent_black())
+                    .focus_visible(|el| el.border_color(color(theme.weak)))
+                    .child(files),
+            )
             .child(parts::splitter("details-edge", EdgeAt::Left, || Split::Details))
+    }
+
+    fn file_row(&self, row: usize, theme: &'static Theme, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let files = self.selected.as_ref()?.files.as_ref()?.as_ref().ok()?;
+        let (el, target) = files.row(row, theme)?;
+        let menu = match &target {
+            TreeCursor::File(index) => Some((*index, &files.all()[*index])),
+            TreeCursor::Folder(_) => None,
+        };
+        let menu = menu.map(|(index, file)| (index, Target { path: file.path.clone(), history: Some(file.path.clone()), blame: can_blame(file) }));
+        let el = el.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| match &target {
+            TreeCursor::Folder(key) => this.move_in_files(cx, |files, _| {
+                files.press(key);
+                None
+            }),
+            TreeCursor::File(index) => this.select_file(*index, cx),
+        }));
+        Some(el.when_some(menu, |el, (index, target)| {
+            el.on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                    this.select_file(index, cx);
+                    // The keyboard comes back here after the menu.
+                    this.in_files = true;
+                    this.file_menu.update(cx, |menu, cx| menu.open(target.clone(), event.position, window, cx));
+                }),
+            )
+        }))
     }
 
     /// The diff of the selected file, or its blame.
@@ -1751,8 +1850,8 @@ impl Focusable for DoGit {
 impl Render for DoGit {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         look::set_zoom(window, cx);
-        let [history, diff, blame] = [&self.history, &self.diff_scroll, &self.blame_scroll].map(look::of_list);
-        self.places.keep([history, diff, blame, self.details_scroll.clone()], cx);
+        let [history, files, diff, blame] = [&self.history, &self.files_scroll, &self.diff_scroll, &self.blame_scroll].map(look::of_list);
+        self.places.keep([history, files, diff, blame, self.details_scroll.clone()], cx);
         let theme = Theme::of(window, cx);
         self.timing("drawing");
         let centered = |text: String| div().size_full().flex().items_center().justify_center().text_color(color(theme.weak)).child(text).into_any_element();
@@ -1795,6 +1894,7 @@ impl Render for DoGit {
                     this.with_changes(cx, Changes::commit);
                 }
             }))
+            .on_action(cx.listener(|this, _: &NextList, window, cx| this.next_list(window, cx)))
             .on_action(cx.listener(|this, _: &Up, _, cx| this.step(-1, cx)))
             .on_action(cx.listener(|this, _: &Down, _, cx| this.step(1, cx)))
             .on_action(cx.listener(|this, _: &PageUp, _, cx| this.step(-this.page(cx), cx)))
@@ -1917,7 +2017,7 @@ mod tests {
         assert_eq!(selected(view, cx), Some(2));
         view.read_with(cx, |view, _| {
             let selected = view.selected.as_ref().unwrap();
-            assert_eq!(selected.files.as_ref().unwrap()[0].path, "f57.rs");
+            assert_eq!(selected.files.as_ref().unwrap().as_ref().unwrap().all()[0].path, "f57.rs");
             assert_eq!(selected.diff.as_ref().unwrap().as_ref().unwrap().additions, 1);
         });
         keys(cx, "end");
@@ -2819,6 +2919,88 @@ mod tests {
             let Some(Ok(blame)) = view.selected.as_ref().and_then(|s| s.blame.as_ref()) else { return Vec::new() };
             blame.lines.iter().map(|line| format!("{}: {}", blame.commits[line.commit].summary, line.text)).collect()
         })
+    }
+
+    /// A commit that adds files in folders, after a first one.
+    fn with_folders() -> (TempDir, PathBuf) {
+        let (tmp, repo) = temp_repo();
+        commit_file(&repo, "first.txt", "first\n");
+        std::fs::create_dir_all(repo.join("src/ui")).unwrap();
+        for file in ["README.md", "src/app.rs", "src/ui/list.rs", "src/ui/tree.rs"] {
+            std::fs::write(repo.join(file), "x\n").unwrap();
+        }
+        git(&repo, &["add", "."]);
+        git(&repo, &["commit", "-q", "-m", "folders"]);
+        (tmp, repo)
+    }
+
+    /// Where the cursor of the file tree is, and the file whose diff is shown.
+    fn in_tree(view: &Entity<DoGit>, cx: &mut VisualTestContext) -> (String, String) {
+        let cursor = view.read_with(cx, |view, _| view.selected.as_ref().unwrap().files.as_ref().unwrap().as_ref().unwrap().cursor_name());
+        (cursor, shown_file(view, cx))
+    }
+
+    #[gpui::test]
+    fn tab_and_arrows_go_through_the_files_of_a_commit(cx: &mut TestAppContext) {
+        let (_tmp, repo) = with_folders();
+        let (view, cx) = &mut open(&repo, cx);
+        let at = |cursor: &str, file: &str| (cursor.to_string(), file.to_string());
+        keys(cx, "home");
+        // Git's first file; the tree has the folders first: src, ui, list.rs, tree.rs, app.rs, README.md
+        assert_eq!(in_tree(view, cx), at("README.md", "README.md"));
+        keys(cx, "tab home");
+        assert_eq!(in_tree(view, cx), at("src/", "README.md"));
+        assert_eq!(selected_message(view, cx), "folders");
+        keys(cx, "right right");
+        assert_eq!(in_tree(view, cx), at("src/ui/list.rs", "src/ui/list.rs"));
+        assert!(view.read_with(cx, |view, _| view.selected.as_ref().unwrap().diff.is_some()));
+        keys(cx, "down");
+        assert_eq!(in_tree(view, cx), at("src/ui/tree.rs", "src/ui/tree.rs"));
+        // To the folder around, which closes; the next row is then the one below it.
+        keys(cx, "left left down");
+        assert_eq!(in_tree(view, cx), at("src/app.rs", "src/app.rs"));
+        keys(cx, "pagedown");
+        assert_eq!(in_tree(view, cx), at("README.md", "README.md"));
+
+        // Tab again, and the keys are for the history. What was closed belongs to one commit.
+        keys(cx, "tab down");
+        assert_eq!(selected_message(view, cx), "first.txt: first");
+        assert_eq!(in_tree(view, cx), at("first.txt", "first.txt"));
+        keys(cx, "up");
+        keys(cx, "shift-tab home down right");
+        assert_eq!(in_tree(view, cx), at("src/ui/list.rs", "src/ui/list.rs"));
+
+        // Another mode and back starts in the history.
+        keys(cx, &format!("{} {} down", cmd("2"), cmd("1")));
+        assert_eq!(selected_message(view, cx), "first.txt: first");
+    }
+
+    #[gpui::test]
+    fn the_mouse_gives_the_keys_to_the_files_or_the_history(cx: &mut TestAppContext) {
+        let (_tmp, repo) = with_folders();
+        let (view, cx) = &mut open(&repo, cx);
+        keys(cx, "home");
+        press_on("file-1", MouseButton::Left, cx);
+        keys(cx, "up");
+        assert_eq!(in_tree(view, cx), ("src/ui/tree.rs".into(), "src/ui/tree.rs".into()));
+        // A click on a folder closes it and leaves the file open.
+        press_on("folder-src/ui", MouseButton::Left, cx);
+        assert_eq!(in_tree(view, cx), ("src/ui/".into(), "src/ui/tree.rs".into()));
+        keys(cx, "down");
+        assert_eq!(in_tree(view, cx), ("src/app.rs".into(), "src/app.rs".into()));
+        // After the menu of a file the keys are for the files again.
+        press_on("file-0", MouseButton::Right, cx);
+        keys(cx, "escape up");
+        assert_eq!(in_tree(view, cx), ("src/app.rs".into(), "src/app.rs".into()));
+        // After a window that was opened from there, too; a commit takes them back.
+        keys(cx, &format!("{} escape up", cmd("b")));
+        assert_eq!(in_tree(view, cx).0, "src/ui/");
+        let row = view.read_with(cx, |view, _| view.history.0.borrow().base_handle.bounds().origin) + point(px(300.0), px(ROW * 1.5));
+        cx.simulate_click(row, Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(selected_message(view, cx), "first.txt: first");
+        keys(cx, "up");
+        assert_eq!(selected_message(view, cx), "folders");
     }
 
     #[gpui::test]
