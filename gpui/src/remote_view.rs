@@ -7,11 +7,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::Duration;
 
-use gpui::{ClickEvent, Context, Entity, EventEmitter, SharedString, Stateful, Task, Window, div, prelude::*, px, relative};
+use gpui::{ClickEvent, Context, Entity, EventEmitter, SharedString, Stateful, Task, Window, div, prelude::*, relative};
 
 use crate::changes::Changes;
+use crate::keys;
+use crate::look::pt;
 use crate::parts;
 use crate::remote::{self, RemoteOp};
+use crate::shortcuts::Action;
 use crate::theme::{Theme, color};
 
 /// Git is done; branches and the working copy may have changed, also when it failed.
@@ -63,11 +66,6 @@ fn holds(op: &RemoteOp) -> bool {
 
 fn commits(n: u32, how: &str) -> String {
     if n == 0 { String::new() } else { format!(", {n} commit{} {how}", if n == 1 { "" } else { "s" }) }
-}
-
-/// `text` with its shortcut: `key` with Shift and Cmd or Ctrl.
-fn with_key(text: &str, key: char) -> String {
-    if cfg!(target_os = "macos") { format!("{text} (⇧⌘{key})") } else { format!("{text} (Ctrl+Shift+{key})") }
 }
 
 impl Remote {
@@ -193,10 +191,10 @@ impl Remote {
                     .relative()
                     .flex_shrink(1.0)
                     .min_w_0()
-                    .w(px(320.0))
+                    .w(pt(320.0))
                     .px_2()
-                    .py(px(2.0))
-                    .rounded(px(4.0))
+                    .py(pt(2.0))
+                    .rounded(pt(4.0))
                     .overflow_hidden()
                     .bg(color(theme.hover))
                     .child(div().absolute().top_0().left_0().h_full().w(relative(running.percent.unwrap_or(0.0))).bg(color(theme.selection)))
@@ -216,14 +214,14 @@ impl Remote {
         let waits = |op: Option<&RemoteOp>| op.is_none() && changes.is_busy();
         let pull_tip = match (branch, upstream) {
             (Some(_), Some(_)) if waits(ops.pull.as_ref()) => "Pull: another git command is running".into(),
-            (Some(_), Some(upstream)) => with_key(&format!("git pull from {upstream}{}", commits(behind, "behind")), 'L'),
+            (Some(_), Some(upstream)) => keys::tip(&format!("git pull from {upstream}{}", commits(behind, "behind")), Action::Pull, cx),
             _ => "The current branch has no upstream to pull from".into(),
         };
         let (push_label, push_tip) = match (branch, upstream) {
             (None, _) => ("Push".into(), "Check out a branch to push".into()),
-            (_, Some(upstream)) => (count("Push", '↑', ahead), with_key(&format!("git push to {upstream}{}", commits(ahead, "ahead")), 'P')),
+            (_, Some(upstream)) => (count("Push", '↑', ahead), keys::tip(&format!("git push to {upstream}{}", commits(ahead, "ahead")), Action::Push, cx)),
             (Some(_), None) if waits(ops.push.as_ref()) => ("Publish".into(), "Publish: another git command is running".into()),
-            (Some(branch), None) => ("Publish".into(), with_key(&format!("Push {branch} for the first time and track it"), 'P')),
+            (Some(branch), None) => ("Publish".into(), keys::tip(&format!("Push {branch} for the first time and track it"), Action::Push, cx)),
         };
         let button = |id: &'static str, label: SharedString, enabled: bool, tip: String, act: fn(&mut Self, &mut Context<Self>), cx: &mut Context<Self>| -> Stateful<gpui::Div> {
             parts::button(id, label, enabled, theme)
@@ -231,7 +229,7 @@ impl Remote {
                 .tooltip(parts::tip(tip))
                 .debug_selector(|| id.into())
         };
-        let fetch_tip = with_key("git fetch from every remote, and forget branches deleted there", 'F');
+        let fetch_tip = keys::tip("git fetch from every remote, and forget branches deleted there", Action::Fetch, cx);
         div()
             .child(button("fetch", "Fetch".into(), true, fetch_tip, Self::fetch, cx))
             .child(button("pull", count("Pull", '↓', behind), ops.pull.is_some(), pull_tip, Self::pull, cx))

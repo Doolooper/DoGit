@@ -6,15 +6,17 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
 use gix::ObjectId;
-use gpui::{ClickEvent, Context, Entity, EventEmitter, Focusable, MouseDownEvent, ScrollStrategy, UniformListScrollHandle, Window, div, prelude::*, px, uniform_list};
+use gpui::{ClickEvent, Context, Entity, EventEmitter, Focusable, MouseDownEvent, ScrollStrategy, UniformListScrollHandle, Window, div, prelude::*, uniform_list};
 
 use crate::branches::{self, Catalog, Checkout, Row};
 use crate::changes::Changes;
 use crate::field::{Changed, Field};
 use crate::git::RepoData;
 use crate::keys::{Cancel, Collapse, Confirm, Down, Expand, First, Last, PageDown, PageUp, ShowInHistory, Up};
+use crate::look::pt;
 use crate::parts;
 use crate::picker::{self, ROW};
+use crate::shortcuts;
 use crate::theme::{Theme, color};
 
 pub enum PickerEvent {
@@ -311,7 +313,7 @@ impl BranchPicker {
         let row = open.rows.get(i)?;
         let on = selected == Some(i);
         let base = picker::row(i);
-        let indent = |depth: usize| px(8.0 + depth as f32 * 16.0);
+        let indent = |depth: usize| pt(8.0 + depth as f32 * 16.0);
         let small = |text: String| picker::small(text, theme);
         let base = match row {
             Row::Header { section } => return Some(picker::header(base, &open.catalog.sections[*section].title, theme)),
@@ -337,11 +339,11 @@ impl BranchPicker {
                     base.child(button("checkout", "Checkout", !branch.is_head).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                         cx.stop_propagation();
                         this.activate(cx);
-                    })).py_0().text_size(px(12.0)))
+                    })).py_0().text_size(pt(12.0)))
                     .child(button("show", "Show", branch.target.is_some()).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                         cx.stop_propagation();
                         this.show_in_history(cx);
-                    })).py_0().text_size(px(12.0)))
+                    })).py_0().text_size(pt(12.0)))
                 } else if branch.is_head {
                     base.child(small("current".into()))
                 } else {
@@ -364,7 +366,7 @@ impl BranchPicker {
     }
 
     fn footer(&self, open: &Opened, theme: &'static Theme) -> impl IntoElement + use<> {
-        let show = if cfg!(target_os = "macos") { "⌘↩" } else { "Ctrl+Enter" };
+        let show = shortcuts::cmd("Enter");
         let (text, text_color) = if open.busy {
             ("Checking out…".into(), theme.weak)
         } else if let Some(error) = &open.error {
@@ -382,7 +384,7 @@ impl Render for BranchPicker {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let Some(open) = &self.open else { return gpui::Empty.into_any_element() };
         let theme = Theme::of(window, cx);
-        let height = picker::list_height(window);
+        let height = picker::list_height(window, cx);
         let list = if open.rows.is_empty() {
             let searching = !self.search.read(cx).text().trim().is_empty();
             parts::hint(if searching { "No branch matches." } else { "This repository has no branches." }, theme).h(height).flex_none()
@@ -401,9 +403,9 @@ impl Render for BranchPicker {
             let handle = self.scroll.0.borrow().base_handle.clone();
             div().relative().h(height).child(rows).child(parts::scrollbar("branches-bar", &handle, theme))
         };
-        let page = parts::page(&self.scroll, ROW);
+        let page = parts::page(&self.scroll, ROW, cx);
         let panel = parts::dialog_panel("Switch branch", theme)
-            .w(picker::WIDTH)
+            .w(pt(picker::WIDTH))
             .key_context("Dialog Picker")
             .on_action(cx.listener(|this, _: &Confirm, _, cx| this.activate(cx)))
             .on_action(cx.listener(|this, _: &ShowInHistory, _, cx| this.show_in_history(cx)))
@@ -455,7 +457,7 @@ pub mod tests {
         /// Where row `i` is in the window, in the middle of its height.
         pub fn place(&self, i: usize) -> gpui::Point<gpui::Pixels> {
             let list = self.scroll.0.borrow().base_handle.clone();
-            list.bounds().origin + list.offset() + gpui::point(px(60.0), px(ROW * (i as f32 + 0.5)))
+            list.bounds().origin + list.offset() + gpui::point(gpui::px(60.0), gpui::px(ROW * (i as f32 + 0.5)))
         }
 
         pub fn error(&self) -> Option<&str> {

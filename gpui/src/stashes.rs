@@ -9,7 +9,7 @@ use std::sync::Arc;
 use gix::ObjectId;
 use gpui::{
     App, ClickEvent, ClipboardItem, Context, DragMoveEvent, Entity, FocusHandle, Focusable, FontWeight, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels,
-    Point, ScrollStrategy, Task, UniformListScrollHandle, Window, div, prelude::*, px, uniform_list,
+    Point, ScrollStrategy, Task, UniformListScrollHandle, Window, div, prelude::*, relative, uniform_list,
 };
 
 use crate::changes::Changes;
@@ -17,6 +17,7 @@ use crate::diff::{self, FileChange};
 use crate::field::Field;
 use crate::file_tree::{self, TreeRow};
 use crate::keys::{Cancel, Confirm, Down, Up};
+use crate::look::{self, pt};
 use crate::parts::{self, EdgeAt};
 use crate::stash::{self, Include, Stash, StashOp};
 use crate::theme::{Theme, color};
@@ -88,8 +89,10 @@ pub struct Stashes {
     list_scroll: UniformListScrollHandle,
     files_scroll: UniformListScrollHandle,
     diff_scroll: UniformListScrollHandle,
-    details_width: Pixels,
-    diff_height: Pixels,
+    /// In points at zoom 1.0.
+    details_width: f32,
+    diff_height: f32,
+    places: look::Places,
     /// Replacing one drops the older answer.
     listing: Task<()>,
     reading: Task<()>,
@@ -133,8 +136,9 @@ impl Stashes {
             list_scroll: UniformListScrollHandle::new(),
             files_scroll: UniformListScrollHandle::new(),
             diff_scroll: UniformListScrollHandle::new(),
-            details_width: px(380.0),
-            diff_height: px(300.0),
+            details_width: 380.0,
+            diff_height: 300.0,
+            places: look::Places::new(cx),
             listing: Task::ready(()),
             reading: Task::ready(()),
         };
@@ -217,8 +221,8 @@ impl Stashes {
     }
 
     /// Rows that fit in the list, less one to keep the place.
-    pub fn page(&self) -> isize {
-        parts::page(&self.list_scroll, ROW)
+    pub fn page(&self, cx: &App) -> isize {
+        parts::page(&self.list_scroll, ROW, cx)
     }
 
     /// Read the selected stash's files, unless they are already there.
@@ -421,7 +425,7 @@ impl Stashes {
                     .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.ask_push(window, cx))),
             )
             .when_some(result, |el, (text, text_color, dismiss)| {
-                el.child(div().id("result").flex_1().min_w_0().max_h(px(90.0)).overflow_y_scroll().text_color(color(text_color)).child(text))
+                el.child(div().id("result").flex_1().min_w_0().max_h(pt(90.0)).overflow_y_scroll().text_color(color(text_color)).child(text))
                     .when(dismiss, |el| {
                         el.child(parts::button("dismiss", "✕", true, theme).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                             this.result = None;
@@ -463,23 +467,24 @@ impl Stashes {
     fn stash_row(&self, row: usize, now: i64, theme: &'static Theme, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         let stash = self.list().get(row)?;
         let (weak, hover) = (color(theme.weak), color(theme.hover));
-        let mono = || div().flex_shrink_0().font(parts::mono()).text_size(px(12.0)).text_color(weak);
+        let (font, code_size) = (look::code_font(cx), look::code_size(cx));
+        let mono = |width: f32| div().flex_shrink_0().font(font.clone()).text_size(code_size).text_color(weak).w(pt(look::for_code(width, cx)));
         Some(
             div()
                 .id(row)
                 .flex()
                 .items_center()
                 .w_full()
-                .h(px(ROW))
+                .h(pt(ROW))
                 .px_3()
                 .map(|el| if self.selected == Some(stash.id) { el.bg(color(theme.selection)) } else { el.hover(move |el| el.bg(hover)) })
-                .child(mono().w(px(24.0)).child(stash.index.to_string()))
+                .child(mono(24.0).child(stash.index.to_string()))
                 .child(div().flex_1().min_w_0().truncate().child(stash.title.clone()))
                 .child(
-                    div().w(px(150.0)).pl_3().flex_shrink_0().truncate().text_color(weak).child(stash.branch.clone().unwrap_or_else(|| "detached".into())),
+                    div().w(pt(150.0)).pl_3().flex_shrink_0().truncate().text_color(weak).child(stash.branch.clone().unwrap_or_else(|| "detached".into())),
                 )
-                .child(div().w(px(100.0)).pl_2().flex_shrink_0().text_color(weak).child(format!("{} ago", branches::relative_age(now, stash.time_seconds))))
-                .child(mono().w(px(72.0)).child(stash.id.to_hex_with_len(8).to_string()))
+                .child(div().w(pt(100.0)).pl_2().flex_shrink_0().text_color(weak).child(format!("{} ago", branches::relative_age(now, stash.time_seconds))))
+                .child(mono(72.0).child(stash.id.to_hex_with_len(8).to_string()))
                 .debug_selector(|| format!("stash-{row}"))
                 .on_mouse_down(
                     MouseButton::Right,
@@ -530,7 +535,8 @@ impl Stashes {
             .flex()
             .flex_col()
             .flex_shrink_0()
-            .w(self.details_width)
+            .w(pt(self.details_width))
+            .max_w(relative(parts::MOST_WIDTH))
             .h_full()
             .border_l_1()
             .border_color(color(theme.line))
@@ -550,8 +556,8 @@ impl Stashes {
                     .child(
                         div()
                             .id("copy-hash")
-                            .font(parts::mono())
-                            .text_size(px(12.0))
+                            .font(look::code_font(cx))
+                            .text_size(look::code_size(cx))
                             .text_color(weak)
                             .cursor_pointer()
                             .hover(move |el| el.text_color(color(theme.text)))
@@ -594,7 +600,7 @@ impl Stashes {
                 .flex()
                 .items_center()
                 .w_full()
-                .h(px(FILE_ROW))
+                .h(pt(FILE_ROW))
                 .px_3()
                 .map(|el| if selected { el.bg(color(theme.selection)) } else { el.hover(move |el| el.bg(hover)) })
                 .child(label)
@@ -624,7 +630,8 @@ impl Stashes {
         diff_view::panel(file, self.diff.as_ref(), &self.diff_scroll, theme)
             .relative()
             .flex_shrink_0()
-            .h(self.diff_height)
+            .h(pt(self.diff_height))
+            .max_h(relative(parts::MOST_HEIGHT))
             .border_t_1()
             .border_color(color(theme.line))
             .child(parts::splitter("stash-diff-edge", EdgeAt::Top, || Edge::Diff))
@@ -721,6 +728,7 @@ fn now() -> i64 {
 
 impl Render for Stashes {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.places.keep([&self.list_scroll, &self.files_scroll, &self.diff_scroll].map(look::of_list), cx);
         let theme = Theme::of(window, cx);
         let selected = self.position().map(|at| self.list()[at].clone());
         div()
@@ -730,8 +738,8 @@ impl Render for Stashes {
             .on_drag_move(cx.listener(|this, event: &DragMoveEvent<Edge>, _, cx| {
                 let (at, bounds) = (event.event.position, event.bounds);
                 match event.drag(cx) {
-                    Edge::Details => this.details_width = (bounds.right() - at.x).clamp(px(240.0), bounds.size.width * 0.6),
-                    Edge::Diff => this.diff_height = (bounds.bottom() - at.y).clamp(px(80.0), bounds.size.height * 0.75),
+                    Edge::Details => this.details_width = look::points((bounds.right() - at.x).min(bounds.size.width * parts::MOST_WIDTH), cx).max(240.0),
+                    Edge::Diff => this.diff_height = look::points((bounds.bottom() - at.y).min(bounds.size.height * parts::MOST_HEIGHT), cx).max(80.0),
                 }
                 cx.notify();
             }))

@@ -5,14 +5,16 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use gpui::{ClickEvent, Context, Entity, EventEmitter, MouseDownEvent, PathPromptOptions, ScrollStrategy, UniformListScrollHandle, Window, div, prelude::*, px, uniform_list};
+use gpui::{ClickEvent, Context, Entity, EventEmitter, MouseDownEvent, PathPromptOptions, ScrollStrategy, UniformListScrollHandle, Window, div, prelude::*, uniform_list};
 
 use crate::field::{Changed, Field};
 use crate::fuzzy::fuzzy_match;
 use crate::keys::{Cancel, Confirm, Down, First, Last, PageDown, PageUp, RemoveRepo, TogglePin, Up};
+use crate::look::{self, pt};
 use crate::parts;
 use crate::picker::{self, ROW};
 use crate::repos::{self, RepoList};
+use crate::shortcuts;
 use crate::theme::{Theme, color};
 
 pub enum RepoEvent {
@@ -314,11 +316,11 @@ impl RepoPicker {
                 // Shown on the selected row and the one under the mouse.
                 let on_hover = |el: gpui::Stateful<gpui::Div>| {
                     let hover = color(theme.line);
-                    let el = el.flex_shrink_0().w(px(18.0)).text_center().rounded(px(3.0)).text_color(color(theme.weak)).hover(move |el| el.bg(hover));
+                    let el = el.flex_shrink_0().w(pt(18.0)).text_center().rounded(pt(3.0)).text_color(color(theme.weak)).hover(move |el| el.bg(hover));
                     if on { el } else { el.invisible().group_hover(group.clone(), |el| el.visible()) }
                 };
                 let star = div().id("pin").child(if *pinned { "★" } else { "☆" });
-                let star = if *pinned { star.flex_shrink_0().w(px(18.0)).text_center().text_color(color(theme.modified)) } else { on_hover(star) };
+                let star = if *pinned { star.flex_shrink_0().w(pt(18.0)).text_center().text_color(color(theme.modified)) } else { on_hover(star) };
                 let (pin_path, remove_path) = (path.clone(), path.clone());
                 let is_current = open.current.as_ref().is_some_and(|current| repos::same_path(current, path));
                 let state = match open.disk.get(path) {
@@ -334,12 +336,12 @@ impl RepoPicker {
                         cx.stop_propagation();
                         this.toggle_pin(&pin_path, cx);
                     })))
-                    .child(div().flex_shrink_0().max_w(px(220.0)).truncate().when(!exists, |el| el.text_color(color(theme.weak))).child(repos::display_name(path)))
-                    .child(div().flex_1().min_w_0().truncate().pl_2().text_size(px(12.0)).text_color(color(theme.weak)).child(parts::marked(&full, highlight, theme)))
-                    .child(picker::small(state, theme).max_w(px(160.0)).truncate())
+                    .child(div().flex_shrink_0().max_w(pt(220.0)).truncate().when(!exists, |el| el.text_color(color(theme.weak))).child(repos::display_name(path)))
+                    .child(div().flex_1().min_w_0().truncate().pl_2().text_size(pt(12.0)).text_color(color(theme.weak)).child(parts::marked(&full, highlight, theme)))
+                    .child(picker::small(state, theme).max_w(pt(160.0)).truncate())
                     .when(is_current, |el| el.child(picker::mark().text_color(color(theme.badge_current)).child("●")))
                     // As wide as the × of the others.
-                    .when(*pinned, |el| el.child(div().flex_shrink_0().w(px(18.0))))
+                    .when(*pinned, |el| el.child(div().flex_shrink_0().w(pt(18.0))))
                     .when(!pinned, |el| {
                         el.child(on_hover(div().id("remove").child("×")).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                             cx.stop_propagation();
@@ -369,7 +371,7 @@ impl Render for RepoPicker {
         let theme = Theme::of(window, cx);
         // As high as the whole list needs, whatever the search leaves of it.
         let all = open.list.pinned.len() + open.list.recent.len() + 3;
-        let height = px(ROW * all.max(5) as f32).min(picker::list_height(window));
+        let height = look::scaled(ROW * all.max(5) as f32, cx).min(picker::list_height(window, cx));
         let list = if open.rows.is_empty() {
             let searching = !self.search.read(cx).text().trim().is_empty();
             let text = if searching { "No repository matches." } else { "No repositories yet. Use Add… or paste a folder path above." };
@@ -389,14 +391,14 @@ impl Render for RepoPicker {
             let handle = self.scroll.0.borrow().base_handle.clone();
             div().relative().h(height).child(rows).child(parts::scrollbar("repositories-bar", &handle, theme))
         };
-        let pin = if cfg!(target_os = "macos") { "⌘P" } else { "Ctrl+P" };
+        let pin = shortcuts::cmd("P");
         let footer = match &open.error {
             Some(error) => picker::footer(error.clone(), color(theme.deleted)),
             None => picker::footer(format!("Enter: open  ·  {pin}: pin  ·  Del: remove from the list  ·  Esc: close"), color(theme.weak)),
         };
-        let page = parts::page(&self.scroll, ROW);
+        let page = parts::page(&self.scroll, ROW, cx);
         let panel = parts::dialog_panel("Repositories", theme)
-            .w(picker::WIDTH)
+            .w(pt(picker::WIDTH))
             .key_context("Dialog Picker Repositories")
             .on_action(cx.listener(|this, _: &Confirm, _, cx| this.activate(cx)))
             .on_action(cx.listener(|this, _: &Cancel, _, cx| {
@@ -464,7 +466,7 @@ pub mod tests {
         /// A point in row `i`, `x` from the list's left edge.
         pub fn place(&self, i: usize, x: f32) -> gpui::Point<gpui::Pixels> {
             let list = self.scroll.0.borrow().base_handle.clone();
-            list.bounds().origin + list.offset() + gpui::point(px(x), px(ROW * (i as f32 + 0.5)))
+            list.bounds().origin + list.offset() + gpui::point(gpui::px(x), gpui::px(ROW * (i as f32 + 0.5)))
         }
     }
 

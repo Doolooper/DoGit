@@ -4,6 +4,7 @@
 use gpui::{ClickEvent, ClipboardItem, Context, EventEmitter, FocusHandle, MouseDownEvent, MouseMoveEvent, Pixels, Point, Window, prelude::*};
 
 use crate::keys::{Cancel, Confirm, Down, Up};
+use crate::look::pt;
 use crate::parts;
 use crate::theme::Theme;
 
@@ -135,7 +136,7 @@ impl Render for FileMenu {
                 }))
         });
         let panel = parts::menu_panel(theme)
-            .max_w(gpui::px(480.0))
+            .max_w(pt(480.0))
             .children(rows.collect::<Vec<_>>())
             .key_context("Dialog")
             .track_focus(&self.focus)

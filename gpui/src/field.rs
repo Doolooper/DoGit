@@ -14,6 +14,7 @@ use gpui::{
 
 use crate::edit::{self, Edit, Unit};
 use crate::keys::bind;
+use crate::look::pt;
 use crate::theme::{Theme, color};
 
 actions!(
@@ -453,8 +454,8 @@ impl Render for Field {
             .cursor(CursorStyle::IBeam)
             .w_full()
             .px_2()
-            .py(px(4.0))
-            .rounded(px(4.0))
+            .py(pt(4.0))
+            .rounded(pt(4.0))
             .border_1()
             .border_color(color(border))
             .bg(color(theme.field))

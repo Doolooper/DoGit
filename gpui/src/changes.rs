@@ -10,8 +10,8 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{
-    App, ClickEvent, Context, DragMoveEvent, Entity, EventEmitter, FocusHandle, Focusable, Hsla, MouseButton, MouseDownEvent, Pixels,
-    ScrollStrategy, Task, UniformListScrollHandle, Window, div, prelude::*, px, uniform_list,
+    App, ClickEvent, Context, DragMoveEvent, Entity, EventEmitter, FocusHandle, Focusable, Hsla, MouseButton, MouseDownEvent,
+    ScrollStrategy, Task, UniformListScrollHandle, Window, div, prelude::*, relative, uniform_list,
 };
 
 use crate::diff::ChangeKind;
@@ -19,8 +19,10 @@ use crate::diff_view;
 use crate::field::{Changed, Field};
 use crate::file_menu::{Ask, Target};
 use crate::file_tree::{self, TreeRow};
-use crate::keys::{Collapse, Expand, ToggleStaged};
+use crate::keys::{self, Collapse, Expand, ToggleStaged};
+use crate::look::{self, pt};
 use crate::parts;
+use crate::shortcuts::Action;
 use crate::theme::{Theme, color};
 use crate::worktree::{self, StatusEntry, WorkingStatus};
 
@@ -110,7 +112,9 @@ pub struct Changes {
     diff: Option<diff_view::Read>,
     diff_scroll: UniformListScrollHandle,
     message: Entity<Field>,
-    width: Pixels,
+    /// Of the lists, in points at zoom 1.0.
+    width: f32,
+    places: look::Places,
     busy: bool,
     error: Option<String>,
     info: Option<String>,
@@ -151,7 +155,8 @@ impl Changes {
             diff: None,
             diff_scroll: UniformListScrollHandle::new(),
             message,
-            width: px(380.0),
+            width: 380.0,
+            places: look::Places::new(cx),
             busy: false,
             error: None,
             info: None,
@@ -192,8 +197,8 @@ impl Changes {
     }
 
     /// Rows that fit in a list, less one to keep the place.
-    pub fn page(&self) -> isize {
-        parts::page(&self.list(Side::Unstaged).scroll, ROW)
+    pub fn page(&self, cx: &App) -> isize {
+        parts::page(&self.list(Side::Unstaged).scroll, ROW, cx)
     }
 
     fn list(&self, side: Side) -> &List {
@@ -328,7 +333,7 @@ impl Changes {
         }
     }
 
-    /// Space: stage or unstage, or ask how to resolve a conflict.
+    /// Stage or unstage, or ask how to resolve a conflict.
     fn toggle_staged(&mut self, _: &ToggleStaged, window: &mut Window, cx: &mut Context<Self>) {
         if let Some((side, place)) = self.cursor.clone()
             && let Some(row) = self.list(side).row_of(&place)
@@ -509,10 +514,10 @@ impl Changes {
         };
         let stage = div()
             .id("stage")
-            .w(px(18.0))
+            .w(pt(18.0))
             .flex_shrink_0()
             .text_center()
-            .rounded(px(3.0))
+            .rounded(pt(3.0))
             .text_color(weak)
             .hover(move |el| el.bg(color(theme.line)))
             .child(sign)
@@ -539,7 +544,7 @@ impl Changes {
                 .items_center()
                 .gap_1()
                 .w_full()
-                .h(px(ROW))
+                .h(pt(ROW))
                 .pl_2()
                 .pr_3()
                 .map(|el| if on_cursor { el.bg(color(theme.selection)) } else { el.hover(move |el| el.bg(hover)) })
@@ -562,7 +567,7 @@ impl Changes {
     fn commit_box(&self, theme: &'static Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let staged = self.list(Side::Staged).entries.len();
         let label = format!("Commit {staged} file{}", if staged == 1 { "" } else { "s" });
-        let message = |text: &String, color: Hsla| div().id("message").max_h(px(90.0)).overflow_y_scroll().text_color(color).child(text.clone());
+        let message = |text: &String, color: Hsla| div().id("message").max_h(pt(90.0)).overflow_y_scroll().text_color(color).child(text.clone());
         div()
             .flex()
             .flex_col()
@@ -571,17 +576,17 @@ impl Changes {
             .p_3()
             .border_t_1()
             .border_color(color(theme.line))
-            .child(div().h(px(96.0)).child(self.message.clone()))
+            .child(div().h(pt(96.0)).child(self.message.clone()))
             .child(
                 div()
                     .flex()
                     .gap_2()
                     .items_center()
                     .child(parts::button("commit", label, self.can_commit(cx), theme).on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.commit(cx))))
-                    .child(div().text_color(color(theme.weak)).child(match (self.busy, cfg!(target_os = "macos")) {
-                        (true, _) => "Running git…",
-                        (_, true) => "⌘↩",
-                        _ => "Ctrl+Enter",
+                    .child(div().text_color(color(theme.weak)).child(if self.busy {
+                        "Running git…".into()
+                    } else {
+                        keys::labels(Action::Commit, cx).into_iter().next().unwrap_or_default()
                     })),
             )
             .when_some(self.error.as_ref(), |el, text| el.child(message(text, color(theme.deleted))))
@@ -612,6 +617,8 @@ fn letter(entry: &StatusEntry, side: Side, theme: &Theme) -> (&'static str, Hsla
 
 impl Render for Changes {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let [conflicts, unstaged, staged] = SIDES.map(|side| look::of_list(&self.list(side).scroll));
+        self.places.keep([conflicts, unstaged, staged, look::of_list(&self.diff_scroll)], cx);
         let theme = Theme::of(window, cx);
         let shown = self.shown_entry().zip(self.shown.as_ref()).map(|(entry, (side, path))| {
             let (letter, color) = letter(entry, *side, theme);
@@ -621,7 +628,8 @@ impl Render for Changes {
             .flex()
             .size_full()
             .on_drag_move(cx.listener(|this, event: &DragMoveEvent<Edge>, _, cx| {
-                this.width = (event.event.position.x - event.bounds.left()).clamp(px(240.0), event.bounds.size.width * 0.6);
+                let wanted = event.event.position.x - event.bounds.left();
+                this.width = look::points(wanted.min(event.bounds.size.width * parts::MOST_WIDTH), cx).max(240.0);
                 cx.notify();
             }))
             .child(
@@ -630,12 +638,18 @@ impl Render for Changes {
                     .flex()
                     .flex_col()
                     .flex_shrink_0()
-                    .w(self.width)
+                    .w(pt(self.width))
+                    .max_w(relative(parts::MOST_WIDTH))
                     .border_r_1()
                     .border_color(color(theme.line))
                     .child(
                         div()
-                            .key_context("Files")
+                            .key_context(match &self.cursor {
+                                Some((Side::Conflicts, _)) => "Files Conflicts",
+                                Some((Side::Unstaged, _)) => "Files Unstaged",
+                                Some((Side::Staged, _)) => "Files Staged",
+                                None => "Files",
+                            })
                             .track_focus(&self.focus)
                             .on_action(cx.listener(Self::toggle_staged))
                             .on_action(cx.listener(|this, _: &Expand, _, cx| this.fold_cursor(true, cx)))
@@ -667,7 +681,7 @@ pub mod tests {
         }
 
         /// Where the rows of a list start in the window.
-        pub fn top(&self, side: Side) -> Pixels {
+        pub fn top(&self, side: Side) -> gpui::Pixels {
             self.list(side).scroll.0.borrow().base_handle.bounds().top()
         }
 

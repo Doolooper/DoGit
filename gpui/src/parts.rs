@@ -7,13 +7,14 @@ use std::ops::Range;
 use gpui::{
     AnyElement, AnyView, App, Bounds, ClickEvent, Context, Deferred, Div, DragMoveEvent, Empty, FontWeight, HighlightStyle, Hsla, IntoElement,
     MouseDownEvent, PathBuilder, Pixels, Point, ScrollHandle, SharedString, Stateful, StyledText, UniformListScrollHandle, Window, anchored, canvas,
-    deferred, div, fill, font, point, prelude::*, px, quad, size,
+    deferred, div, fill, point, prelude::*, px, quad, relative, size,
 };
 
 use crate::badges::{Badge, RowBadges};
 use crate::git::RefKind;
 use crate::graph::{GraphRow, Y};
 use crate::highlight::{self, Language, State};
+use crate::look::{self, pt};
 use crate::theme::{Theme, color};
 
 pub const LANE_WIDTH: f32 = 14.0;
@@ -22,10 +23,12 @@ const DOT_RADIUS: f32 = 4.0;
 
 /// One row's part of the graph, `width` wide and as high as the row.
 pub fn graph_cell(row: GraphRow, width: f32, theme: &'static Theme) -> impl IntoElement {
-    canvas(|_, _, _| (), move |bounds, _, window, _| paint_graph(bounds, &row, theme, window)).w(px(width)).h_full().flex_shrink_0()
+    canvas(|_, _, _| (), move |bounds, _, window, _| paint_graph(bounds, &row, theme, window)).w(pt(width)).h_full().flex_shrink_0()
 }
 
 fn paint_graph(bounds: Bounds<Pixels>, row: &GraphRow, theme: &Theme, window: &mut Window) {
+    let rem = window.rem_size();
+    let px = |points: f32| pt(points).to_pixels(rem);
     let x = |lane: usize| bounds.left() + px(LANE_WIDTH / 2.0 + lane.min(MAX_GRAPH_LANES) as f32 * LANE_WIDTH);
     let y = |y: Y| match y {
         Y::Top => bounds.top(),
@@ -73,16 +76,16 @@ fn one_badge(badge: &Badge, theme: &Theme) -> impl IntoElement {
     div()
         .flex()
         .items_center()
-        .h(px(18.0))
-        .max_w(px(180.0))
-        .px(px(6.0))
-        .rounded(px(4.0))
+        .h(pt(18.0))
+        .max_w(pt(180.0))
+        .px(pt(6.0))
+        .rounded(pt(4.0))
         .border_1()
         .border_color(border)
         .when(badge.current, |el| el.bg(border))
-        .text_size(px(12.0))
+        .text_size(pt(12.0))
         .overflow_hidden()
-        .when(badge.kind == RefKind::Tag, |el| el.child(div().mr_1().size(px(6.0)).rounded(px(1.0)).bg(color(theme.badge_tag))))
+        .when(badge.kind == RefKind::Tag, |el| el.child(div().mr_1().size(pt(6.0)).rounded(pt(1.0)).bg(color(theme.badge_tag))))
         .when(!badge.prefix.is_empty(), |el| el.child(div().truncate().text_color(prefix).child(badge.prefix.clone())))
         .child(div().flex_shrink_0().text_color(name).child(badge.name.clone()))
         .when(badge.synced_with.is_some(), |el| el.child(div().ml_1().text_color(prefix).child("✓")))
@@ -93,16 +96,6 @@ pub fn code_line(text: &str, lang: Option<&Language>, state: State, theme: &Them
     let spans = lang.map(|lang| highlight::line(lang, text, state).0).unwrap_or_default();
     let styles = spans.into_iter().map(|(range, token)| (range, Hsla::into(theme.token(token))));
     StyledText::new(SharedString::from(text.to_owned())).with_highlights(styles)
-}
-
-pub fn mono() -> gpui::Font {
-    font(if cfg!(target_os = "macos") {
-        "Menlo"
-    } else if cfg!(windows) {
-        "Consolas"
-    } else {
-        "monospace"
-    })
 }
 
 /// `text` with the characters at the byte offsets in `marks` standing out.
@@ -137,7 +130,7 @@ pub struct Button {
 impl Button {
     pub fn on_click(self, act: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Stateful<Div> {
         let hover = color(self.hover);
-        let button = div().id(self.id).flex_shrink_0().px_2().py(px(2.0)).rounded(px(4.0)).border_1().border_color(color(self.line)).child(self.label);
+        let button = div().id(self.id).flex_shrink_0().px_2().py(pt(2.0)).rounded(pt(4.0)).border_1().border_color(color(self.line)).child(self.label);
         if self.enabled {
             button.text_color(color(self.text)).hover(move |el| el.bg(hover)).on_click(act)
         } else {
@@ -154,7 +147,7 @@ pub fn tree_label(depth: usize, mark: &'static str, mark_color: Hsla, name: Stri
         .min_w_0()
         .items_center()
         .gap_1()
-        .child(div().ml(px(depth as f32 * 14.0)).w(px(14.0)).flex_shrink_0().text_center().text_color(mark_color).child(mark))
+        .child(div().ml(pt(depth as f32 * 14.0)).w(pt(14.0)).flex_shrink_0().text_center().text_color(mark_color).child(mark))
         .child(div().flex_1().min_w_0().truncate().child(name))
 }
 
@@ -163,9 +156,9 @@ pub fn folder_label(depth: usize, open: bool, name: &str, files: usize, theme: &
 }
 
 /// Rows of height `row` that fit in a list, less one to keep the place.
-pub fn page(list: &UniformListScrollHandle, row: f32) -> isize {
+pub fn page(list: &UniformListScrollHandle, row: f32, cx: &App) -> isize {
     let height = list.0.borrow().base_handle.bounds().size.height;
-    ((height / px(row)) as isize - 1).max(1)
+    ((height / look::scaled(row, cx)) as isize - 1).max(1)
 }
 
 /// The circle of one choice among several.
@@ -176,11 +169,11 @@ fn radio(on: bool, theme: &Theme) -> Div {
         .items_center()
         .justify_center()
         .flex_shrink_0()
-        .size(px(14.0))
+        .size(pt(14.0))
         .rounded_full()
         .border_1()
         .border_color(dot)
-        .when(on, |el| el.child(div().size(px(8.0)).rounded_full().bg(dot)))
+        .when(on, |el| el.child(div().size(pt(8.0)).rounded_full().bg(dot)))
 }
 
 /// The box of a dialog, with its title; show it with `over_window`.
@@ -189,14 +182,15 @@ pub fn dialog_panel(title: impl Into<SharedString>, theme: &Theme) -> Div {
         .flex()
         .flex_col()
         .gap_3()
-        .w(px(420.0))
+        .w(pt(420.0))
+        .max_w(relative(0.95))
         .p_4()
-        .rounded(px(8.0))
+        .rounded(pt(8.0))
         .border_1()
         .border_color(color(theme.line))
         .bg(color(theme.panel))
         .shadow_lg()
-        .child(div().text_size(px(15.0)).font_weight(FontWeight::SEMIBOLD).child(title.into()))
+        .child(div().text_size(pt(15.0)).font_weight(FontWeight::SEMIBOLD).child(title.into()))
 }
 
 /// Show `panel` in the middle of the window, over everything else, which the
@@ -224,7 +218,7 @@ fn backdrop(outside: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static, 
 
 /// The box of a menu, for `menu_row`s; show it with `menu_over_window`.
 pub fn menu_panel(theme: &Theme) -> Div {
-    div().flex().flex_col().min_w(px(240.0)).p_1().rounded(px(6.0)).border_1().border_color(color(theme.line)).bg(color(theme.panel)).shadow_lg()
+    div().flex().flex_col().min_w(pt(240.0)).p_1().rounded(pt(6.0)).border_1().border_color(color(theme.line)).bg(color(theme.panel)).shadow_lg()
 }
 
 /// One choice of a menu, with a line about it; `on` is where the arrow keys are.
@@ -235,10 +229,10 @@ pub fn menu_row(id: usize, label: &str, hint: &str, on: bool, theme: &Theme) -> 
         .flex_col()
         .px_2()
         .py_1()
-        .rounded(px(4.0))
+        .rounded(pt(4.0))
         .when(on, |el| el.bg(color(theme.selection)))
         .child(label.to_string())
-        .child(div().text_size(px(12.0)).text_color(color(theme.weak)).child(hint.to_string()))
+        .child(div().text_size(pt(12.0)).text_color(color(theme.weak)).child(hint.to_string()))
 }
 
 /// One choice of a longer menu, on one line. Give it its `on_click` if it is `enabled`.
@@ -249,16 +243,16 @@ pub fn menu_item(id: usize, label: &str, hint: &str, on: bool, enabled: bool, th
         .gap_4()
         .justify_between()
         .px_2()
-        .py(px(2.0))
-        .rounded(px(4.0))
+        .py(pt(2.0))
+        .rounded(pt(4.0))
         .when(on, |el| el.bg(color(theme.selection)))
         .child(div().when(!enabled, |el| el.text_color(color(theme.weak)).opacity(0.6)).child(label.to_string()))
-        .child(div().text_size(px(12.0)).text_color(color(theme.weak)).when(!enabled, |el| el.opacity(0.6)).child(hint.to_string()))
+        .child(div().text_size(pt(12.0)).text_color(color(theme.weak)).when(!enabled, |el| el.opacity(0.6)).child(hint.to_string()))
 }
 
 /// The line between groups of choices.
 pub fn menu_line(theme: &Theme) -> Div {
-    div().h(px(1.0)).my_1().bg(color(theme.line))
+    div().h(pt(1.0)).my_1().bg(color(theme.line))
 }
 
 /// One of the options of a dialog, with its circle; give it its `on_click`.
@@ -270,8 +264,8 @@ pub fn choice(id: usize, label: &'static str, on: bool, theme: &Theme) -> Statef
         .items_center()
         .gap_2()
         .px_1()
-        .py(px(2.0))
-        .rounded(px(4.0))
+        .py(pt(2.0))
+        .rounded(pt(4.0))
         .hover(move |el| el.bg(hover))
         .child(radio(on, theme))
         .child(label)
@@ -295,16 +289,16 @@ impl Render for Tip {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::of(window, cx);
         div()
-            .max_w(px(480.0))
+            .max_w(pt(480.0))
             .px_2()
             .py_1()
-            .rounded(px(4.0))
+            .rounded(pt(4.0))
             .border_1()
             .border_color(color(theme.line))
             .bg(color(theme.panel))
             .shadow_md()
             .text_color(color(theme.text))
-            .text_size(px(12.0))
+            .text_size(pt(12.0))
             .child(self.0.clone())
     }
 }
@@ -313,6 +307,10 @@ impl Render for Tip {
 pub fn hint(text: &'static str, theme: &Theme) -> Div {
     div().flex_1().px_3().text_color(color(theme.weak)).child(text)
 }
+
+/// The most of a mode that its side panel and its lower panel take.
+pub const MOST_WIDTH: f32 = 0.6;
+pub const MOST_HEIGHT: f32 = 0.75;
 
 /// The edge of its (relative) parent a splitter is on.
 pub enum EdgeAt {
@@ -327,9 +325,9 @@ pub enum EdgeAt {
 pub fn splitter<T: 'static>(id: &'static str, at: EdgeAt, drag: impl Fn() -> T) -> impl IntoElement {
     let strip = div().id(id).absolute().top_0();
     let strip = match at {
-        EdgeAt::Left => strip.left_0().w(px(5.0)).h_full().cursor_col_resize(),
-        EdgeAt::Right => strip.right_0().w(px(5.0)).h_full().cursor_col_resize(),
-        EdgeAt::Top => strip.left_0().h(px(5.0)).w_full().cursor_row_resize(),
+        EdgeAt::Left => strip.left_0().w(pt(5.0)).h_full().cursor_col_resize(),
+        EdgeAt::Right => strip.right_0().w(pt(5.0)).h_full().cursor_col_resize(),
+        EdgeAt::Top => strip.left_0().h(pt(5.0)).w_full().cursor_row_resize(),
     };
     strip.on_drag(drag(), |_, _, _, cx| cx.new(|_| Empty))
 }
@@ -355,7 +353,7 @@ pub fn scrollbar(id: &'static str, handle: &ScrollHandle, theme: &'static Theme)
         .absolute()
         .top_0()
         .right_0()
-        .w(px(10.0))
+        .w(pt(10.0))
         .h_full()
         .on_drag_move(move |event: &DragMoveEvent<ThumbDrag>, window: &mut Window, cx: &mut App| {
             if event.drag(cx).id != id {
@@ -371,10 +369,10 @@ pub fn scrollbar(id: &'static str, handle: &ScrollHandle, theme: &'static Theme)
                 .id("thumb")
                 .absolute()
                 .top(top)
-                .right(px(2.0))
-                .w(px(6.0))
+                .right(pt(2.0))
+                .w(pt(6.0))
                 .h(thumb)
-                .rounded(px(3.0))
+                .rounded(pt(3.0))
                 .bg(color(theme.weak).opacity(0.5))
                 .hover(|el| el.bg(color(theme.weak)))
                 .on_drag(ThumbDrag { id }, |_, _, _, cx| cx.new(|_| Empty)),

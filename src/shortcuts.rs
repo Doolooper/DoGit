@@ -1,18 +1,17 @@
 //! Keyboard shortcuts for the actions in `actions.rs`: parsing keys such as
 //! `Cmd+Shift+F`, the labels shown in tooltips and the overview, and
-//! matching key presses.
+//! which keys clash. Matching key presses is the front end's (`key_input.rs`).
 //!
 //! Moving around lists (arrows, Page Up/Down, Home/End, Tab, Enter, Esc) is
 //! fixed and lives in `nav.rs`; those keys cannot be bound here.
 //!
 //! `Cmd` is the Command key on macOS and Ctrl on Windows and Linux, so one
-//! config works everywhere; `Ctrl` is always the Control key. Uses egui's
-//! key and event types only.
-
-use eframe::egui::{Event, Key, Modifiers};
+//! config works everywhere; `Ctrl` is always the Control key. UI-free, but for
+//! the signs of the modifiers, which are characters of the icon font.
 
 pub use crate::actions::{Action, Scope};
 use crate::icons;
+use crate::key_names::Key;
 
 /// A key with modifiers, as written in the config: `Cmd+Shift+F`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -27,21 +26,21 @@ pub struct Binding {
 }
 
 /// Keys used to move around lists; they cannot be bound to actions.
-const FIXED: [Key; 9] =
-    [Key::ArrowUp, Key::ArrowDown, Key::ArrowLeft, Key::ArrowRight, Key::PageUp, Key::PageDown, Key::Home, Key::End, Key::Tab];
-
-/// Symbols that need Shift on common layouts: `Cmd+Plus` also matches with Shift held.
-const SHIFTED_SYMBOLS: [Key; 4] = [Key::Plus, Key::Questionmark, Key::Colon, Key::Exclamationmark];
+const FIXED: [&str; 9] = ["Up", "Down", "Left", "Right", "PageUp", "PageDown", "Home", "End", "Tab"];
 
 impl Binding {
     pub fn parse(text: &str) -> Result<Binding, String> {
-        let mut binding = Binding { key: Key::Escape, cmd: false, ctrl: false, alt: false, shift: false };
         let text = text.trim();
         // "Cmd++" ends with the `+` key itself.
         let (mods, key) = match text.strip_suffix("++") {
             Some(rest) => (rest, "+"),
             None => text.rsplit_once('+').unwrap_or(("", text)),
         };
+        let key = key.trim();
+        let key = Key::from_name(key)
+            .or_else(|| Key::from_name(&key.to_ascii_uppercase()))
+            .ok_or_else(|| format!("unknown key \"{key}\" in \"{text}\""))?;
+        let mut binding = Binding { key, cmd: false, ctrl: false, alt: false, shift: false };
         for part in mods.split('+').map(str::trim).filter(|p| !p.is_empty()) {
             match part.to_ascii_lowercase().as_str() {
                 "cmd" | "command" | "super" | "meta" => binding.cmd = true,
@@ -51,11 +50,7 @@ impl Binding {
                 _ => return Err(format!("unknown modifier \"{part}\" in \"{text}\" (use Cmd, Ctrl, Alt or Shift)")),
             }
         }
-        let key = key.trim();
-        binding.key = Key::from_name(key)
-            .or_else(|| Key::from_name(&key.to_ascii_uppercase()))
-            .ok_or_else(|| format!("unknown key \"{key}\" in \"{text}\""))?;
-        if FIXED.contains(&binding.key) && !(binding.cmd || binding.ctrl || binding.alt) {
+        if FIXED.contains(&key.name()) && !(binding.cmd || binding.ctrl || binding.alt) {
             return Err(format!("\"{text}\" moves around lists and cannot be changed"));
         }
         Ok(binding)
@@ -63,24 +58,13 @@ impl Binding {
 
     /// Needs Cmd, Ctrl or Alt, or is a function key: such keys still work
     /// while typing in a text box; plain keys like Space do not.
-    fn works_while_typing(&self) -> bool {
-        self.cmd || self.ctrl || self.alt || self.key.name().starts_with('F') && self.key.name().len() > 1
+    pub fn works_while_typing(&self) -> bool {
+        self.cmd || self.ctrl || self.alt || self.key.is_function()
     }
 
     fn same_keys(&self, other: &Binding, mac: bool) -> bool {
         let control = |b: &Binding| if mac { (b.cmd, b.ctrl) } else { (b.cmd || b.ctrl, false) };
         self.key == other.key && self.alt == other.alt && self.shift == other.shift && control(self) == control(other)
-    }
-
-    /// Does a key press with egui's `modifiers` match? Modifiers must match exactly.
-    pub fn matches(&self, key: Key, modifiers: Modifiers, mac: bool) -> bool {
-        if key != self.key || modifiers.alt != self.alt {
-            return false;
-        }
-        let shift_ok = modifiers.shift == self.shift || (!self.shift && SHIFTED_SYMBOLS.contains(&key));
-        let control_ok =
-            if mac { modifiers.mac_cmd == self.cmd && modifiers.ctrl == self.ctrl } else { modifiers.ctrl == (self.cmd || self.ctrl) };
-        shift_ok && control_ok
     }
 
     /// `⇧⌘F` on macOS, `Ctrl+Shift+F` elsewhere.
@@ -112,15 +96,15 @@ impl Binding {
 }
 
 fn key_label(key: Key) -> &'static str {
-    match key {
-        Key::Equals => "=",
-        Key::Minus => "-",
-        Key::Plus => "+",
-        Key::Comma => ",",
-        Key::Period => ".",
-        Key::Questionmark => "?",
-        Key::Slash => "/",
-        other => other.name(),
+    match key.name() {
+        "Equals" => "=",
+        "Minus" => "-",
+        "Plus" => "+",
+        "Comma" => ",",
+        "Period" => ".",
+        "Questionmark" => "?",
+        "Slash" => "/",
+        other => other,
     }
 }
 
@@ -128,7 +112,7 @@ fn key_label(key: Key) -> &'static str {
 /// of the config file.
 pub struct Keymap {
     bindings: Vec<Vec<Binding>>,
-    mac: bool,
+    pub(crate) mac: bool,
 }
 
 impl Keymap {
@@ -195,22 +179,6 @@ impl Keymap {
             None => text.to_string(),
         }
     }
-
-    /// Remove a press of one of `action`'s keys from `events` and say whether
-    /// there was one. While `typing` in a text box, plain keys are left alone.
-    pub fn take(&self, events: &mut Vec<Event>, action: Action, typing: bool) -> bool {
-        let wanted = |key: Key, modifiers: Modifiers| {
-            self.bindings(action).iter().any(|b| (!typing || b.works_while_typing()) && b.matches(key, modifiers, self.mac))
-        };
-        let found = events.iter().position(|e| matches!(e, Event::Key { key, pressed: true, modifiers, .. } if wanted(*key, *modifiers)));
-        match found {
-            Some(i) => {
-                events.remove(i);
-                true
-            }
-            None => false,
-        }
-    }
 }
 
 /// `key` with the command modifier: "⌘B" on macOS, "Ctrl+B" elsewhere. For
@@ -228,16 +196,9 @@ mod tests {
     use super::*;
     use crate::config::{self, Config, Theme};
 
-    fn press(key: Key, modifiers: Modifiers) -> Event {
-        Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers }
-    }
-
-    const MAC_CMD: Modifiers = Modifiers { alt: false, ctrl: false, shift: false, mac_cmd: true, command: true };
-    const PC_CTRL: Modifiers = Modifiers { alt: false, ctrl: true, shift: false, mac_cmd: false, command: true };
-
     #[test]
     fn command_key_per_platform() {
-        assert_eq!(format_cmd("B", true), "\u{E1C4}B");
+        assert_eq!(format_cmd("B", true), format!("{}B", icons::COMMAND));
         assert_eq!(format_cmd("B", false), "Ctrl+B");
     }
 
@@ -264,11 +225,11 @@ mod tests {
     #[test]
     fn parses_modifiers_and_keys() {
         let b = Binding::parse("Cmd+Shift+f").unwrap();
-        assert_eq!((b.key, b.cmd, b.shift, b.ctrl, b.alt), (Key::F, true, true, false, false));
-        assert_eq!(Binding::parse("option+ctrl+1").unwrap().key, Key::Num1);
-        assert_eq!(Binding::parse("Cmd++").unwrap().key, Key::Plus);
-        assert_eq!(Binding::parse("Cmd+=").unwrap().key, Key::Equals);
-        assert_eq!(Binding::parse("Space").unwrap().key, Key::Space);
+        assert_eq!((b.key.name(), b.cmd, b.shift, b.ctrl, b.alt), ("F", true, true, false, false));
+        assert_eq!(Binding::parse("option+ctrl+1").unwrap().key.name(), "1");
+        assert_eq!(Binding::parse("Cmd++").unwrap().key.name(), "Plus");
+        assert_eq!(Binding::parse("Cmd+=").unwrap().key.name(), "Equals");
+        assert_eq!(Binding::parse("Space").unwrap().key.name(), "Space");
         assert!(Binding::parse("Hyper+X").is_err());
         assert!(Binding::parse("Cmd+Banana").is_err());
         assert!(Binding::parse("Down").is_err(), "list keys are fixed");
@@ -282,21 +243,6 @@ mod tests {
         assert_eq!(b.label(true), format!("{}{}F", icons::SHIFT, icons::COMMAND));
         assert_eq!(Binding::parse("Cmd+=").unwrap().label(false), "Ctrl+=");
         assert_eq!(Binding::parse("F5").unwrap().label(true), "F5");
-    }
-
-    #[test]
-    fn matching_is_exact_and_cmd_means_ctrl_off_mac() {
-        let save = Binding::parse("Cmd+S").unwrap();
-        assert!(save.matches(Key::S, MAC_CMD, true));
-        assert!(save.matches(Key::S, PC_CTRL, false));
-        assert!(!save.matches(Key::S, PC_CTRL, true), "Control is not Command on a Mac");
-        assert!(!save.matches(Key::S, Modifiers { shift: true, ..MAC_CMD }, true), "extra Shift");
-        let mac_ctrl = Binding::parse("Ctrl+S").unwrap();
-        assert!(mac_ctrl.matches(Key::S, Modifiers { ctrl: true, ..Default::default() }, true));
-        assert!(mac_ctrl.matches(Key::S, PC_CTRL, false));
-        // A shifted symbol matches with or without Shift.
-        let plus = Binding::parse("Cmd+Plus").unwrap();
-        assert!(plus.matches(Key::Plus, Modifiers { shift: true, ..MAC_CMD }, true));
     }
 
     #[test]
@@ -325,19 +271,5 @@ mod tests {
         let (map, problems) = Keymap::new(&[("pull".to_string(), vec!["Cmd+Nope".to_string()])], true);
         assert_eq!(map.label(Action::Pull), Keymap::defaults(true).label(Action::Pull));
         assert!(problems.len() == 1 && problems[0].contains("keeping the default"), "{problems:?}");
-    }
-
-    #[test]
-    fn take_consumes_one_press_and_respects_typing() {
-        let map = Keymap::defaults(true);
-        let mut events = vec![press(Key::Num1, MAC_CMD), press(Key::Space, Modifiers::NONE)];
-        assert!(!map.take(&mut events, Action::Changes, false));
-        assert!(map.take(&mut events, Action::History, false));
-        assert_eq!(events.len(), 1);
-        assert!(!map.take(&mut events, Action::Stage, true), "Space types a space in a text box");
-        assert!(map.take(&mut events, Action::Stage, false));
-        assert!(events.is_empty());
-        let mut events = vec![press(Key::F5, Modifiers::NONE)];
-        assert!(map.take(&mut events, Action::Reload, true), "function keys work while typing");
     }
 }

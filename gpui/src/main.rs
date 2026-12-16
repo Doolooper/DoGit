@@ -46,6 +46,9 @@ mod graph;
 #[allow(dead_code)]
 #[path = "../../src/highlight.rs"]
 mod highlight;
+#[allow(dead_code)]
+#[path = "../../src/key_names.rs"]
+mod key_names;
 #[path = "../../src/presets.rs"]
 mod presets;
 #[path = "../../src/remote.rs"]
@@ -56,6 +59,10 @@ mod repos;
 #[allow(dead_code)]
 #[path = "../../src/search.rs"]
 mod search;
+// Its egui half uses the scopes.
+#[allow(dead_code, unused_imports)]
+#[path = "../../src/shortcuts.rs"]
+mod shortcuts;
 #[allow(dead_code)]
 #[path = "../../src/stash.rs"]
 mod stash;
@@ -74,12 +81,16 @@ mod diff_view;
 mod edit;
 mod field;
 mod file_menu;
+mod fonts;
+mod icons;
 mod keys;
+mod look;
 mod parts;
 mod picker;
 mod remote_view;
 mod repo_picker;
 mod settings;
+mod shortcut_list;
 mod stashes;
 mod theme;
 mod view;
@@ -87,9 +98,9 @@ mod view;
 use std::path::PathBuf;
 use std::time::Instant;
 
-use gpui::{App, Bounds, Menu, MenuItem, TitlebarOptions, WindowBounds, WindowOptions, prelude::*, px, size};
+use gpui::{App, Bounds, TitlebarOptions, WindowBounds, WindowOptions, prelude::*, px, size};
 use config::Config;
-use keys::{Fetch, Open, OpenSettings, Pull, Push, Quit, Reload, Search, ShowChanges, ShowHistory, ShowStashes, SwitchBranch};
+use keys::Quit;
 use repos::RepoList;
 use view::DoGit;
 
@@ -107,31 +118,7 @@ fn main() {
         errlog::init(&dir);
     }
     gpui_platform::application().run(move |cx: &mut App| {
-        keys::init(cx);
         cx.on_action(|_: &Quit, cx| cx.quit());
-        cx.set_menus([
-            Menu::new("DoGit").items([
-                MenuItem::action("Settings…", OpenSettings),
-                MenuItem::separator(),
-                MenuItem::action("Quit DoGit", Quit),
-            ]),
-            Menu::new("Repository").items([
-                MenuItem::action("Open…", Open),
-                MenuItem::action("Switch Branch…", SwitchBranch),
-                MenuItem::separator(),
-                MenuItem::action("Fetch", Fetch),
-                MenuItem::action("Pull", Pull),
-                MenuItem::action("Push", Push),
-                MenuItem::separator(),
-                MenuItem::action("Reload", Reload),
-            ]),
-            Menu::new("View").items([
-                MenuItem::action("History", ShowHistory),
-                MenuItem::action("Changes", ShowChanges),
-                MenuItem::action("Stashes", ShowStashes),
-                MenuItem::action("Search the History", Search),
-            ]),
-        ]);
         cx.on_window_closed(|cx, _| cx.quit()).detach();
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(1280.0), px(800.0)), cx))),

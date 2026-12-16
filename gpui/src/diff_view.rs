@@ -3,9 +3,10 @@
 
 use std::sync::Arc;
 
-use gpui::{AnyElement, Div, Hsla, ListHorizontalSizingBehavior, Pixels, UniformListScrollHandle, div, prelude::*, px, uniform_list};
+use gpui::{AnyElement, App, Div, Hsla, ListHorizontalSizingBehavior, UniformListScrollHandle, div, prelude::*, uniform_list};
 
 use crate::diff::{FileDiff, LineKind};
+use crate::look::{self, pt};
 use crate::parts;
 use crate::theme::{Theme, alpha, color};
 
@@ -57,7 +58,7 @@ fn lines(diff: &Arc<FileDiff>, scroll: &UniformListScrollHandle, theme: &'static
     // The list is as wide as its longest line.
     let widest = (0..diff.lines.len()).max_by_key(|&i| diff.lines[i].text.len());
     let shown = Arc::clone(diff);
-    let list = uniform_list("diff", diff.lines.len(), move |range, _, _| range.map(|i| row(&shown, i, theme)).collect())
+    let list = uniform_list("diff", diff.lines.len(), move |range, _, cx| range.map(|i| row(&shown, i, theme, cx)).collect())
         .with_width_from_item(widest)
         .with_horizontal_sizing_behavior(ListHorizontalSizingBehavior::Unconstrained)
         .size_full()
@@ -66,7 +67,7 @@ fn lines(diff: &Arc<FileDiff>, scroll: &UniformListScrollHandle, theme: &'static
     div().relative().size_full().child(list).child(parts::scrollbar("diff-bar", &handle, theme)).into_any_element()
 }
 
-fn row(diff: &FileDiff, i: usize, theme: &'static Theme) -> Div {
+fn row(diff: &FileDiff, i: usize, theme: &'static Theme, cx: &App) -> Div {
     let line = &diff.lines[i];
     let (bg, sign) = match line.kind {
         LineKind::Hunk => (Some(theme.diff_hunk_bg), ""),
@@ -75,7 +76,7 @@ fn row(diff: &FileDiff, i: usize, theme: &'static Theme) -> Div {
         LineKind::Context => (None, ""),
     };
     let weak = color(theme.weak);
-    let width = |width: f32| -> Pixels { px(width) };
+    let width = |width: f32| pt(look::for_code(width, cx));
     let number = |no: Option<u32>| div().w(width(48.0)).flex_shrink_0().text_right().text_color(weak).child(no.map(|n| n.to_string()).unwrap_or_default());
     let code = match line.kind {
         LineKind::Hunk => div().text_color(weak).child(line.text.clone()),
@@ -85,10 +86,10 @@ fn row(diff: &FileDiff, i: usize, theme: &'static Theme) -> Div {
         .flex()
         .items_center()
         .min_w_full()
-        .h(px(ROW))
+        .h(width(ROW))
         .whitespace_nowrap()
-        .font(parts::mono())
-        .text_size(px(12.0))
+        .font(look::code_font(cx))
+        .text_size(look::code_size(cx))
         .when_some(bg, |el, bg| el.bg(alpha(bg)))
         .child(number(line.old_no))
         .child(number(line.new_no))

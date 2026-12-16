@@ -6,10 +6,11 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use gix::ObjectId;
-use gpui::{AnyElement, App, ClickEvent, ListHorizontalSizingBehavior, UniformListScrollHandle, Window, div, prelude::*, px, uniform_list};
+use gpui::{AnyElement, App, ClickEvent, ListHorizontalSizingBehavior, UniformListScrollHandle, Window, div, prelude::*, uniform_list};
 
 use crate::diff_view::{self, ROW};
 use crate::file_history::Blame;
+use crate::look::{self, pt};
 use crate::theme::{Theme, alpha, color};
 use crate::{branches, git, parts};
 
@@ -27,7 +28,7 @@ pub fn body(blame: &Arc<Blame>, current: ObjectId, scroll: &UniformListScrollHan
     let widest = (0..blame.lines.len()).max_by_key(|&i| blame.lines[i].text.len());
     let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
     let shown = Arc::clone(blame);
-    let list = uniform_list("blame", blame.lines.len(), move |range, _, _| range.map(|i| row(&shown, i, current, now, theme, &pick)).collect())
+    let list = uniform_list("blame", blame.lines.len(), move |range, _, cx| range.map(|i| row(&shown, i, current, now, theme, &pick, cx)).collect())
         .with_width_from_item(widest)
         .with_horizontal_sizing_behavior(ListHorizontalSizingBehavior::Unconstrained)
         .size_full()
@@ -36,7 +37,8 @@ pub fn body(blame: &Arc<Blame>, current: ObjectId, scroll: &UniformListScrollHan
     div().relative().size_full().child(list).child(parts::scrollbar("blame-bar", &handle, theme)).into_any_element()
 }
 
-fn row(blame: &Blame, i: usize, current: ObjectId, now: i64, theme: &'static Theme, pick: &OnPick) -> gpui::Div {
+fn row(blame: &Blame, i: usize, current: ObjectId, now: i64, theme: &'static Theme, pick: &OnPick, cx: &App) -> gpui::Div {
+    let width = |width: f32| pt(look::for_code(width, cx));
     let line = &blame.lines[i];
     let commit = &blame.commits[line.commit];
     let (weak, hover) = (color(theme.weak), color(theme.hover));
@@ -52,7 +54,7 @@ fn row(blame: &Blame, i: usize, current: ObjectId, now: i64, theme: &'static The
         .flex()
         .flex_shrink_0()
         .items_center()
-        .w(px(248.0))
+        .w(width(248.0))
         .h_full()
         .pl_2()
         .cursor_pointer()
@@ -60,21 +62,21 @@ fn row(blame: &Blame, i: usize, current: ObjectId, now: i64, theme: &'static The
         .tooltip(parts::tip(tip))
         .on_click(move |_: &ClickEvent, window, cx| pick(id, window, cx))
         .when(first, |el| {
-            el.child(div().w(px(70.0)).flex_shrink_0().text_color(weak).child(hash))
-                .child(div().w(px(112.0)).flex_shrink_0().pr_2().truncate().child(commit.author.clone()))
+            el.child(div().w(width(70.0)).flex_shrink_0().text_color(weak).child(hash))
+                .child(div().w(width(112.0)).flex_shrink_0().pr_2().truncate().child(commit.author.clone()))
                 .child(div().text_color(weak).child(branches::relative_age(now, commit.time)))
         });
     div()
         .flex()
         .items_center()
         .min_w_full()
-        .h(px(ROW))
+        .h(width(ROW))
         .whitespace_nowrap()
-        .font(parts::mono())
-        .text_size(px(12.0))
+        .font(look::code_font(cx))
+        .text_size(look::code_size(cx))
         .when(commit.id == current, |el| el.bg(alpha(theme.diff_added_bg)))
         .when(first && i > 0, |el| el.border_t_1().border_color(color(theme.line)))
         .child(gutter)
-        .child(div().w(px(48.0)).flex_shrink_0().text_right().text_color(weak).child((i + 1).to_string()))
+        .child(div().w(width(48.0)).flex_shrink_0().text_right().text_color(weak).child((i + 1).to_string()))
         .child(div().pl_4().pr_4().child(parts::code_line(&line.text, blame.lang, line.state, theme)))
 }

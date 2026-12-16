@@ -5,11 +5,12 @@
 
 use std::path::Path;
 
-use gpui::{ClickEvent, Context, FontWeight, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point, Window, div, point, prelude::*, px, uniform_list};
+use gpui::{ClickEvent, Context, FontWeight, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point, Window, div, point, prelude::*, uniform_list};
 
 use super::{Changes, Outcome, Place, ROW, Side};
 use crate::conflicts::{self, ConflictKind, OpKind};
 use crate::keys::{Cancel, Confirm, Down, Up};
+use crate::look::{self, pt};
 use crate::parts;
 use crate::theme::{Theme, color};
 use crate::worktree::StatusEntry;
@@ -120,7 +121,7 @@ impl Changes {
         let position = position.unwrap_or_else(|| {
             let scroll = list.scroll.0.borrow();
             let origin = scroll.base_handle.bounds().origin + scroll.base_handle.offset();
-            point(origin.x + px(24.0), origin.y + px(ROW * (row + 1) as f32))
+            point(origin.x + look::scaled(24.0, cx), origin.y + look::scaled(ROW * (row + 1) as f32, cx))
         });
         self.popup = Some(Popup::Resolve { path: entry.path.clone(), choices: choices(entry, self.operation(), tool), at: 0, position });
         self.popup_focus.focus(window, cx);
@@ -230,7 +231,7 @@ impl Changes {
                 .gap_2()
                 .m_2()
                 .py_2()
-                .rounded(px(4.0))
+                .rounded(pt(4.0))
                 .border_1()
                 .border_color(warn)
                 .child(
@@ -259,7 +260,7 @@ impl Changes {
                     )
                 })
                 .when(n > 0, |el| {
-                    let height = px(ROW * n.min(MAX_ROWS) as f32);
+                    let height = pt(ROW * n.min(MAX_ROWS) as f32);
                     el.child(div().relative().h(height).child(rows).child(parts::scrollbar("conflicts-bar", &handle, theme)))
                 }),
         )
@@ -279,10 +280,10 @@ impl Changes {
                 .items_center()
                 .gap_2()
                 .w_full()
-                .h(px(ROW))
+                .h(pt(ROW))
                 .px_2()
                 .map(|el| if on_cursor { el.bg(color(theme.selection)) } else { el.hover(move |el| el.bg(hover)) })
-                .child(div().w(px(8.0)).flex_shrink_0().text_color(color(theme.deleted)).child("!"))
+                .child(div().w(pt(8.0)).flex_shrink_0().text_color(color(theme.deleted)).child("!"))
                 .child(div().min_w_0().truncate().child(name))
                 .child(div().flex_shrink_0().text_color(color(theme.weak)).child(entry.conflict?.describe()))
                 .when(entry.markers, |el| el.child(div().flex_shrink_0().text_color(color(theme.modified)).child("· markers")))
@@ -292,7 +293,7 @@ impl Changes {
                         .id("resolve")
                         .flex_shrink_0()
                         .px_1()
-                        .rounded(px(3.0))
+                        .rounded(pt(3.0))
                         .text_color(color(if self.busy { theme.weak } else { theme.text }))
                         .hover(move |el| el.bg(color(theme.line)))
                         .child("Resolve ▾")

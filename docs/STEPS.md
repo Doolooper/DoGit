@@ -52,7 +52,9 @@ UI-free modules:
 | `src/config.rs` | The config file `~/.config/DoGit/config.toml`: created with defaults, a small TOML reader, theme and its presets, accent, zoom, fonts and `[keys]`, rewriting one line on change, reload when it changes | No |
 | `src/icons.rs` | Monochrome icons: the Phosphor glyphs we use, subset at compile time and added as a text-font fallback (by `fonts.rs`) | Yes (egui fonts only) |
 | `src/actions.rs` | The configurable actions: names in the config, descriptions, where they listen, default keys (shared with `gpui/`) | No |
-| `src/shortcuts.rs` | The keys of the actions: parsing `Cmd+Shift+F`, conflicts, exact matching, labels (`⇧⌘F` on macOS, `Ctrl+Shift+F` elsewhere) | No (egui key types only) |
+| `src/key_names.rs` | The names of keys in the config, as egui spells them (shared with `gpui/`) | No |
+| `src/shortcuts.rs` | The keys of the actions: parsing `Cmd+Shift+F`, conflicts, labels (`⇧⌘F` on macOS, `Ctrl+Shift+F` elsewhere) (shared with `gpui/`) | No |
+| `src/key_input.rs` | Which press of a key is which action, matched exactly | No (egui key and event types only) |
 | `src/nav.rs` | The fixed list keys (arrows, Page Up/Down, Home/End, Tab): list and folder-tree moves, panes, scrolling a row into view | No (egui key types only) |
 | `src/highlight.rs` | Syntax highlighting: languages by file name, a scanner per line with the state carried between lines (tested) | No |
 | `src/code_view.rs` | Paints one line of code in its highlighting colours | Yes (egui only) |
@@ -1228,7 +1230,7 @@ $env:DOGIT_TEST_REPO = "D:\path\to\repo"; cargo test --release load_real_repo --
 An experiment with GPUI 0.3.0 (history, search, diffs, staging, commits,
 conflicts, stashes, file history and blame, fetch, pull and push, the menus
 of commits and stashes, the branch and repository windows, watching the
-repository, settings, themes and the accent) is in `gpui/`; what it measured and what is left are in [GPUI.md](GPUI.md).
+repository, settings, themes and the accent, custom shortcuts, zoom and fonts) is in `gpui/`; what it measured and what is left are in [GPUI.md](GPUI.md).
 
 GPUI is retained/immediate hybrid, GPU-rendered, and has few built-in widgets
 (`gpui-component` adds many). The UI-free modules move unchanged; only

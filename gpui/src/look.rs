@@ -1,0 +1,107 @@
+//! Sizes and fonts from the config: the zoom, the code size and the two
+//! fonts. Sizes in the views are in points at zoom 1.0 (`pt`), which GPUI
+//! scales with its rem; only what is measured or painted needs `scaled`.
+
+use gpui::{App, Font, Global, Pixels, Rems, ScrollHandle, SharedString, UniformListScrollHandle, Window, font, px, rems};
+
+use crate::config::{CODE_SIZE, Config};
+
+/// GPUI's rem at zoom 1.0.
+const REM: f32 = 16.0;
+
+struct Look {
+    zoom: f32,
+    code_size: f32,
+    ui_font: Option<SharedString>,
+    code_font: Option<SharedString>,
+}
+
+impl Global for Look {}
+
+/// Use the sizes of `config` from the next frame on, with fonts GPUI has (`fonts.rs`).
+pub fn apply(config: &Config, ui_font: Option<SharedString>, code_font: Option<SharedString>, cx: &mut App) {
+    cx.set_global(Look { zoom: config.zoom, code_size: config.code_size, ui_font, code_font });
+    cx.refresh_windows();
+}
+
+/// `points` at zoom 1.0, for the size of an element.
+pub fn pt(points: f32) -> Rems {
+    rems(points / REM)
+}
+
+pub fn zoom(cx: &App) -> f32 {
+    cx.try_global::<Look>().map_or(1.0, |look| look.zoom)
+}
+
+/// Tell GPUI the zoom; before anything is laid out.
+pub fn set_zoom(window: &mut Window, cx: &App) {
+    window.set_rem_size(px(REM * zoom(cx)));
+}
+
+/// `points` at zoom 1.0 as they are on the screen.
+pub fn scaled(points: f32, cx: &App) -> Pixels {
+    px(points * zoom(cx))
+}
+
+/// What `scaled` makes into `pixels`.
+pub fn points(pixels: Pixels, cx: &App) -> f32 {
+    pixels / px(zoom(cx))
+}
+
+/// Keeps lists where they are when the zoom changes: GPUI has their places in pixels.
+pub struct Places(f32);
+
+impl Places {
+    pub fn new(cx: &App) -> Self {
+        Self(zoom(cx))
+    }
+
+    /// Call it before drawing the lists.
+    pub fn keep<const N: usize>(&mut self, lists: [ScrollHandle; N], cx: &App) {
+        let by = zoom(cx) / std::mem::replace(&mut self.0, zoom(cx));
+        if by != 1.0 {
+            for list in lists {
+                list.set_offset(list.offset() * by);
+            }
+        }
+    }
+}
+
+/// The scroll position of a list, for `Places::keep`.
+pub fn of_list(list: &UniformListScrollHandle) -> ScrollHandle {
+    list.0.borrow().base_handle.clone()
+}
+
+/// The size of code, and of hashes.
+pub fn code_size(cx: &App) -> Rems {
+    pt(code_points(cx))
+}
+
+fn code_points(cx: &App) -> f32 {
+    cx.try_global::<Look>().map_or(CODE_SIZE, |look| look.code_size)
+}
+
+/// The height of a row or the width of a column of code, in points: `points`
+/// at the usual code size, more for a larger one.
+pub fn for_code(points: f32, cx: &App) -> f32 {
+    (points * (code_points(cx) / CODE_SIZE).max(1.0)).round()
+}
+
+pub fn code_font(cx: &App) -> Font {
+    font(cx.try_global::<Look>().and_then(|look| look.code_font.clone()).unwrap_or_else(|| built_in_code_font().into()))
+}
+
+pub fn built_in_code_font() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "Menlo"
+    } else if cfg!(windows) {
+        "Consolas"
+    } else {
+        "monospace"
+    }
+}
+
+/// The font for everything else; `None` for the system's.
+pub fn ui_font(cx: &App) -> Option<SharedString> {
+    cx.try_global::<Look>()?.ui_font.clone()
+}

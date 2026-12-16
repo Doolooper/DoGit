@@ -26,6 +26,8 @@ mod graph;
 mod nav;
 mod icons;
 mod palette;
+mod key_input;
+mod key_names;
 mod picker;
 mod presets;
 mod remote;

@@ -1,18 +1,28 @@
-//! The settings menu: the theme, its light and dark colours, the accent, and
-//! the files behind them. It shares `config.toml` with the egui app and
+//! The config, and the settings menu: the theme, its light and dark colours,
+//! the accent, and the files behind them. Applies what the config says about
+//! the keys, the zoom and the fonts too. It shares `config.toml` with the egui app and
 //! stays open while clicked in, to compare colours in the window behind it.
 
-use gpui::{ClickEvent, Context, Div, EventEmitter, FocusHandle, MouseDownEvent, Window, div, point, prelude::*, px};
+use std::path::Path;
+
+use gpui::{ClickEvent, Context, Div, EventEmitter, FocusHandle, MouseDownEvent, Task, Window, div, point, prelude::*};
 
 use crate::config::{self, Config};
 use crate::errlog;
-use crate::keys::{Cancel, Collapse, Confirm, Down, Expand, Up};
+use crate::fonts;
+use crate::keys::{self, Cancel, Collapse, Confirm, Down, Expand, Up};
+use crate::look::{self, pt};
 use crate::parts;
 use crate::presets::{ACCENTS, Preset};
+use crate::shortcuts::Action;
 use crate::theme::{self, Theme, color};
 
-/// The menu closed; the keyboard is free.
-pub struct Closed;
+pub enum SettingsEvent {
+    /// The menu closed; the keyboard is free.
+    Closed,
+    /// The Keyboard shortcuts window was asked for, in its place.
+    Shortcuts,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Row {
@@ -20,6 +30,7 @@ enum Row {
     /// The colours of light or of dark mode.
     Colours { dark: bool },
     Accent,
+    Shortcuts,
     ConfigFile,
     LogFolder,
 }
@@ -33,6 +44,7 @@ impl Row {
             Row::Colours { dark: false } => "Light colours",
             Row::Colours { dark: true } => "Dark colours",
             Row::Accent => "Accent",
+            Row::Shortcuts => "Keyboard shortcuts",
             Row::ConfigFile => "Edit config file",
             Row::LogFolder => "Open log folder",
         }
@@ -48,24 +60,102 @@ pub struct Settings {
     open: Option<Row>,
     /// Why a file or folder could not be opened.
     error: Option<String>,
+    /// The `[keys]` that are bound, and what is wrong with them.
+    keys: Option<Vec<(String, Vec<String>)>>,
+    key_problems: Vec<String>,
+    /// The fonts last looked for, and what was found.
+    wanted_fonts: fonts::Request,
+    fonts: fonts::Found,
+    finding: Task<()>,
 }
 
-impl EventEmitter<Closed> for Settings {}
+impl EventEmitter<SettingsEvent> for Settings {}
 
 impl Settings {
-    /// Applies the colours in `config` too.
+    /// Applies what is in `config` too.
     pub fn new(config: Config, cx: &mut Context<Self>) -> Self {
-        theme::apply(&config, cx);
-        Self { focus: cx.focus_handle(), config, open: None, error: None }
+        let mut this = Self {
+            focus: cx.focus_handle(),
+            config,
+            open: None,
+            error: None,
+            keys: None,
+            key_problems: Vec::new(),
+            wanted_fonts: fonts::Request::default(),
+            fonts: fonts::Found::default(),
+            finding: Task::ready(()),
+        };
+        this.apply(cx);
+        this
+    }
+
+    fn apply(&mut self, cx: &mut Context<Self>) {
+        theme::apply(&self.config, cx);
+        if self.keys.as_ref() != Some(&self.config.keys) {
+            self.key_problems = keys::apply(&self.config.keys, cx);
+            self.keys = Some(self.config.keys.clone());
+        }
+        let wanted = fonts::Request::of(&self.config);
+        if wanted != self.wanted_fonts {
+            self.wanted_fonts = wanted.clone();
+            let installed = cx.text_system().clone();
+            let job = cx.background_spawn(async move { wanted.find(&installed) });
+            self.finding = cx.spawn(async move |this, cx| {
+                let found = job.await;
+                this.update(cx, |this, cx| {
+                    this.fonts = found;
+                    this.apply_look(cx);
+                })
+                .ok();
+            });
+        }
+        self.apply_look(cx);
+    }
+
+    /// The sizes, and the fonts found so far.
+    fn apply_look(&self, cx: &mut Context<Self>) {
+        look::apply(&self.config, self.fonts.ui.clone(), self.fonts.code.clone(), cx);
+        cx.notify();
+    }
+
+    /// Change the zoom by `steps` of a tenth, or go back to 1.0 without.
+    pub fn zoom(&mut self, steps: Option<f32>, cx: &mut Context<Self>) {
+        self.change(
+            |config| {
+                let zoom = steps.map_or(1.0, |steps| config.zoom + steps / 10.0);
+                config.set_zoom((zoom * 10.0).round() / 10.0);
+            },
+            cx,
+        );
     }
 
     pub fn is_open(&self) -> bool {
         self.open.is_some()
     }
 
-    /// Lines of the config file that could not be used.
-    pub fn problems(&self) -> usize {
-        self.config.problems.len()
+    /// What in the config file could not be used.
+    pub fn problems(&self) -> Vec<String> {
+        [&self.config.problems, &self.key_problems, &self.fonts.problems].into_iter().flatten().cloned().collect()
+    }
+
+    /// Why the file could not be opened.
+    pub fn error(&self) -> Option<&str> {
+        self.error.as_deref()
+    }
+
+    /// The config file.
+    pub fn file(&self) -> Option<&Path> {
+        self.config.path()
+    }
+
+    /// Open the config file in the user's editor. False if it failed.
+    pub fn edit_file(&mut self, _: &mut Context<Self>) -> bool {
+        let opened = match self.config.path() {
+            Some(file) => config::open_in_editor(file).map_err(|error| format!("Could not open the config file: {error}")),
+            None => Err("There is no settings folder.".into()),
+        };
+        self.error = opened.err();
+        self.error.is_none()
     }
 
     pub fn open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -78,7 +168,7 @@ impl Settings {
 
     pub fn close(&mut self, cx: &mut Context<Self>) {
         if self.open.take().is_some() {
-            cx.emit(Closed);
+            cx.emit(SettingsEvent::Closed);
             cx.notify();
         }
     }
@@ -86,8 +176,7 @@ impl Settings {
     /// Read the config file again if it was changed elsewhere.
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
         if self.config.reload_if_changed() {
-            theme::apply(&self.config, cx);
-            cx.notify();
+            self.apply(cx);
         }
     }
 
@@ -95,8 +184,7 @@ impl Settings {
         // Or a change made elsewhere would be written over.
         self.config.reload_if_changed();
         act(&mut self.config);
-        theme::apply(&self.config, cx);
-        cx.notify();
+        self.apply(cx);
     }
 
     fn set_theme(&mut self, theme: config::Theme, cx: &mut Context<Self>) {
@@ -134,7 +222,7 @@ impl Settings {
 
     fn rows() -> Vec<Row> {
         let mut rows = Row::CHOICES.to_vec();
-        rows.push(Row::ConfigFile);
+        rows.extend([Row::Shortcuts, Row::ConfigFile]);
         rows.extend(errlog::folder().map(|_| Row::LogFolder));
         rows
     }
@@ -172,27 +260,26 @@ impl Settings {
                     self.set_accent(accent, cx);
                 }
             }
-            Some(Row::ConfigFile | Row::LogFolder) | None => {}
+            Some(Row::Shortcuts | Row::ConfigFile | Row::LogFolder) | None => {}
         }
     }
 
-    /// Enter: open the file or folder the keys are on; on a choice, which is made already, close.
+    /// Enter: open the window, file or folder the keys are on; on a choice, which is made already, close.
     fn confirm(&mut self, cx: &mut Context<Self>) {
-        let opened = match self.open {
-            Some(Row::ConfigFile) => match self.config.path() {
-                Some(file) => config::open_in_editor(file).map_err(|error| format!("Could not open the config file: {error}")),
-                None => Err("There is no settings folder.".into()),
-            },
-            Some(Row::LogFolder) => errlog::open_folder().map_err(|error| format!("Could not open the log folder: {error}")),
-            _ => Ok(()),
-        };
-        match opened {
-            Ok(()) => self.close(cx),
-            Err(error) => {
-                self.error = Some(error);
-                cx.notify();
+        match self.open {
+            Some(Row::Shortcuts) => {
+                self.open = None;
+                cx.emit(SettingsEvent::Shortcuts);
             }
+            Some(Row::ConfigFile) => {
+                if self.edit_file(cx) {
+                    self.close(cx);
+                }
+            }
+            Some(Row::LogFolder) if let Err(error) = errlog::open_folder() => self.error = Some(format!("Could not open the log folder: {error}")),
+            _ => self.close(cx),
         }
+        cx.notify();
     }
 
     fn choices(&self, row: Row, theme: &'static Theme, cx: &mut Context<Self>) -> Div {
@@ -204,8 +291,8 @@ impl Settings {
                     .id(choice.name())
                     .debug_selector(|| format!("theme-{}", choice.name()))
                     .px_2()
-                    .py(px(2.0))
-                    .rounded(px(4.0))
+                    .py(pt(2.0))
+                    .rounded(pt(4.0))
                     .border_1()
                     .border_color(color(theme.line))
                     .map(|el| if on { el.bg(color(theme.selection)) } else { el.hover(move |el| el.bg(hover)) })
@@ -215,7 +302,7 @@ impl Settings {
             // Each in its own colours.
             Row::Colours { dark } => list.gap_2().children(Preset::of_mode(dark).map(|preset| {
                 let look = theme::of_preset(preset);
-                let swatch = div().w(px(64.0)).py(px(2.0)).rounded(px(4.0)).border_1().border_color(color(look.line)).bg(color(look.panel));
+                let swatch = div().w(pt(64.0)).py(pt(2.0)).rounded(pt(4.0)).border_1().border_color(color(look.line)).bg(color(look.panel));
                 let mode = if dark { "dark" } else { "light" };
                 ring(self.preset(dark) == preset, 6.0, theme)
                     .id(preset.key())
@@ -224,18 +311,18 @@ impl Settings {
                     .tooltip(parts::tip(format!("{}. Used when the theme is {mode}.", preset.description())))
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.set_preset(preset, cx)))
             })),
-            Row::Accent => list.gap(px(2.0)).children(self.accents().into_iter().enumerate().map(|(i, (name, accent))| {
+            Row::Accent => list.gap(pt(2.0)).children(self.accents().into_iter().enumerate().map(|(i, (name, accent))| {
                 // Without an accent, what is selected has the preset's own colour.
                 let fill = accent.map_or_else(|| theme::own_selection(&self.config, theme), theme::hex);
                 let text = accent.map_or(name.to_string(), |accent| format!("{name} {}", config::color_text(accent)));
                 ring(self.config.accent == accent, 10.0, theme)
                     .id(("accent", i))
                     .debug_selector(|| format!("accent-{i}"))
-                    .child(div().size(px(14.0)).rounded_full().bg(color(fill)))
+                    .child(div().size(pt(14.0)).rounded_full().bg(color(fill)))
                     .tooltip(parts::tip(text))
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.set_accent(accent, cx)))
             })),
-            Row::ConfigFile | Row::LogFolder => list,
+            Row::Shortcuts | Row::ConfigFile | Row::LogFolder => list,
         }
     }
 
@@ -246,16 +333,16 @@ impl Settings {
             .items_center()
             .gap_2()
             .px_2()
-            .py(px(3.0))
-            .rounded(px(4.0))
+            .py(pt(3.0))
+            .rounded(pt(4.0))
             .when(on, |el| el.bg(color(theme.hover)))
-            .child(div().w(px(104.0)).flex_shrink_0().text_color(color(theme.weak)).child(row.label()))
+            .child(div().w(pt(104.0)).flex_shrink_0().text_color(color(theme.weak)).child(row.label()))
             .child(self.choices(row, theme, cx))
     }
 
     fn problem_lines(&self) -> Vec<String> {
         const SHOWN: usize = 4;
-        let problems = &self.config.problems;
+        let problems = self.problems();
         let mut lines: Vec<String> = problems.iter().take(SHOWN).cloned().collect();
         if problems.len() > SHOWN {
             lines.push(format!("and {} more", problems.len() - SHOWN));
@@ -267,7 +354,7 @@ impl Settings {
 /// The outline of a swatch, in the text colour for the one in use.
 fn ring(on: bool, radius: f32, theme: &'static Theme) -> Div {
     let outline = if on { color(theme.text) } else { gpui::transparent_black() };
-    div().p(px(1.5)).rounded(px(radius)).border(px(1.5)).border_color(outline).when(!on, |el| el.hover(move |el| el.border_color(color(theme.line))))
+    div().p(pt(1.5)).rounded(pt(radius)).border(pt(1.5)).border_color(outline).when(!on, |el| el.hover(move |el| el.border_color(color(theme.line))))
 }
 
 impl Render for Settings {
@@ -277,14 +364,13 @@ impl Render for Settings {
         let choices = Row::CHOICES.map(|row| self.row(row, theme, cx));
         let mut files = Vec::new();
         for (i, row) in Self::rows().into_iter().skip(Row::CHOICES.len()).enumerate() {
-            let about = if row == Row::ConfigFile {
-                let path = self.config.path().map_or(String::new(), |path| path.display().to_string());
-                format!("{path}\nShared with the egui app. Here only the theme, its colours and the accent are used so far.")
-            } else {
-                format!("Failed git commands and crashes are written to {}", errlog::folder().unwrap_or_default().join(errlog::FILE).display())
+            let (about, hint) = match row {
+                Row::ConfigFile => (format!("{}\nShared with the egui app. Also has the keys, the zoom and the fonts.", self.file().unwrap_or(Path::new("")).display()), None),
+                Row::LogFolder => (format!("Failed git commands and crashes are written to {}", errlog::folder().unwrap_or_default().join(errlog::FILE).display()), None),
+                _ => ("All actions and their keys".into(), keys::labels(Action::Shortcuts, cx).into_iter().next()),
             };
             files.push(
-                parts::menu_item(i, row.label(), "", at == row, true, theme)
+                parts::menu_item(i, row.label(), &hint.unwrap_or_default(), at == row, true, theme)
                     .debug_selector(|| row.label().into())
                     .tooltip(parts::tip(about))
                     .when(at != row, |el| el.hover(move |el| el.bg(color(theme.hover))))
@@ -294,10 +380,10 @@ impl Render for Settings {
                     })),
             );
         }
-        let message = |text: String, hue: u32| div().px_2().py(px(2.0)).text_size(px(12.0)).text_color(color(hue)).child(text);
+        let message = |text: String, hue: u32| div().px_2().py(pt(2.0)).text_size(pt(12.0)).text_color(color(hue)).child(text);
         let problems = self.problem_lines();
         let panel = parts::menu_panel(theme)
-            .w(px(370.0))
+            .w(pt(370.0))
             .children(choices)
             .child(parts::menu_line(theme))
             .children(files)
@@ -315,7 +401,7 @@ impl Render for Settings {
             .on_action(cx.listener(|this, _: &Expand, _, cx| this.turn(1, cx)));
         let outside = cx.listener(|this, _: &MouseDownEvent, _, cx| this.close(cx));
         // Below its button, at the right end of the toolbar.
-        let corner = point(window.viewport_size().width, px(40.0));
+        let corner = point(window.viewport_size().width, look::scaled(40.0, cx));
         parts::menu_over_window(panel, corner, outside, window).into_any_element()
     }
 }
@@ -333,6 +419,11 @@ pub mod tests {
     use super::*;
 
     impl Settings {
+        /// As if the config file said so.
+        pub fn configure(&mut self, act: impl FnOnce(&mut Config), cx: &mut Context<Self>) {
+            self.change(act, cx);
+        }
+
         /// Choose colours, for the pictures of the window.
         pub fn look(&mut self, preset: Preset, accent: Accent, cx: &mut Context<Self>) {
             self.set_theme(config::Theme::Light, cx);

@@ -1,39 +1,124 @@
-//! The default shortcuts, the same as the egui app's (`shortcuts.rs` there,
-//! which uses egui's key types).
+//! The keys: those of the config file (`shortcuts.rs`, shared with the egui
+//! app) as GPUI's bindings, the fixed ones beside them, and the menu bar,
+//! which shows them.
 
 use std::rc::Rc;
 
-use gpui::{Action, App, KeyBinding, KeyBindingContextPredicate, actions};
+use gpui::{App, Global, KeyBinding, KeyBindingContextPredicate, Menu, MenuItem, actions};
+
+use crate::actions::Action;
+use crate::shortcuts::{Binding, Keymap};
 
 actions!(
     dogit,
     [
         Open, Reload, Quit, SwitchBranch, ShowHistory, ShowChanges, ShowStashes, Search, CloseSearch, NextMatch, PreviousMatch, Up, Down,
         PageUp, PageDown, First, Last, Expand, Collapse, ToggleStaged, StageAll, UnstageAll, Commit, Confirm, Cancel, ShowInHistory,
-        TogglePin, RemoveRepo, Fetch, Pull, Push, OpenSettings
+        TogglePin, RemoveRepo, Fetch, Pull, Push, OpenSettings, ShowShortcuts, ZoomIn, ZoomOut, ZoomReset
     ]
 );
 
+/// Everywhere, except that a dialog keeps the keys to itself.
+const MAIN: &str = "DoGit && !Dialog";
+
 /// A shortcut that works inside `context` (a `key_context` in a view; "" for everywhere).
 /// `KeyBinding::new` would not know `secondary` (Cmd on macOS, Ctrl elsewhere).
-pub fn bind(key: &str, action: impl Action, context: &str, cx: &App) -> KeyBinding {
-    let context = (!context.is_empty()).then(|| Rc::new(KeyBindingContextPredicate::parse(context).expect("a valid key context")));
-    KeyBinding::load(key, Box::new(action), context, false, None, cx).expect("a valid shortcut")
+pub fn bind(key: &str, action: impl gpui::Action, context: &str, cx: &App) -> KeyBinding {
+    bound(key, Box::new(action), context, cx)
 }
 
-pub fn init(cx: &mut App) {
-    // Everywhere, except that a dialog keeps the keys to itself.
-    const MAIN: &str = "DoGit && !Dialog";
+fn bound(key: &str, action: Box<dyn gpui::Action>, context: &str, cx: &App) -> KeyBinding {
+    let context = (!context.is_empty()).then(|| Rc::new(KeyBindingContextPredicate::parse(context).expect("a valid key context")));
+    KeyBinding::load(key, action, context, false, None, cx).expect("a valid shortcut")
+}
+
+/// What an action of the config does here, and where its keys work.
+fn meaning(action: Action) -> (Box<dyn gpui::Action>, &'static str) {
+    match action {
+        Action::OpenRepo => (Box::new(Open), MAIN),
+        Action::SwitchBranch => (Box::new(SwitchBranch), MAIN),
+        Action::History => (Box::new(ShowHistory), MAIN),
+        Action::Changes => (Box::new(ShowChanges), MAIN),
+        Action::Stashes => (Box::new(ShowStashes), MAIN),
+        Action::Reload => (Box::new(Reload), MAIN),
+        Action::Fetch => (Box::new(Fetch), MAIN),
+        Action::Pull => (Box::new(Pull), MAIN),
+        Action::Push => (Box::new(Push), MAIN),
+        // The lists say which of them the cursor is in. On a conflict it opens the Resolve menu.
+        Action::Stage => (Box::new(ToggleStaged), "Unstaged || Conflicts"),
+        Action::Unstage => (Box::new(ToggleStaged), "Staged"),
+        Action::StageAll => (Box::new(StageAll), MAIN),
+        Action::UnstageAll => (Box::new(UnstageAll), MAIN),
+        Action::Commit => (Box::new(Commit), MAIN),
+        Action::Search => (Box::new(Search), MAIN),
+        Action::ZoomIn => (Box::new(ZoomIn), "DoGit"),
+        Action::ZoomOut => (Box::new(ZoomOut), "DoGit"),
+        Action::ZoomReset => (Box::new(ZoomReset), "DoGit"),
+        Action::Shortcuts => (Box::new(ShowShortcuts), MAIN),
+        Action::Quit => (Box::new(Quit), ""),
+    }
+}
+
+/// Symbols of a US keyboard and what they are with Shift.
+const SHIFTED: [(&str, &str); 21] = [
+    ("=", "+"), ("-", "_"), ("/", "?"), (";", ":"), ("\\", "|"), ("[", "{"), ("]", "}"), ("`", "~"), ("'", "\""), (",", "<"), (".", ">"),
+    ("1", "!"), ("2", "@"), ("3", "#"), ("4", "$"), ("5", "%"), ("6", "^"), ("7", "&"), ("8", "*"), ("9", "("), ("0", ")"),
+];
+
+/// `binding` as GPUI writes it; empty when GPUI has no such key. There can be
+/// more than one: for Shift with a symbol, macOS says only what the two make.
+fn keystrokes(binding: &Binding) -> Vec<String> {
+    let name = binding.key.name();
+    let key = match name {
+        "Colon" => ":",
+        "Comma" => ",",
+        "Minus" => "-",
+        "Period" => ".",
+        "Plus" => "+",
+        "Equals" => "=",
+        "Semicolon" => ";",
+        "Backslash" => "\\",
+        "Slash" => "/",
+        "Pipe" => "|",
+        "Questionmark" => "?",
+        "Exclamationmark" => "!",
+        "OpenBracket" => "[",
+        "CloseBracket" => "]",
+        "OpenCurlyBracket" => "{",
+        "CloseCurlyBracket" => "}",
+        "Backtick" => "`",
+        "Quote" => "'",
+        "Up" | "Down" | "Left" | "Right" | "Escape" | "Tab" | "Backspace" | "Enter" | "Space" | "Insert" | "Delete" | "Home" | "End" | "PageUp" | "PageDown" => name,
+        _ if name.len() == 1 || binding.key.is_function() => name,
+        _ => return Vec::new(),
+    };
+    let with = |shift: bool, key: &str| {
+        let mods = [(binding.cmd, "secondary-"), (binding.ctrl, "ctrl-"), (binding.alt, "alt-"), (shift, "shift-")];
+        let mods: String = mods.into_iter().filter(|(on, _)| *on).map(|(_, text)| text).collect();
+        mods + &key.to_ascii_lowercase()
+    };
+    let mut all = vec![with(binding.shift, key)];
+    if let Some((_, made)) = SHIFTED.iter().find(|(plain, _)| *plain == key && binding.shift) {
+        all.push(with(false, made));
+    }
+    if let Some((plain, made)) = SHIFTED.iter().find(|(_, made)| *made == key) {
+        all.extend([with(true, made), with(true, plain)]);
+    }
+    all.dedup();
+    all
+}
+
+struct Keys(Keymap);
+
+impl Global for Keys {}
+
+/// Bind the keys of the config (its `[keys]`) and the fixed ones, in place of
+/// those bound before. Says which of the config's cannot be used.
+pub fn apply(entries: &[(String, Vec<String>)], cx: &mut App) -> Vec<String> {
+    let (keymap, mut problems) = Keymap::new(entries, cfg!(target_os = "macos"));
     let mut keys = vec![
-        bind("secondary-o", Open, MAIN, cx),
-        bind("secondary-r", Reload, MAIN, cx),
-        bind("f5", Reload, MAIN, cx),
-        bind("secondary-q", Quit, "", cx),
-        bind("secondary-b", SwitchBranch, MAIN, cx),
-        bind("secondary-1", ShowHistory, MAIN, cx),
-        bind("secondary-2", ShowChanges, MAIN, cx),
-        bind("secondary-3", ShowStashes, MAIN, cx),
-        bind("secondary-f", Search, MAIN, cx),
+        // As apps on macOS have it; the egui app has no shortcut for this.
+        bind("secondary-,", OpenSettings, MAIN, cx),
         bind("escape", CloseSearch, MAIN, cx),
         bind("up", Up, MAIN, cx),
         bind("down", Down, MAIN, cx),
@@ -41,33 +126,44 @@ pub fn init(cx: &mut App) {
         bind("pagedown", PageDown, MAIN, cx),
         bind("home", First, MAIN, cx),
         bind("end", Last, MAIN, cx),
-        bind("secondary-shift-s", StageAll, MAIN, cx),
-        bind("secondary-shift-u", UnstageAll, MAIN, cx),
-        bind("secondary-enter", Commit, MAIN, cx),
-        bind("secondary-shift-f", Fetch, MAIN, cx),
-        bind("secondary-shift-l", Pull, MAIN, cx),
-        bind("secondary-shift-p", Push, MAIN, cx),
-        // As apps on macOS have it; the egui app has no shortcut for this.
-        bind("secondary-,", OpenSettings, MAIN, cx),
         bind("enter", Confirm, "Dialog", cx),
         bind("escape", Cancel, "Dialog", cx),
         bind("up", Up, "Dialog", cx),
         bind("down", Down, "Dialog", cx),
         bind("left", Collapse, "Settings", cx),
         bind("right", Expand, "Settings", cx),
-        bind("pageup", PageUp, "Picker", cx),
-        bind("pagedown", PageDown, "Picker", cx),
+        bind("pageup", PageUp, "Picker || ShortcutList", cx),
+        bind("pagedown", PageDown, "Picker || ShortcutList", cx),
+        bind("home", First, "ShortcutList", cx),
+        bind("end", Last, "ShortcutList", cx),
         bind("secondary-enter", ShowInHistory, "Picker", cx),
         bind("secondary-p", TogglePin, "Repositories", cx),
         bind("enter", NextMatch, "Search", cx),
         bind("shift-enter", PreviousMatch, "Search", cx),
-        bind("space", ToggleStaged, "Files", cx),
         bind("right", Expand, "Files", cx),
         bind("left", Collapse, "Files", cx),
     ];
+    // After the fixed ones: of two as deep, the later one wins.
+    for action in Action::ALL {
+        for binding in keymap.bindings(action) {
+            let strokes = keystrokes(binding);
+            if strokes.is_empty() {
+                problems.push(format!("[keys] {}: the key {} does not work in this app", action.name(), binding.key.name()));
+            }
+            for stroke in strokes {
+                let (does, context) = meaning(action);
+                // While typing, plain keys are text.
+                let context = if binding.works_while_typing() { context.to_string() } else { format!("({}) && !Field", if context.is_empty() { "DoGit" } else { context }) };
+                keys.push(bound(&stroke, does, &context, cx));
+                if action == Action::Shortcuts {
+                    keys.push(bind(&stroke, Cancel, "ShortcutList", cx));
+                }
+            }
+        }
+    }
     keys.extend(crate::field::bindings(cx));
     // In a picker these move in the list, until there is text for them to
-    // move in. After the field's own: of two as deep, the later one wins.
+    // move in. After the field's own, for the same reason.
     keys.extend([
         bind("home", First, "Picker > Empty", cx),
         bind("end", Last, "Picker > Empty", cx),
@@ -75,5 +171,83 @@ pub fn init(cx: &mut App) {
         bind("right", Expand, "Picker > Empty", cx),
         bind("delete", RemoveRepo, "Repositories > Empty", cx),
     ]);
+    cx.clear_key_bindings();
     cx.bind_keys(keys);
+    cx.set_global(Keys(keymap));
+    // It takes the keys it shows from the bindings there are now.
+    cx.set_menus(menus());
+    problems
+}
+
+fn menus() -> [Menu; 3] {
+    [
+        Menu::new("DoGit").items([
+            MenuItem::action("Settings…", OpenSettings),
+            MenuItem::action("Keyboard Shortcuts", ShowShortcuts),
+            MenuItem::separator(),
+            MenuItem::action("Quit DoGit", Quit),
+        ]),
+        Menu::new("Repository").items([
+            MenuItem::action("Open…", Open),
+            MenuItem::action("Switch Branch…", SwitchBranch),
+            MenuItem::separator(),
+            MenuItem::action("Fetch", Fetch),
+            MenuItem::action("Pull", Pull),
+            MenuItem::action("Push", Push),
+            MenuItem::separator(),
+            MenuItem::action("Reload", Reload),
+        ]),
+        Menu::new("View").items([
+            MenuItem::action("History", ShowHistory),
+            MenuItem::action("Changes", ShowChanges),
+            MenuItem::action("Stashes", ShowStashes),
+            MenuItem::action("Search the History", Search),
+            MenuItem::separator(),
+            MenuItem::action("Zoom In", ZoomIn),
+            MenuItem::action("Zoom Out", ZoomOut),
+            MenuItem::action("Actual Size", ZoomReset),
+        ]),
+    ]
+}
+
+/// The keys of `action` as shown to the user; none when it has none.
+pub fn labels(action: Action, cx: &App) -> Vec<String> {
+    let keymap = cx.try_global::<Keys>().map(|keys| keys.0.bindings(action));
+    keymap.unwrap_or_default().iter().map(|binding| binding.label(cfg!(target_os = "macos"))).collect()
+}
+
+/// `text` followed by the action's first key, when it has one.
+pub fn tip(text: &str, action: Action, cx: &App) -> String {
+    cx.try_global::<Keys>().map_or_else(|| text.into(), |keys| keys.0.tip(text, action))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn writes_keys_as_gpui_does() {
+        let strokes = |text: &str| keystrokes(&Binding::parse(text).unwrap());
+        assert_eq!(strokes("Cmd+Shift+F"), ["secondary-shift-f"]);
+        assert_eq!(strokes("Ctrl+Alt+PageUp"), ["ctrl-alt-pageup"]);
+        assert_eq!(strokes("F5"), ["f5"]);
+        assert_eq!(strokes("Cmd+-"), ["secondary--"]);
+        assert_eq!(strokes("Cmd+Shift+="), ["secondary-shift-=", "secondary-+"]);
+        assert_eq!(strokes("Cmd+Plus"), ["secondary-+", "secondary-shift-+", "secondary-shift-="]);
+        assert!(strokes("Cmd+BrowserBack").is_empty());
+    }
+
+    /// GPUI can read all of them.
+    #[gpui::test]
+    fn every_key_of_the_config_binds_or_is_reported(cx: &mut gpui::TestAppContext) {
+        let all = ["Cmd++", "Cmd+-", "Cmd+\\", "Cmd+Shift+/", "Cmd+Shift+\\", "Cmd+{", "Cmd+`", "Cmd+'", "Cmd+F35", "Cmd+Escape", "Cmd+Down", "Cmd+Shift+-"];
+        let entries = vec![("fetch".to_string(), all.map(String::from).to_vec()), ("pull".into(), vec!["Pause".into()]), ("x".into(), vec![])];
+        cx.update(|cx| {
+            let problems = apply(&entries, cx);
+            // Two are the zoom's, which cannot have them too.
+            assert_eq!(problems.len(), 4, "{problems:?}");
+            assert!(problems.iter().any(|p| p.contains("pull: the key Pause")), "{problems:?}");
+            assert_eq!(labels(Action::Fetch, cx).len(), all.len());
+        });
+    }
 }

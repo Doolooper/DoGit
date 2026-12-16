@@ -76,17 +76,27 @@ cargo run --release --manifest-path gpui/Cargo.toml -- /path/to/some/repo
   mouse or arrow keys. The macOS title bar follows. All of it is kept in the
   egui app's `config.toml`, which is read again when the window comes to the
   front and before each change; a number on the gear counts its problems.
-  **Not used yet from that file:** `[keys]`, `zoom`, the fonts, `code_size`
-  and `close_to_tray`. Failed git commands and crashes now go to the same
-  `dogit.log`.
-- Arrow keys, Page Up/Down, Home/End; Cmd/Ctrl+O, R and Q; panels that
-  resize; scrollbars.
+  **Not used yet from that file:** `close_to_tray`. Failed git commands and
+  crashes now go to the same `dogit.log`.
+- The egui app's 20 shortcuts with its default keys, changed by `[keys]`:
+  several keys for an action or none, and different ones for staging and
+  unstaging. Plain keys are text while typing. The menu bar, tooltips and the
+  Commit button show the keys in use. F1 (also in the settings menu) lists
+  them all, with the fixed keys and the problems of the config file. A media
+  or browser key, which GPUI does not report, is such a problem.
+- Zoom (Cmd/Ctrl+=, - and 0), 0.5 to 3.0 and kept in the config. Everything
+  scales, dialogs and painted graph too; lists stay at the row they show,
+  and panels grow to at most 60% of the window's width.
+- `ui_font` and `code_font`, by the name of an installed font (in any case)
+  or a font file, and `code_size`. One that cannot be used is named among the
+  problems. Rows and columns of code grow with a larger `code_size`.
+- Arrow keys, Page Up/Down, Home/End; panels that resize; scrollbars.
 
 `gpui/` is a crate of its own, so its dependencies and lock file stay out of
-the app's. It compiles twenty-one UI-free modules straight from `src/` with
+the app's. It compiles twenty-three UI-free modules straight from `src/` with
 `#[path]`: `actions`, `badges`, `branches`, `commit_ops`, `config`,
 `conflicts`, `diff`, `errlog`, `file_history`, `file_tree`, `fuzzy`, `git`, `graph`, `highlight`,
-`presets`, `remote`, `repos`, `search`, `stash`, `watch`, `worktree`.
+`key_names`, `presets`, `remote`, `repos`, `search`, `shortcuts`, `stash`, `watch`, `worktree`.
 
 Both apps keep the list of repositories in the same `repos.txt`. This one
 reads it again before each change; the egui app only reads it at start, so if
@@ -94,8 +104,11 @@ both run, what the egui app writes last wins.
 
 | File | Purpose |
 |---|---|
-| `gpui/src/main.rs` | The shared modules, window and menu |
-| `gpui/src/keys.rs` | The shortcuts |
+| `gpui/src/main.rs` | The shared modules and the window |
+| `gpui/src/keys.rs` | The shortcuts, those of the config and the fixed ones, as GPUI's bindings; the menu bar |
+| `gpui/src/icons.rs` | The signs of ⌘ and the other modifiers, for `shortcuts.rs` |
+| `gpui/src/look.rs` | Zoom, code size and the fonts in use; `pt` for every size of an element |
+| `gpui/src/fonts.rs` | Finding the fonts of the config, and the name in a font file |
 | `gpui/src/view.rs` | The window: toolbar, History mode, search, background jobs; UI tests |
 | `gpui/src/repo_picker.rs` | The repository window |
 | `gpui/src/branch_picker.rs` | The branch window |
@@ -111,7 +124,8 @@ both run, what the egui app writes last wins.
 | `gpui/src/edit.rs` | A text field's text: cursor, selection, undo, input method offsets (UI-free) |
 | `gpui/src/field.rs` | The text field, one line or several |
 | `gpui/src/parts.rs` | A row's graph, badges, marked and highlighted text, buttons, dialogs, menus, tooltips, resize strips, the scrollbar |
-| `gpui/src/settings.rs` | The settings menu |
+| `gpui/src/settings.rs` | The config: applying it, and the settings menu |
+| `gpui/src/shortcut_list.rs` | The Keyboard shortcuts window |
 | `gpui/src/theme.rs` | The colours of the four presets, the accent, and which are shown; contrast tests |
 
 ## Measured
@@ -124,7 +138,7 @@ Stashes mode and everything added after it; the binary is with all of it.
 
 | | GPUI | egui |
 |---|---|---|
-| Binary | 7,080,256 bytes | 6,575,520 bytes |
+| Binary | 7,163,232 bytes | 6,575,504 bytes |
 | Binary, bare window only | 4,572,592 bytes | 4,111,504 bytes |
 | Memory, bare window (one run) | 69 MB | 74 MB |
 | Memory, small repository | 63–71 MB | 110–140 MB |
@@ -145,8 +159,15 @@ the branch window 132,560, the repository window 66,448, file history and
 blame 66,400, fetch, pull and push 66,384, and the menus of commits and
 stashes 49,888; none of them a new crate. Watching the repository added
 51,712, with `notify` (the version and features of the egui app; four new
-crates on macOS). Settings, themes and the accent added 66,480. The GPUI build is
-now the larger one, with fewer features.
+crates on macOS). Settings, themes and the accent added 66,480; shortcuts, zoom and
+fonts 82,976, with no new crate. The GPUI build is now the larger one, with
+fewer features.
+
+Fonts from the config, on this repository, five runs each: the window is on
+screen after 314–365 ms with two of them and 327–355 ms with a name that is
+not installed (all fonts are then listed), against 304–315 ms without. They
+are looked up beside the UI thread, so the first frames can still be in the
+built-in font.
 
 Watching, with the release build: nothing is read or drawn while nothing
 changes (0.01 s of CPU in 15 s). 30 commits made at once are one reload. In
@@ -163,11 +184,25 @@ right after a build, used 0.1–0.3 s in four seconds, not looked into.
   apps. Cancel stopped `git pull` but not the `git fetch` it had started, and
   then waited for that: 8 s in a test, until the server hung up. And a pull
   that conflicted did not name the files, which git says on stdout. What
-  blocks more sharing is egui's types in four logic modules: `palette.rs`,
-  `themes.rs`, `shortcuts.rs` and `nav.rs`. `theme.rs` repeats the colours
+  blocks more sharing is egui's types in three logic modules: `palette.rs`,
+  `themes.rs` and `nav.rs`. `theme.rs` repeats the colours
   for that reason, and a test compares them with `palette.rs`. The names of
   the presets and actions, and the arithmetic of the accent, are out of those
-  files and shared (the egui binary stayed at 6,575,520 bytes).
+  files and shared (the egui binary stayed at 6,575,520 bytes). So is
+  `shortcuts.rs`, since a key there is its name (`key_names.rs`) and egui's
+  key events are in `key_input.rs` (16 bytes less).
+- **Zoom is a habit, not a switch.** GPUI scales `rems` only
+  (`Window::set_rem_size`), never `px`, so every size of an element is
+  written with `look::pt`. What is painted, or worked out from the mouse or a
+  scroll position, is in real pixels and needs `look::scaled`. A `px(…)` in a
+  style is a fault that shows only when zoomed.
+- **An unknown font is silent.** GPUI takes another one. `fonts.rs` compares
+  what it got with what a made-up name gets, to tell the user. A font file is
+  used by the family name inside it, which GPUI does not tell: hence our own
+  reader of that name (no crate).
+- **Shift with a symbol** comes as the symbol alone on macOS (`cmd-+`, not
+  `cmd-shift-=`), so `keys.rs` binds both ways of saying it, for a US
+  keyboard.
 - **No Metal toolchain needed.** With `gpui_platform`'s `runtime_shaders`
   feature macOS compiles the shaders at start, so plain Xcode is enough.
 - **UI tests without a screen.** GPUI's `test-support` draws the window in a
@@ -228,6 +263,10 @@ right after a build, used 0.1–0.3 s in four seconds, not looked into.
 - Fetch, pull and push with a real server and credentials: the tests use
   local repositories.
 - `tray-icon` beside GPUI's event loop.
+- The shortcuts with a real keyboard, above all symbols on layouts other than
+  US: the tests send the keys as GPUI would name them.
+- The toolbar when zoomed in a small window: it needs about 760 points at
+  zoom 1.0, so half as much again at 1.5.
 
 ## What a full move still needs
 
@@ -235,9 +274,8 @@ right after a build, used 0.1–0.3 s in four seconds, not looked into.
 2. Tooltips on the other buttons and cut-off names (`parts::tip`; the blame
    and Fetch, Pull and Push have them). Icons for the toolbar: with words it
    needs a window 760 wide, and cuts the repository's name short there.
-3. Take egui's types out of the four modules above, so both front ends share
+3. Take egui's types out of the three modules above, so both front ends share
    them.
-4. The rest of the settings (shortcuts and the window that lists them, zoom,
-   fonts, code size) and the history of HEAD only.
+4. The history of HEAD only.
 5. The app around the window: tray, single instance, start at sign-in,
    toolbar in the title bar.

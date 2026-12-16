@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use gix::ObjectId;
 use gpui::{
     AnyWindowHandle, App, ClickEvent, Context, DragMoveEvent, Entity, FocusHandle, Focusable, MouseButton, MouseDownEvent, Pixels, Point, ScrollHandle, ScrollStrategy,
-    SharedString, Task, UniformListScrollHandle, Window, div, prelude::*, px, uniform_list,
+    SharedString, Task, UniformListScrollHandle, Window, div, prelude::*, px, relative, uniform_list,
 };
 
 use crate::badges::{BadgeRules, RowBadges};
@@ -28,11 +28,13 @@ use crate::file_menu::{Ask, FileMenu, MenuEvent, Target};
 use crate::git::{self, CommitText, RepoData};
 use crate::graph::{self, Graph};
 use crate::keys::*;
+use crate::look::{self, pt};
 use crate::parts::{self, EdgeAt, LANE_WIDTH, MAX_GRAPH_LANES};
 use crate::remote_view::{Remote, Synced};
 use crate::repo_picker::{RepoEvent, RepoPicker, Source};
 use crate::search::{self, Query};
-use crate::settings::{self, Closed, Settings};
+use crate::settings::{self, Settings, SettingsEvent};
+use crate::shortcut_list::{Closed, ShortcutList};
 use crate::stashes::Stashes;
 use crate::theme::{Theme, color};
 use crate::watch::{self, GitDirs, Poll, RepoWatcher};
@@ -201,6 +203,7 @@ pub struct DoGit {
     file_menu: Entity<FileMenu>,
     commit_menu: Entity<CommitMenu>,
     settings: Entity<Settings>,
+    shortcuts: Entity<ShortcutList>,
     /// Select the commit HEAD is at when the history is read: a checkout moved it.
     to_head: bool,
     selected: Option<Selected>,
@@ -215,8 +218,10 @@ pub struct DoGit {
     blamed: Option<String>,
     blame_scroll: UniformListScrollHandle,
     details_scroll: ScrollHandle,
-    details_width: Pixels,
-    diff_height: Pixels,
+    /// In points at zoom 1.0.
+    details_width: f32,
+    diff_height: f32,
+    places: look::Places,
     /// The jobs that read a repository, the selection, a file's history, a
     /// blame, and that search. Replacing one drops its answer.
     loading: Task<()>,
@@ -291,7 +296,13 @@ impl DoGit {
         })
         .detach();
         let settings = cx.new(|cx| Settings::new(config, cx));
-        cx.subscribe_in(&settings, window, |this, _, _: &Closed, window, cx| this.picker_closed(window, cx)).detach();
+        cx.subscribe_in(&settings, window, |this, _, event: &SettingsEvent, window, cx| match event {
+            SettingsEvent::Closed => this.picker_closed(window, cx),
+            SettingsEvent::Shortcuts => this.show_shortcuts(&ShowShortcuts, window, cx),
+        })
+        .detach();
+        let shortcuts = cx.new(|cx| ShortcutList::new(settings.clone(), cx));
+        cx.subscribe_in(&shortcuts, window, |this, _, _: &Closed, window, cx| this.picker_closed(window, cx)).detach();
         // Its button has the number of problems.
         cx.observe(&settings, |_, _, cx| cx.notify()).detach();
         // The toolbar says what it does and did.
@@ -311,6 +322,7 @@ impl DoGit {
             file_menu,
             commit_menu,
             settings,
+            shortcuts,
             window: window_handle,
             to_head: false,
             selected: None,
@@ -323,8 +335,9 @@ impl DoGit {
             blamed: None,
             blame_scroll: UniformListScrollHandle::new(),
             details_scroll: ScrollHandle::new(),
-            details_width: px(380.0),
-            diff_height: px(300.0),
+            details_width: 380.0,
+            diff_height: 300.0,
+            places: look::Places::new(cx),
             loading: Task::ready(()),
             is_loading: false,
             by_itself: false,
@@ -443,7 +456,7 @@ impl DoGit {
             self.changes = Some(changes);
             self.stashes = Some(stashes);
         }
-        let place = self.place();
+        let place = self.place(cx);
         // Show what is known of the file's history and the search until they are read again.
         if let State::Ready(old) = &mut self.state {
             if self.following.is_some() {
@@ -452,7 +465,7 @@ impl DoGit {
             loaded.found = old.found.take().map(|found| found.moved(&old.repo, &loaded.repo));
         }
         self.state = State::Ready(Box::new(loaded));
-        self.keep_place(place);
+        self.keep_place(place, cx);
         match (&mut self.selected, commit) {
             // The same commit, perhaps further down: what was read of it still holds.
             (Some(selected), Some(commit)) => selected.commit = commit,
@@ -469,21 +482,21 @@ impl DoGit {
     }
 
     /// What is at the top of the history, unless that is its start: new commits show there.
-    fn place(&self) -> Option<Place> {
+    fn place(&self, cx: &App) -> Option<Place> {
         let State::Ready(loaded) = &self.state else { return None };
         let down = -self.history.0.borrow().base_handle.offset().y;
-        let row = (down / px(ROW)) as usize;
+        let row = (down / look::scaled(ROW, cx)) as usize;
         let commit = loaded.commit_at(row).filter(|_| down > px(0.0))?;
         Some((loaded.repo.commits[commit].id, row))
     }
 
     /// Scroll so that what was at the top is there again, if it is still shown.
-    fn keep_place(&self, place: Option<Place>) {
+    fn keep_place(&self, place: Option<Place>, cx: &App) {
         let (State::Ready(loaded), Some((id, before))) = (&self.state, place) else { return };
         let Some(row) = loaded.repo.index_of.get(&id).and_then(|&commit| loaded.row_of(commit)) else { return };
         let list = self.history.0.borrow().base_handle.clone();
         let offset = list.offset();
-        list.set_offset(Point::new(offset.x, offset.y - px(ROW) * (row as f32 - before as f32)));
+        list.set_offset(Point::new(offset.x, offset.y - look::scaled(ROW, cx) * (row as f32 - before as f32)));
     }
 
     /// Watch the git folder, to show what is done in a terminal or an editor.
@@ -612,7 +625,7 @@ impl DoGit {
         };
         following.error = None;
         let file = FileView::new(&loaded.repo, paths);
-        let place = self.place();
+        let place = self.place(cx);
         let State::Ready(loaded) = &mut self.state else { return };
         let file = loaded.file.insert(file);
         if self.search_open {
@@ -628,7 +641,7 @@ impl DoGit {
         if opened {
             self.scroll_to_selected();
         } else {
-            self.keep_place(place);
+            self.keep_place(place, cx);
         }
     }
 
@@ -709,6 +722,17 @@ impl DoGit {
         self.file_menu.update(cx, |menu, cx| menu.close(cx));
         self.commit_menu.update(cx, |menu, cx| menu.close(cx));
         self.settings.update(cx, Settings::close);
+        self.shortcuts.update(cx, ShortcutList::close);
+    }
+
+    fn show_shortcuts(&mut self, _: &ShowShortcuts, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_open(cx);
+        self.close_pickers(cx);
+        self.shortcuts.update(cx, |list, cx| list.open(window, cx));
+    }
+
+    fn zoom(&self, steps: Option<f32>, cx: &mut Context<Self>) {
+        self.settings.update(cx, |settings, cx| settings.zoom(steps, cx));
     }
 
     fn open_settings(&mut self, _: &OpenSettings, window: &mut Window, cx: &mut Context<Self>) {
@@ -720,7 +744,7 @@ impl DoGit {
     /// Take the keyboard back, unless the other window opened in its place.
     fn picker_closed(&self, window: &mut Window, cx: &mut Context<Self>) {
         let open = self.branch_picker.read(cx).is_open() || self.repo_picker.read(cx).is_open() || self.file_menu.read(cx).is_open();
-        if !open && !self.commit_menu.read(cx).is_open() && !self.settings.read(cx).is_open() {
+        if !open && !self.commit_menu.read(cx).is_open() && !self.settings.read(cx).is_open() && !self.shortcuts.read(cx).is_open() {
             self.focus_mode(window, cx);
         }
     }
@@ -817,9 +841,9 @@ impl DoGit {
     /// How far Page Up and Page Down go in the current mode's list.
     fn page(&self, cx: &App) -> isize {
         match (self.mode, &self.changes, &self.stashes) {
-            (Mode::Changes, Some(changes), _) => changes.read(cx).page(),
-            (Mode::Stashes, _, Some(stashes)) => stashes.read(cx).page(),
-            _ => parts::page(&self.history, ROW),
+            (Mode::Changes, Some(changes), _) => changes.read(cx).page(cx),
+            (Mode::Stashes, _, Some(stashes)) => stashes.read(cx).page(cx),
+            _ => parts::page(&self.history, ROW, cx),
         }
     }
 
@@ -872,7 +896,7 @@ impl DoGit {
     }
 
     fn show_found(&mut self, query: Query, commits: Vec<usize>, again: bool, cx: &mut Context<Self>) {
-        let place = self.place();
+        let place = self.place(cx);
         let State::Ready(loaded) = &mut self.state else { return };
         let first = commits.first().copied();
         loaded.found = Some(Found::new(query, commits));
@@ -880,7 +904,7 @@ impl DoGit {
         let kept = self.selected.as_ref().is_some_and(|s| loaded.row_of(s.commit).is_some());
         match first {
             Some(first) if !kept => self.select(first, cx),
-            _ if again => self.keep_place(place),
+            _ if again => self.keep_place(place, cx),
             _ => self.scroll_to_selected(),
         }
         cx.notify();
@@ -1011,15 +1035,15 @@ impl DoGit {
         };
         let changed = self.changes.as_ref().and_then(|changes| changes.read(cx).count()).filter(|&n| n > 0);
         let stashed = self.stashes.as_ref().map(|stashes| stashes.read(cx).count()).filter(|&n| n > 0);
-        let problems = self.settings.read(cx).problems();
+        let problems = self.settings.read(cx).problems().len();
         let attention = self.changes.as_ref().is_some_and(|changes| changes.read(cx).needs_attention());
         let tab = |id: &'static str, label: String, mode: Mode, cx: &mut Context<Self>| {
             let (on, hover) = (self.mode == mode, color(theme.hover));
             div()
                 .id(id)
                 .px_2()
-                .py(px(2.0))
-                .rounded(px(4.0))
+                .py(pt(2.0))
+                .rounded(pt(4.0))
                 .map(|el| if on { el.bg(color(theme.selection)) } else { el.hover(move |el| el.bg(hover)) })
                 .when(attention && mode == Mode::Changes, |el| el.text_color(color(theme.modified)))
                 .child(label)
@@ -1030,7 +1054,7 @@ impl DoGit {
             .flex_shrink_0()
             .items_center()
             .gap_2()
-            .h(px(38.0))
+            .h(pt(38.0))
             .px_3()
             .border_b_1()
             .border_color(color(theme.line))
@@ -1039,7 +1063,7 @@ impl DoGit {
                     .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.open(&Open, window, cx)))
                     .flex_shrink(1.0)
                     .min_w_0()
-                    .max_w(px(260.0))
+                    .max_w(pt(260.0))
                     .truncate()
                     .font_weight(gpui::FontWeight::SEMIBOLD),
             )
@@ -1049,7 +1073,7 @@ impl DoGit {
                         .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.open_branches(None, window, cx)))
                         .flex_shrink(1.0)
                         .min_w_0()
-                        .max_w(px(320.0))
+                        .max_w(pt(320.0))
                         .truncate(),
                 )
             })
@@ -1077,11 +1101,11 @@ impl DoGit {
             .child(
                 parts::button("settings", settings::label(problems), true, theme)
                     .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.open_settings(&OpenSettings, window, cx)))
-                    .text_size(px(15.0))
-                    .line_height(px(19.0))
+                    .text_size(pt(15.0))
+                    .line_height(pt(19.0))
                     .when(problems > 0, |el| el.text_color(color(theme.modified)))
                     .debug_selector(|| "settings".into())
-                    .tooltip(parts::tip(if problems > 0 { "Settings: the config file has problems".into() } else { "Settings".into() })),
+                    .tooltip(parts::tip(if problems > 0 { "Settings: the config file has problems; see Keyboard shortcuts".into() } else { "Settings".into() })),
             )
     }
 
@@ -1102,7 +1126,7 @@ impl DoGit {
                 .border_b_1()
                 .border_color(color(theme.line))
                 .child(div().flex_shrink_0().font_weight(gpui::FontWeight::SEMIBOLD).text_color(color(theme.deleted)).child(title))
-                .child(div().id("error").flex_1().min_w_0().max_h(px(120.0)).overflow_y_scroll().child(error))
+                .child(div().id("error").flex_1().min_w_0().max_h(pt(120.0)).overflow_y_scroll().child(error))
                 .child(close.debug_selector(|| "dismiss".into()))
         };
         let close = || parts::button("dismiss", "✕", true, theme);
@@ -1125,7 +1149,7 @@ impl DoGit {
             .items_center()
             .justify_center()
             .gap_3()
-            .child(div().max_w(px(600.0)).text_color(color(theme.weak)).child(why))
+            .child(div().max_w(pt(600.0)).text_color(color(theme.weak)).child(why))
             .child(open.on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.open(&Open, window, cx))))
     }
 
@@ -1154,7 +1178,7 @@ impl DoGit {
             .py_1()
             .border_b_1()
             .border_color(color(theme.line))
-            .child(div().flex_1().max_w(px(420.0)).child(self.search_field.clone()))
+            .child(div().flex_1().max_w(pt(420.0)).child(self.search_field.clone()))
             .child(div().flex_1().text_color(color(theme.weak)).child(found))
             .child(parts::button("close-search", "✕", true, theme).on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.close_search(&CloseSearch, window, cx))))
     }
@@ -1206,12 +1230,13 @@ impl DoGit {
         let email = selected.text.as_ref().map(|t| format!(" <{}>", t.author_email)).unwrap_or_default();
         let body: SharedString = selected.text.as_ref().map(|t| git::message_body(&t.message).to_owned()).unwrap_or_default().into();
         let weak = color(theme.weak);
-        let field = |name: &'static str, value: String| div().flex().gap_2().child(div().w(px(52.0)).flex_shrink_0().text_color(weak).child(name)).child(value);
+        let field = |name: &'static str, value: String| div().flex().gap_2().child(div().w(pt(52.0)).flex_shrink_0().text_color(weak).child(name)).child(value);
         let parents = commit.parents.iter().enumerate().map(|(n, parent)| {
             let target = loaded.repo.index_of.get(parent).copied();
             div()
                 .id(("parent", n))
-                .font(parts::mono())
+                .font(look::code_font(cx))
+                .text_size(look::code_size(cx))
                 .text_color(color(theme.renamed))
                 .cursor_pointer()
                 .child(parent.to_hex_with_len(8).to_string())
@@ -1239,10 +1264,10 @@ impl DoGit {
                     .flex()
                     .gap_2()
                     .px_3()
-                    .h(px(22.0))
+                    .h(pt(22.0))
                     .items_center()
                     .map(|el| if selected.file == Some(i) { el.bg(color(theme.selection)) } else { el.hover(move |el| el.bg(hover)) })
-                    .child(div().w(px(12.0)).flex_shrink_0().text_color(theme.change(file.kind)).child(file.kind.letter()))
+                    .child(div().w(pt(12.0)).flex_shrink_0().text_color(theme.change(file.kind)).child(file.kind.letter()))
                     .child(div().truncate().child(file.path.clone()))
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.select_file(i, cx)))
             })),
@@ -1267,13 +1292,14 @@ impl DoGit {
                     .child(field("Commit", commit.id.to_string()))
                     .child(field("Author", format!("{}{email}", commit.author_name)))
                     .child(field("Date", git::format_time(commit.time_seconds, commit.time_offset)))
-                    .child(div().flex().gap_2().child(div().w(px(52.0)).text_color(weak).child("Parents")).children(parents)),
+                    .child(div().flex().gap_2().child(div().w(pt(52.0)).text_color(weak).child("Parents")).children(parents)),
             )
             .child(files);
         div()
             .relative()
             .flex_shrink_0()
-            .w(self.details_width)
+            .w(pt(self.details_width))
+            .max_w(relative(parts::MOST_WIDTH))
             .h_full()
             .border_l_1()
             .border_color(color(theme.line))
@@ -1296,7 +1322,7 @@ impl DoGit {
                 .id(id)
                 .debug_selector(|| id.into())
                 .px_2()
-                .rounded(px(4.0))
+                .rounded(pt(4.0))
                 .map(|el| if self.blame == blame { el.bg(color(theme.selection)) } else { el.hover(move |el| el.bg(hover)) })
                 .child(label)
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.show_blame(blame, cx)))
@@ -1334,7 +1360,8 @@ impl DoGit {
             .child(div().flex_1().min_h_0().child(body))
             .relative()
             .flex_shrink_0()
-            .h(self.diff_height)
+            .h(pt(self.diff_height))
+            .max_h(relative(parts::MOST_HEIGHT))
             .border_t_1()
             .border_color(color(theme.line))
             .child(parts::splitter("diff-edge", EdgeAt::Top, || Split::Diff))
@@ -1347,8 +1374,8 @@ impl DoGit {
             .on_drag_move(cx.listener(|this, event: &DragMoveEvent<Split>, _, cx| {
                 let (at, bounds) = (event.event.position, event.bounds);
                 match event.drag(cx) {
-                    Split::Details => this.details_width = (bounds.right() - at.x).clamp(px(240.0), bounds.size.width * 0.6),
-                    Split::Diff => this.diff_height = (bounds.bottom() - at.y).clamp(px(80.0), bounds.size.height * 0.75),
+                    Split::Details => this.details_width = look::points((bounds.right() - at.x).min(bounds.size.width * parts::MOST_WIDTH), cx).max(240.0),
+                    Split::Diff => this.diff_height = look::points((bounds.bottom() - at.y).min(bounds.size.height * parts::MOST_HEIGHT), cx).max(80.0),
                 }
                 cx.notify();
             }))
@@ -1388,7 +1415,7 @@ fn history_row(
             .flex()
             .items_center()
             .w_full()
-            .h(px(ROW))
+            .h(pt(ROW))
             .map(|el| if selected == Some(index) { el.bg(color(theme.selection)) } else { el.hover(move |el| el.bg(hover)) })
             .child(parts::graph_cell(loaded.graph().row(row), graph_width, theme))
             .child(
@@ -1401,7 +1428,7 @@ fn history_row(
                     .items_center()
                     .when_some(loaded.badges.get(&commit.id), |el, badges| {
                         el.child(parts::badges(badges, theme)).when_some(badges.folded.first().cloned(), |el, first| {
-                            let more = div().id("folded").debug_selector(|| "folded".into()).flex_shrink_0().px_1().rounded(px(3.0)).text_color(weak).cursor_pointer();
+                            let more = div().id("folded").debug_selector(|| "folded".into()).flex_shrink_0().px_1().rounded(pt(3.0)).text_color(weak).cursor_pointer();
                             el.child(more.hover(move |el| el.bg(color(theme.line))).child(format!("+{}", badges.folded.len())).on_click(cx.listener(
                                 move |this, _: &ClickEvent, window, cx| {
                                     cx.stop_propagation();
@@ -1412,9 +1439,9 @@ fn history_row(
                     })
                     .child(div().flex_1().truncate().child(marked(&commit.summary))),
             )
-            .child(div().w(px(150.0)).pl_3().flex_shrink_0().truncate().child(marked(&commit.author_name)))
-            .child(div().w(px(130.0)).pl_2().flex_shrink_0().text_color(weak).child(git::format_time(commit.time_seconds, commit.time_offset)))
-            .child(div().w(px(80.0)).flex_shrink_0().font(parts::mono()).text_size(px(12.0)).text_color(weak).child(hash))
+            .child(div().w(pt(150.0)).pl_3().flex_shrink_0().truncate().child(marked(&commit.author_name)))
+            .child(div().w(pt(130.0)).pl_2().flex_shrink_0().text_color(weak).child(git::format_time(commit.time_seconds, commit.time_offset)))
+            .child(div().w(pt(look::for_code(80.0, cx))).flex_shrink_0().font(look::code_font(cx)).text_size(look::code_size(cx)).text_color(weak).child(hash))
             .debug_selector(|| format!("row-{row}"))
             .on_mouse_down(
                 MouseButton::Right,
@@ -1435,6 +1462,9 @@ impl Focusable for DoGit {
 
 impl Render for DoGit {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        look::set_zoom(window, cx);
+        let [history, diff, blame] = [&self.history, &self.diff_scroll, &self.blame_scroll].map(look::of_list);
+        self.places.keep([history, diff, blame, self.details_scroll.clone()], cx);
         let theme = Theme::of(window, cx);
         self.timing("drawing");
         let centered = |text: String| div().size_full().flex().items_center().justify_center().text_color(color(theme.weak)).child(text).into_any_element();
@@ -1456,6 +1486,10 @@ impl Render for DoGit {
             .on_action(cx.listener(Self::reload))
             .on_action(cx.listener(Self::open_search))
             .on_action(cx.listener(Self::open_settings))
+            .on_action(cx.listener(Self::show_shortcuts))
+            .on_action(cx.listener(|this, _: &ZoomIn, _, cx| this.zoom(Some(1.0), cx)))
+            .on_action(cx.listener(|this, _: &ZoomOut, _, cx| this.zoom(Some(-1.0), cx)))
+            .on_action(cx.listener(|this, _: &ZoomReset, _, cx| this.zoom(None, cx)))
             .on_action(cx.listener(Self::close_search))
             .on_action(cx.listener(|this, _: &SwitchBranch, window, cx| this.open_branches(None, window, cx)))
             .on_action(cx.listener(|this, _: &ShowHistory, window, cx| this.show_mode(Mode::History, window, cx)))
@@ -1483,7 +1517,8 @@ impl Render for DoGit {
             .size_full()
             .bg(color(theme.panel))
             .text_color(color(theme.text))
-            .text_size(px(13.0))
+            .text_size(pt(13.0))
+            .when_some(look::ui_font(cx), |el, font| el.font_family(font))
             .child(self.toolbar(theme, cx))
             .children(self.errors(theme, cx))
             .child(div().flex_1().min_h_0().child(body))
@@ -1492,6 +1527,7 @@ impl Render for DoGit {
             .child(self.file_menu.clone())
             .child(self.commit_menu.clone())
             .child(self.settings.clone())
+            .child(self.shortcuts.clone())
     }
 }
 
@@ -1520,8 +1556,7 @@ mod tests {
 
     /// Nor with the user's own config: the settings write to it.
     fn open_with(repo: Option<&Path>, repos: Source, config: Config, cx: &mut TestAppContext) -> (Entity<DoGit>, VisualTestContext) {
-        cx.update(init);
-        let (view, cx) = cx.add_window_view(|window, cx| DoGit::new(repo.map(Path::to_path_buf), repos, config, Instant::now(), window, cx));
+                let (view, cx) = cx.add_window_view(|window, cx| DoGit::new(repo.map(Path::to_path_buf), repos, config, Instant::now(), window, cx));
         cx.simulate_resize(size(px(1280.0), px(800.0)));
         cx.run_until_parked();
         (view, cx.clone())
@@ -1606,11 +1641,11 @@ mod tests {
             cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
             cx.run_until_parked();
         };
-        assert_eq!(sizes(cx), (px(380.0), px(300.0)));
+        assert_eq!(sizes(cx), (380.0, 300.0));
         drag(point(px(1280.0 - 378.0), px(600.0)), point(px(800.0), px(600.0)), cx);
-        assert_eq!(sizes(cx), (px(480.0), px(300.0)));
+        assert_eq!(sizes(cx), (480.0, 300.0));
         drag(point(px(400.0), px(502.0)), point(px(400.0), px(400.0)), cx);
-        assert_eq!(sizes(cx), (px(480.0), px(400.0)));
+        assert_eq!(sizes(cx), (480.0, 400.0));
     }
 
     #[gpui::test]
@@ -2354,7 +2389,7 @@ mod tests {
         let (_tmp, dir, file) = known();
         let (view, picker, cx) = &mut open_repos(Some(&dir.join("one")), &file, cx);
         let shown = |cx: &mut VisualTestContext| picker.read_with(cx, |p, _| p.shown());
-        let width = f32::from(crate::picker::WIDTH) - 34.0; // less the panel's padding and border
+        let width = crate::picker::WIDTH - 34.0; // less the panel's padding and border
         let click = |row: usize, x: f32, count: usize, cx: &mut VisualTestContext| {
             let position = picker.read_with(cx, |p, _| p.place(row, x));
             // The star and × of a row are there once the mouse is over it.
@@ -2943,10 +2978,160 @@ mod tests {
         cx.run_until_parked();
     }
 
+    /// `[keys]` of a config file.
+    fn with_keys(keys: &[(&str, &[&str])]) -> Config {
+        let keys = keys.iter().map(|(action, keys)| (action.to_string(), keys.iter().map(|key| key.to_string()).collect())).collect();
+        let mut config = Config::default();
+        config.keys = keys;
+        config
+    }
+
+    #[gpui::test]
+    fn keys_of_the_config_replace_the_usual_ones(cx: &mut TestAppContext) {
+        let (_tmp, repo) = sixty();
+        let config = with_keys(&[("search", &["F3", "Cmd+Plus"]), ("changes", &["j"]), ("history", &["Cmd+Shift+="])]);
+        let (view, cx) = &mut open_with(Some(&repo), Box::new(RepoList::default), config, cx);
+        let searching = |cx: &mut VisualTestContext| view.read_with(cx, |view, _| view.search_open);
+        let mode = |cx: &mut VisualTestContext| view.read_with(cx, |view, _| view.mode);
+        keys(cx, &cmd("f"));
+        assert!(!searching(cx), "the usual keys are still there");
+        keys(cx, "f3");
+        assert!(searching(cx));
+        // A plain key is text while typing, and a function key is not.
+        keys(cx, "j");
+        assert_eq!(mode(cx), Mode::History);
+        assert_eq!(view.read_with(cx, |view, cx| view.search_field.read(cx).text().to_owned()), "j");
+        keys(cx, "escape");
+        // Nothing to conflict with, though the two make the same character.
+        keys(cx, "j");
+        assert_eq!(mode(cx), Mode::Changes);
+        // As macOS says it, and as others do.
+        for key in [cmd("+"), cmd("shift-=")] {
+            keys(cx, &key);
+            assert!(searching(cx) || mode(cx) == Mode::History, "{key} does nothing");
+            keys(cx, "escape j");
+        }
+    }
+
+    #[gpui::test]
+    fn staging_and_unstaging_can_have_keys_of_their_own(cx: &mut TestAppContext) {
+        let (_tmp, repo) = temp_repo();
+        commit_file(&repo, "a.txt", "one\n");
+        std::fs::write(repo.join("a.txt"), "two\n").unwrap();
+        let (view, cx) = &mut open_with(Some(&repo), Box::new(RepoList::default), with_keys(&[("stage", &["s"]), ("unstage", &["u"])]), cx);
+        keys(cx, &cmd("2"));
+        let staged = || git(&repo, &["diff", "--cached", "--name-only"]);
+        keys(cx, "u");
+        keys(cx, "space");
+        assert_eq!(staged(), "", "a key of the other list, or the usual one, staged the file");
+        keys(cx, "s");
+        assert_eq!(staged().trim(), "a.txt");
+        // The cursor goes with the file, as before, or is put on it.
+        keys(cx, "home s");
+        assert_eq!(staged().trim(), "a.txt");
+        keys(cx, "u");
+        assert_eq!(staged(), "");
+        // In the message both are letters.
+        let message = view.read_with(cx, |view, cx| view.changes.as_ref().unwrap().read(cx).message().clone());
+        cx.update(|window, cx| message.update(cx, |message, cx| message.take_focus(window, cx)));
+        keys(cx, "s u");
+        assert_eq!(message.read_with(cx, |message, _| message.text().to_owned()), "su");
+        assert_eq!(staged(), "");
+    }
+
+    #[gpui::test]
+    fn the_shortcuts_window_opens_closes_and_names_the_problems(cx: &mut TestAppContext) {
+        let (_tmp, repo) = sixty();
+        let config = with_keys(&[("fetch", &["Cmd+Nope"]), ("bogus", &["F9"])]);
+        let (view, cx) = &mut open_with(Some(&repo), Box::new(RepoList::default), config, cx);
+        let settings = view.read_with(cx, |view, _| view.settings.clone());
+        let problems = settings.read_with(cx, |settings, _| settings.problems());
+        assert!(problems.len() == 2 && problems.iter().any(|p| p.contains("bogus")), "{problems:?}");
+        let open = |cx: &mut VisualTestContext| view.read_with(cx, |view, cx| view.shortcuts.read(cx).is_open());
+        keys(cx, "f1");
+        assert!(open(cx));
+        // It keeps the keys of the window behind it to itself, and scrolls.
+        keys(cx, &format!("{} end pagedown up home", cmd("2")));
+        assert!(open(cx) && view.read_with(cx, |view, _| view.mode == Mode::History && view.selected.is_none()));
+        keys(cx, "f1");
+        assert!(!open(cx));
+        keys(cx, "f1 escape");
+        assert!(!open(cx));
+        // The keyboard is back.
+        keys(cx, "down");
+        assert_eq!(selected(view, cx), Some(0));
+        // From the settings menu, where it comes after the four choices.
+        keys(cx, &format!("{} down down down down enter", cmd(",")));
+        assert!(open(cx) && !settings.read_with(cx, |settings, _| settings.is_open()));
+        keys(cx, "enter down");
+        assert!(!open(cx));
+        assert_eq!(selected(view, cx), Some(1));
+    }
+
+    #[gpui::test]
+    fn zoom_scales_rows_keeps_the_place_and_is_saved(cx: &mut TestAppContext) {
+        let (_tmp, repo) = sixty();
+        let dir = temp_dir();
+        let file = dir.0.join("config.toml");
+        let (view, cx) = &mut open_with(Some(&repo), Box::new(RepoList::default), Config::load_file(file.clone()), cx);
+        let zoom = |cx: &mut VisualTestContext| cx.update(|window, cx| (look::zoom(cx), window.rem_size()));
+        assert_eq!(zoom(cx), (1.0, px(16.0)));
+        scroll_history(ROW * 10.5, cx);
+        let before = top(view, cx).unwrap().0;
+        for _ in 0..5 {
+            keys(cx, &cmd("="));
+        }
+        assert_eq!(zoom(cx), (1.5, px(24.0)));
+        assert!(std::fs::read_to_string(&file).unwrap().contains("zoom = 1.50"));
+        assert_eq!(top(view, cx).unwrap().0, before, "the list moved");
+        // The rows are as high as they look: a click finds the second one.
+        keys(cx, "home");
+        let second = cx.debug_bounds("row-1").unwrap();
+        assert_eq!(second.size.height, px(ROW * 1.5));
+        cx.simulate_click(second.center(), Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(selected(view, cx), Some(1));
+        // It stops at the ends, works over a dialog, and goes back.
+        keys(cx, "f1");
+        for _ in 0..30 {
+            keys(cx, &cmd("-"));
+        }
+        assert_eq!(zoom(cx).0, *crate::config::ZOOM_RANGE.start());
+        keys(cx, &cmd("0"));
+        assert_eq!(zoom(cx), (1.0, px(16.0)));
+        keys(cx, "escape");
+
+        // Sizes dragged at one zoom are the same at another.
+        keys(cx, "home");
+        let width = |cx: &mut VisualTestContext| view.read_with(cx, |view, _| view.details_width);
+        let before = width(cx);
+        keys(cx, &cmd("="));
+        assert_eq!(width(cx), before);
+    }
+
+    #[gpui::test]
+    fn a_changed_config_file_changes_the_keys_the_zoom_and_the_code_size(cx: &mut TestAppContext) {
+        let (_tmp, repo) = sixty();
+        let dir = temp_dir();
+        let file = dir.0.join("config.toml");
+        let (view, cx) = &mut open_with(Some(&repo), Box::new(RepoList::default), Config::load_file(file.clone()), cx);
+        let row = cx.update(|_, cx| look::for_code(18.0, cx));
+        std::fs::write(&file, "[general]\nzoom = 2.0\ncode_size = 20\n[keys]\nsearch = \"F3\"\n").unwrap();
+        cx.deactivate_window();
+        cx.run_until_parked();
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+        assert_eq!(cx.update(|_, cx| (look::zoom(cx), row, look::for_code(18.0, cx))), (2.0, 18.0, 29.0));
+        let problems = view.read_with(cx, |view, cx| view.settings.read(cx).problems());
+        assert!(problems.is_empty(), "{problems:?}");
+        keys(cx, "f3");
+        assert!(view.read_with(cx, |view, _| view.search_open));
+    }
+
     /// The message of the commit at the top of the history, if it is scrolled, and how far into it.
     fn top(view: &Entity<DoGit>, cx: &mut VisualTestContext) -> Option<(String, i32)> {
-        view.read_with(cx, |view, _| {
-            let (State::Ready(loaded), Some((id, _))) = (&view.state, view.place()) else { return None };
+        view.read_with(cx, |view, cx| {
+            let (State::Ready(loaded), Some((id, _))) = (&view.state, view.place(cx)) else { return None };
             let down = -f32::from(view.history.0.borrow().base_handle.offset().y);
             Some((loaded.repo.commits[loaded.repo.index_of[&id]].summary.to_string(), (down % ROW) as i32))
         })
@@ -3138,7 +3323,7 @@ mod tests {
         cx.update(|window, _| window.activate_window());
         cx.run_until_parked();
         assert_eq!(colours(view, cx).0, crate::theme::PAPER.panel);
-        assert_eq!(settings.read_with(cx, |settings, _| settings::label(settings.problems())), "⚙ 1");
+        assert_eq!(settings.read_with(cx, |settings, _| settings::label(settings.problems().len())), "⚙ 1");
 
         // Edited elsewhere, then changed here before that was read: both stay.
         edit("[general]\ntheme = \"light\"\nlight_theme = \"paper\"\nzoom = 2.0\n", 10);
@@ -3160,8 +3345,7 @@ mod tests {
         let known = std::env::var("DOGIT_REPOS").unwrap_or_default();
         let text = Arc::new(gpui_platform_apple::AppleTextSystem::new());
         let mut cx = gpui::HeadlessAppContext::with_platform(text, Arc::new(()), gpui_platform::current_headless_renderer);
-        cx.update(init);
-        let window = cx
+                let window = cx
             .open_window(size(px(1280.0), px(800.0)), |window, cx| cx.new(|cx| DoGit::new(Some(repo), Box::new(move || RepoList::parse(&known)), Config::default(), Instant::now(), window, cx)))
             .unwrap();
         let view = cx.update(|cx| window.entity(cx).unwrap());
@@ -3275,6 +3459,36 @@ mod tests {
             shoot(&mut cx, "stash-dialog");
             press(&mut cx, "escape");
             press(&mut cx, &cmd("1"));
+        }
+        // Other sizes and fonts, in the dark colours.
+        for (look, zoom, code_size, ui, code) in [("plain", 1.0, 12.5, "", ""), ("zoomed", 1.5, 12.5, "", ""), ("small", 0.7, 12.5, "", ""), ("fonts", 1.0, 18.0, "Georgia", "Courier New")] {
+            let configure = |config: &mut Config| {
+                config.set_zoom(zoom);
+                config.code_size = code_size;
+                (config.ui_font, config.code_font) = (ui.into(), code.into());
+                config.keys = vec![("fetch".into(), vec!["Cmd+G".into(), "F9".into()]), ("pull".into(), vec![]), ("bogus".into(), vec![])];
+            };
+            cx.update(|cx| settings.update(cx, |settings, cx| settings.configure(configure, cx)));
+            cx.run_until_parked();
+            let shoot = |cx: &mut gpui::HeadlessAppContext, name: &str| {
+                cx.update_window(window, |_, window, _| window.refresh()).unwrap();
+                cx.run_until_parked();
+                cx.capture_screenshot(window).unwrap().save(shots.join(format!("look-{look}-{name}.png"))).unwrap();
+            };
+            shoot(&mut cx, "history");
+            cx.update(|cx| view.update(cx, |view, cx| view.show_blame(true, cx)));
+            cx.run_until_parked();
+            shoot(&mut cx, "blame");
+            cx.update(|cx| view.update(cx, |view, cx| view.show_blame(false, cx)));
+            for (key, name) in [("f1", "shortcuts"), (&*cmd(","), "settings"), (&*cmd("b"), "branches"), (&*cmd("o"), "repositories")] {
+                press(&mut cx, key);
+                shoot(&mut cx, name);
+                press(&mut cx, "escape");
+            }
+            for (key, name) in [("2", "changes"), ("3", "stashes"), ("1", "back")] {
+                press(&mut cx, &cmd(key));
+                shoot(&mut cx, name);
+            }
         }
     }
 }
