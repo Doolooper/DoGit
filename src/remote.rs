@@ -3,7 +3,7 @@
 
 use std::io::Read as _;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
@@ -72,6 +72,7 @@ pub fn run_streaming(repo: &Path, args: &[&str], progress: &Sender<String>, canc
     let mut child = git_command(repo, args)
         .spawn()
         .context("could not start git; is it installed and on PATH?")?;
+    let tree = Tree::of(&child);
     let mut stderr = child.stderr.take().expect("stderr is piped");
     let mut stdout = child.stdout.take().expect("stdout is piped");
     let child = Arc::new(Mutex::new(child));
@@ -95,10 +96,8 @@ pub fn run_streaming(repo: &Path, args: &[&str], progress: &Sender<String>, canc
                 if cancel.load(Ordering::Relaxed) {
                     let force = asked.get_or_insert_with(Instant::now).elapsed() > Duration::from_secs(2);
                     let mut child = child.lock().expect("child lock");
-                    // Not once it has ended: its number may be another program's by then.
-                    if let Ok(None) = child.try_wait() {
-                        stop_tree(child.id(), force);
-                    }
+                    let running = matches!(child.try_wait(), Ok(None));
+                    tree.stop(running, force);
                 }
                 std::thread::sleep(Duration::from_millis(100));
             }
@@ -166,24 +165,81 @@ fn is_statistics(line: &str) -> bool {
     line.starts_with("remote: Enumerating objects:") || line.starts_with("remote: Total ")
 }
 
-/// Stop a process and the ones it started: `git pull` runs `git fetch`, which
-/// would go on alone and keep our end of its output open. Git removes its lock
-/// files when it is asked to end, not when it is killed (`force`).
+/// A process and the ones it starts: `git pull` runs `git fetch`, which would
+/// go on alone and keep our end of its output open.
 #[cfg(not(windows))]
-fn stop_tree(pid: u32, force: bool) {
-    let processes = Command::new("ps").args(["-A", "-o", "pid=,ppid="]).output().map(|out| out.stdout).unwrap_or_default();
-    let tree = tree_of(pid, &String::from_utf8_lossy(&processes));
-    let _ = Command::new("kill").arg(if force { "-KILL" } else { "-TERM" }).args(tree.iter().map(u32::to_string)).stderr(Stdio::null()).status();
+struct Tree(u32);
+
+#[cfg(not(windows))]
+impl Tree {
+    fn of(child: &Child) -> Self {
+        Self(child.id())
+    }
+
+    /// Git removes its lock files when it is asked to end, not when it is
+    /// killed (`force`). Nothing is done once the first process is not
+    /// `running`: its number may be another program's by then.
+    fn stop(&self, running: bool, force: bool) {
+        if !running {
+            return;
+        }
+        let processes = Command::new("ps").args(["-A", "-o", "pid=,ppid="]).output().map(|out| out.stdout).unwrap_or_default();
+        let tree = tree_of(self.0, &String::from_utf8_lossy(&processes));
+        let _ = Command::new("kill").arg(if force { "-KILL" } else { "-TERM" }).args(tree.iter().map(u32::to_string)).stderr(Stdio::null()).status();
+    }
 }
 
-/// Windows has no way to ask a program without a window to end.
+/// On Windows a job object, which holds a process and all that it starts, and
+/// ends them at once. `taskkill /T` lists them first, and a `git-upload-pack`
+/// started in between stayed, with our pipe, for good. What git leaves running
+/// when it is not cancelled (its maintenance) may go on.
 #[cfg(windows)]
-fn stop_tree(pid: u32, _force: bool) {
-    use std::os::windows::process::CommandExt as _;
-    let mut command = Command::new("taskkill");
-    // CREATE_NO_WINDOW, as in `git_command`.
-    command.args(["/T", "/F", "/PID", &pid.to_string()]).stdout(Stdio::null()).stderr(Stdio::null()).creation_flags(0x0800_0000);
-    let _ = command.status();
+struct Tree {
+    pid: u32,
+    job: Option<std::os::windows::io::OwnedHandle>,
+}
+
+#[cfg(windows)]
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn CreateJobObjectW(attributes: *const std::ffi::c_void, name: *const u16) -> std::os::windows::io::RawHandle;
+    fn AssignProcessToJobObject(job: std::os::windows::io::RawHandle, process: std::os::windows::io::RawHandle) -> i32;
+    fn TerminateJobObject(job: std::os::windows::io::RawHandle, exit_code: u32) -> i32;
+}
+
+#[cfg(windows)]
+impl Tree {
+    /// To be called right after the start, before `child` has started others.
+    fn of(child: &Child) -> Self {
+        use std::os::windows::io::{AsRawHandle as _, FromRawHandle as _, OwnedHandle};
+        // SAFETY: both arguments may be null. The handle is ours alone, and not
+        // null where it is taken; `child` keeps its own open.
+        let job = unsafe {
+            let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+            (!job.is_null()).then(|| OwnedHandle::from_raw_handle(job)).filter(|job| AssignProcessToJobObject(job.as_raw_handle(), child.as_raw_handle()) != 0)
+        };
+        Self { pid: child.id(), job }
+    }
+
+    /// Windows has no way to ask a program without a window to end, so this is
+    /// always by force. The job may be ended also when the first process is not
+    /// `running` any more and others are.
+    fn stop(&self, running: bool, _force: bool) {
+        use std::os::windows::io::AsRawHandle as _;
+        use std::os::windows::process::CommandExt as _;
+        if let Some(job) = &self.job {
+            // SAFETY: the handle is open as long as `self`.
+            unsafe { TerminateJobObject(job.as_raw_handle(), 1) };
+        } else if running {
+            // CREATE_NO_WINDOW, as in `git_command`.
+            let _ = Command::new("taskkill")
+                .args(["/T", "/F", "/PID", &self.pid.to_string()])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .creation_flags(0x0800_0000)
+                .status();
+        }
+    }
 }
 
 /// `root` and the processes below it, from lines of "pid parent".

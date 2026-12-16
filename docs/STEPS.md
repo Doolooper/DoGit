@@ -168,6 +168,11 @@ UI work (steps 23–25) is closed for now.
    that conflicts now names the files in its error, which had only the
    server's object counts. Both have a test that failed before. The macOS
    binary stayed at 6,575,520 bytes.
+   Fixed again in step 29, on Windows: `taskkill /T` lists the processes and
+   then ends them, so a `git-upload-pack` started in between stayed and kept
+   our pipe, and the pull was "Cancelling…" for good. In CI the test of it
+   hung in 2 of about 90 rounds. Git now runs in a job object, which ends as
+   one: none of 360 rounds hung. CI jobs end after 45 minutes.
    Still to do: force push with lease (with confirmation), choosing the
    remote/branch, fetch a single remote, auto-fetch on a timer, SSH
    passphrase prompts (needs an askpass helper). Pull conflicts show in the
