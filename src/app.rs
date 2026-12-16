@@ -36,7 +36,7 @@ use crate::file_history::{self, Blame};
 use crate::config::{self, CloseToTray, Config, Theme};
 use crate::nav::{self, ListView, NavKeys, Pane, TreeCursor, TreeMove};
 use crate::stash_view::StashView;
-use crate::themes::Preset;
+use crate::presets::{self, Preset};
 use crate::shortcuts::{Action, Keymap, Scope};
 use crate::tray::{self, Tray, TrayCommand};
 use crate::watch::{self, GitDirs, RepoWatcher};
@@ -2372,9 +2372,9 @@ fn preset_swatches(ui: &mut egui::Ui, chosen: &mut Preset, dark: bool) -> Option
 /// The accent choices in the settings menu: the theme's own, the presets,
 /// and a colour from the config file when it is none of them.
 fn accent_swatches(ui: &mut egui::Ui, accent: &mut Option<[u8; 3]>) {
-    let custom = accent.filter(|rgb| !crate::palette::ACCENTS.iter().any(|(_, preset)| preset == rgb));
+    let custom = accent.filter(|rgb| !presets::ACCENTS.iter().any(|(_, preset)| preset == rgb));
     let choices = std::iter::once(("Theme default", None))
-        .chain(crate::palette::ACCENTS.iter().map(|&(name, rgb)| (name, Some(rgb))))
+        .chain(presets::ACCENTS.iter().map(|&(name, rgb)| (name, Some(rgb))))
         .chain(custom.map(|rgb| ("From the config file", Some(rgb))));
     ui.spacing_mut().item_spacing.x = 4.0;
     for (name, choice) in choices {

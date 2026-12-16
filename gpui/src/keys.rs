@@ -10,7 +10,7 @@ actions!(
     [
         Open, Reload, Quit, SwitchBranch, ShowHistory, ShowChanges, ShowStashes, Search, CloseSearch, NextMatch, PreviousMatch, Up, Down,
         PageUp, PageDown, First, Last, Expand, Collapse, ToggleStaged, StageAll, UnstageAll, Commit, Confirm, Cancel, ShowInHistory,
-        TogglePin, RemoveRepo, Fetch, Pull, Push
+        TogglePin, RemoveRepo, Fetch, Pull, Push, OpenSettings
     ]
 );
 
@@ -47,10 +47,14 @@ pub fn init(cx: &mut App) {
         bind("secondary-shift-f", Fetch, MAIN, cx),
         bind("secondary-shift-l", Pull, MAIN, cx),
         bind("secondary-shift-p", Push, MAIN, cx),
+        // As apps on macOS have it; the egui app has no shortcut for this.
+        bind("secondary-,", OpenSettings, MAIN, cx),
         bind("enter", Confirm, "Dialog", cx),
         bind("escape", Cancel, "Dialog", cx),
         bind("up", Up, "Dialog", cx),
         bind("down", Down, "Dialog", cx),
+        bind("left", Collapse, "Settings", cx),
+        bind("right", Expand, "Settings", cx),
         bind("pageup", PageUp, "Picker", cx),
         bind("pagedown", PageDown, "Picker", cx),
         bind("secondary-enter", ShowInHistory, "Picker", cx),

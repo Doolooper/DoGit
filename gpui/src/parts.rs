@@ -65,10 +65,10 @@ pub fn badges(row: &RowBadges, theme: &Theme) -> Div {
 
 fn one_badge(badge: &Badge, theme: &Theme) -> impl IntoElement {
     let (border, name, prefix) = match (badge.current, badge.kind) {
-        (true, _) => (theme.badge_current, 0xffffff, 0xc8d8f2),
-        (_, RefKind::Local | RefKind::Head) => (theme.badge_local, theme.text, theme.weak),
-        (_, RefKind::Tag) => (theme.badge_tag, theme.text, theme.weak),
-        (_, RefKind::Remote) => (theme.weak, theme.weak, theme.weak),
+        (true, _) => (color(theme.badge_current), gpui::white(), gpui::white().opacity(0.75)),
+        (_, RefKind::Local | RefKind::Head) => (color(theme.badge_local), color(theme.text), color(theme.weak)),
+        (_, RefKind::Tag) => (color(theme.badge_tag), color(theme.text), color(theme.weak)),
+        (_, RefKind::Remote) => (color(theme.weak), color(theme.weak), color(theme.weak)),
     };
     div()
         .flex()
@@ -78,14 +78,14 @@ fn one_badge(badge: &Badge, theme: &Theme) -> impl IntoElement {
         .px(px(6.0))
         .rounded(px(4.0))
         .border_1()
-        .border_color(color(border))
-        .when(badge.current, |el| el.bg(color(border)))
+        .border_color(border)
+        .when(badge.current, |el| el.bg(border))
         .text_size(px(12.0))
         .overflow_hidden()
         .when(badge.kind == RefKind::Tag, |el| el.child(div().mr_1().size(px(6.0)).rounded(px(1.0)).bg(color(theme.badge_tag))))
-        .when(!badge.prefix.is_empty(), |el| el.child(div().truncate().text_color(color(prefix)).child(badge.prefix.clone())))
-        .child(div().flex_shrink_0().text_color(color(name)).child(badge.name.clone()))
-        .when(badge.synced_with.is_some(), |el| el.child(div().ml_1().text_color(color(prefix)).child("✓")))
+        .when(!badge.prefix.is_empty(), |el| el.child(div().truncate().text_color(prefix).child(badge.prefix.clone())))
+        .child(div().flex_shrink_0().text_color(name).child(badge.name.clone()))
+        .when(badge.synced_with.is_some(), |el| el.child(div().ml_1().text_color(prefix).child("✓")))
 }
 
 /// `text` in its highlighting colours, as `code_view.rs` does in the egui app.

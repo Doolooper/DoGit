@@ -2,7 +2,9 @@
 
 Branch `experiment/gpui`, 2026-12-15. A second front end in `gpui/`, beside
 the egui app, to find out what a move to GPUI costs and gives. The egui app
-is unchanged but for two faults in `src/remote.rs`, found here (below).
+works as before, but for two faults in `src/remote.rs` found here (below);
+some of its code moved to new files to be shared (`actions.rs`,
+`presets.rs`).
 
 ```sh
 cargo run --release --manifest-path gpui/Cargo.toml -- /path/to/some/repo
@@ -67,15 +69,24 @@ cargo run --release --manifest-path gpui/Cargo.toml -- /path/to/some/repo
   its start it shows the new ones. If such a reload fails, what is shown
   stays. Changed files that are not staged still show when the window comes
   to the front.
+- Settings (the gear in the toolbar, or Cmd/Ctrl+,): System, Light or Dark;
+  the egui app's theme presets (Light and Paper, Dark and Dim); its eight
+  accents, the theme's own, and any colour from the config file; Edit config
+  file and Open log folder. The menu stays open while colours are tried, by
+  mouse or arrow keys. The macOS title bar follows. All of it is kept in the
+  egui app's `config.toml`, which is read again when the window comes to the
+  front and before each change; a number on the gear counts its problems.
+  **Not used yet from that file:** `[keys]`, `zoom`, the fonts, `code_size`
+  and `close_to_tray`. Failed git commands and crashes now go to the same
+  `dogit.log`.
 - Arrow keys, Page Up/Down, Home/End; Cmd/Ctrl+O, R and Q; panels that
-  resize; scrollbars; light and dark following the system.
+  resize; scrollbars.
 
 `gpui/` is a crate of its own, so its dependencies and lock file stay out of
-the app's. It compiles eighteen UI-free modules straight from `src/` with
-`#[path]`: `badges`, `branches`, `commit_ops`,
+the app's. It compiles twenty-one UI-free modules straight from `src/` with
+`#[path]`: `actions`, `badges`, `branches`, `commit_ops`, `config`,
 `conflicts`, `diff`, `errlog`, `file_history`, `file_tree`, `fuzzy`, `git`, `graph`, `highlight`,
-`remote`, `repos`, `search`, `stash`, `watch`,
-`worktree`.
+`presets`, `remote`, `repos`, `search`, `stash`, `watch`, `worktree`.
 
 Both apps keep the list of repositories in the same `repos.txt`. This one
 reads it again before each change; the egui app only reads it at start, so if
@@ -100,7 +111,8 @@ both run, what the egui app writes last wins.
 | `gpui/src/edit.rs` | A text field's text: cursor, selection, undo, input method offsets (UI-free) |
 | `gpui/src/field.rs` | The text field, one line or several |
 | `gpui/src/parts.rs` | A row's graph, badges, marked and highlighted text, buttons, dialogs, menus, tooltips, resize strips, the scrollbar |
-| `gpui/src/theme.rs` | The Light and Dark colours |
+| `gpui/src/settings.rs` | The settings menu |
+| `gpui/src/theme.rs` | The colours of the four presets, the accent, and which are shown; contrast tests |
 
 ## Measured
 
@@ -112,7 +124,7 @@ Stashes mode and everything added after it; the binary is with all of it.
 
 | | GPUI | egui |
 |---|---|---|
-| Binary | 7,013,776 bytes | 6,575,520 bytes |
+| Binary | 7,080,256 bytes | 6,575,520 bytes |
 | Binary, bare window only | 4,572,592 bytes | 4,111,504 bytes |
 | Memory, bare window (one run) | 69 MB | 74 MB |
 | Memory, small repository | 63–71 MB | 110–140 MB |
@@ -133,7 +145,7 @@ the branch window 132,560, the repository window 66,448, file history and
 blame 66,400, fetch, pull and push 66,384, and the menus of commits and
 stashes 49,888; none of them a new crate. Watching the repository added
 51,712, with `notify` (the version and features of the egui app; four new
-crates on macOS). The GPUI build is
+crates on macOS). Settings, themes and the accent added 66,480. The GPUI build is
 now the larger one, with fewer features.
 
 Watching, with the release build: nothing is read or drawn while nothing
@@ -153,7 +165,9 @@ right after a build, used 0.1–0.3 s in four seconds, not looked into.
   that conflicted did not name the files, which git says on stdout. What
   blocks more sharing is egui's types in four logic modules: `palette.rs`,
   `themes.rs`, `shortcuts.rs` and `nav.rs`. `theme.rs` repeats the colours
-  for that reason.
+  for that reason, and a test compares them with `palette.rs`. The names of
+  the presets and actions, and the arithmetic of the accent, are out of those
+  files and shared (the egui binary stayed at 6,575,520 bytes).
 - **No Metal toolchain needed.** With `gpui_platform`'s `runtime_shaders`
   feature macOS compiles the shaders at start, so plain Xcode is enough.
 - **UI tests without a screen.** GPUI's `test-support` draws the window in a
@@ -173,6 +187,16 @@ right after a build, used 0.1–0.3 s in four seconds, not looked into.
   keyboard, and then the list under the mouse takes it back, unless the
   handler calls `window.prevent_default()`. The Resolve menu had this fault
   when opened by a right click (fixed, and tested).
+- **GPUI has no themes, and few limits on them.** It ships no colours of its
+  own: a theme is whatever table we draw with, so another preset is another
+  table, for either app. What it has and egui's `Visuals` do not: a window
+  that is see-through or blurs what is behind it
+  (`WindowBackgroundAppearance`; Mica on Windows 11), gradients and patterns
+  as backgrounds, and any corner, border or shadow on any element. On macOS
+  it also sets the title bar light or dark (`App::set_window_appearance`,
+  used here). `gpui-component` has a theme format in JSON and one light and
+  one dark theme built in, but see its size above. None of the extras is
+  used yet.
 - **Ids matter.** GPUI keeps drag state by element id: two resize strips
   with one id moved each other's panel (fixed, and tested).
 - `KeyBinding::new` panics on `secondary-…` (Cmd on macOS, Ctrl elsewhere);
@@ -213,7 +237,7 @@ right after a build, used 0.1–0.3 s in four seconds, not looked into.
    needs a window 760 wide, and cuts the repository's name short there.
 3. Take egui's types out of the four modules above, so both front ends share
    them.
-4. The rest of the screens: settings (shortcuts, fonts), themes and accent,
-   the history of HEAD only.
+4. The rest of the settings (shortcuts and the window that lists them, zoom,
+   fonts, code size) and the history of HEAD only.
 5. The app around the window: tray, single instance, start at sign-in,
    toolbar in the title bar.

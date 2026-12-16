@@ -7,64 +7,15 @@
 //! Which preset is showing is read back from the panel colour, which is
 //! different for every preset, so nothing global is needed.
 //!
-//! Uses egui's colour and style types only.
+//! Uses egui's colour and style types only; the names of the presets are in
+//! `presets.rs`.
 
 use eframe::egui::{Color32, Stroke, Visuals};
 
 use crate::palette::{self, Palette};
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Preset {
-    Light,
-    Paper,
-    Dark,
-    Dim,
-}
+pub use crate::presets::Preset;
 
 impl Preset {
-    pub const ALL: [Preset; 4] = [Preset::Light, Preset::Paper, Preset::Dark, Preset::Dim];
-
-    /// The name in `config.toml`.
-    pub fn key(self) -> &'static str {
-        match self {
-            Preset::Light => "light",
-            Preset::Paper => "paper",
-            Preset::Dark => "dark",
-            Preset::Dim => "dim",
-        }
-    }
-
-    pub fn name(self) -> &'static str {
-        match self {
-            Preset::Light => "Light",
-            Preset::Paper => "Paper",
-            Preset::Dark => "Dark",
-            Preset::Dim => "Dim",
-        }
-    }
-
-    pub fn description(self) -> &'static str {
-        match self {
-            Preset::Light => "Light gray and white",
-            Preset::Paper => "Warm, like paper",
-            Preset::Dark => "Dark gray",
-            Preset::Dim => "Softer blue-gray, less glare",
-        }
-    }
-
-    pub fn is_dark(self) -> bool {
-        matches!(self, Preset::Dark | Preset::Dim)
-    }
-
-    pub fn parse(key: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|p| p.key() == key)
-    }
-
-    /// The presets of one mode, the default first.
-    pub fn of_mode(dark: bool) -> impl Iterator<Item = Preset> {
-        Self::ALL.into_iter().filter(move |p| p.is_dark() == dark)
-    }
-
     /// The preset `visuals` were made from; egui's own theme when none matches.
     pub fn of(visuals: &Visuals) -> Preset {
         Self::of_mode(visuals.dark_mode)

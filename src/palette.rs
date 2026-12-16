@@ -18,6 +18,7 @@ use eframe::egui::{Color32, Visuals};
 
 use crate::diff::ChangeKind;
 use crate::highlight::Token;
+use crate::presets;
 
 pub struct Palette {
     /// Graph lines and dots, picked by lane number.
@@ -187,18 +188,6 @@ impl Palette {
     }
 }
 
-/// The accents offered in the settings menu; others can be written in the config file.
-pub const ACCENTS: [(&str, [u8; 3]); 8] = [
-    ("Blue", [0x2f, 0x6f, 0xd6]),
-    ("Purple", [0x8e, 0x44, 0xad]),
-    ("Pink", [0xe0, 0x45, 0x7b]),
-    ("Red", [0xe0, 0x1b, 0x24]),
-    ("Orange", [0xf5, 0x7c, 0x00]),
-    ("Yellow", [0xe5, 0xb4, 0x00]),
-    ("Green", [0x2e, 0x9e, 0x44]),
-    ("Graphite", [0x8c, 0x8c, 0x8c]),
-];
-
 /// The accent as `0x1rrggbb`, or 0 for none.
 static ACCENT: AtomicU32 = AtomicU32::new(0);
 
@@ -226,44 +215,18 @@ pub fn with_accent(mut visuals: Visuals, accent: [u8; 3]) -> Visuals {
 
 /// WCAG relative luminance of an opaque colour.
 fn luminance(c: Color32) -> f64 {
-    let channel = |v: u8| {
-        let v = v as f64 / 255.0;
-        if v <= 0.03928 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
-    };
-    0.2126 * channel(c.r()) + 0.7152 * channel(c.g()) + 0.0722 * channel(c.b())
+    presets::luminance([c.r(), c.g(), c.b()])
 }
 
-/// `color` mixed with black (to darken) or white (to lighten) until its
-/// luminance is `target`. Darkening keeps the hue exactly; lightening
-/// keeps it and lowers the saturation.
-///
-/// Whole channel steps rarely hit `target` exactly, so the result is the
-/// nearest colour on the far side of it from mid-gray (lighter for a light
-/// colour, darker for a dark one): whatever is drawn on it or around it
-/// keeps at least the contrast `target` gives.
 fn with_luminance(color: Color32, target: f64) -> Color32 {
-    let darken = luminance(color) > target;
-    let toward = if darken { 0.0 } else { 255.0 };
-    let mix = |t: f64| {
-        let channel = |v: u8| (v as f64 + (toward - v as f64) * t).round() as u8;
-        Color32::from_rgb(channel(color.r()), channel(color.g()), channel(color.b()))
-    };
-    // Luminance moves one way as `t` grows, so halve the range; 16 rounds is
-    // below a channel step. `low` stays on the starting side of `target`.
-    let (mut low, mut high) = (0.0, 1.0);
-    for _ in 0..16 {
-        let mid = (low + high) / 2.0;
-        if (luminance(mix(mid)) > target) == darken { low = mid } else { high = mid }
-    }
-    // Mid-gray: the luminance with equal contrast to black and to white.
-    let lighter = target > (1.05f64 * 0.05).sqrt() - 0.05;
-    if lighter == darken { mix(low) } else { mix(high) }
+    let [r, g, b] = presets::with_luminance([color.r(), color.g(), color.b()], target);
+    Color32::from_rgb(r, g, b)
 }
 
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::themes::Preset;
+    use crate::presets::{ACCENTS, Preset};
 
     pub(crate) fn contrast(a: Color32, b: Color32) -> f64 {
         let (la, lb) = (luminance(a), luminance(b));

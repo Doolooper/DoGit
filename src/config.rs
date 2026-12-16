@@ -12,8 +12,8 @@
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use crate::shortcuts::Action;
-use crate::themes::Preset;
+use crate::actions::Action;
+use crate::presets::Preset;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub enum Theme {
@@ -145,7 +145,7 @@ impl Config {
         Self::load_file(file)
     }
 
-    fn load_file(file: PathBuf) -> Self {
+    pub fn load_file(file: PathBuf) -> Self {
         let modified = modified(&file);
         let mut config = match std::fs::read_to_string(&file) {
             Ok(text) => Self::from_text(&text),
@@ -520,7 +520,6 @@ pub fn open_in_editor(file: &Path) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::shortcuts::Keymap;
 
     #[test]
     fn default_file_reads_back_without_problems() {
@@ -530,8 +529,6 @@ mod tests {
             assert_eq!(config.theme, Theme::Dark);
             assert_eq!(config.zoom, 1.0);
             assert_eq!(config.keys.len(), Action::ALL.len());
-            let (_, problems) = Keymap::new(&config.keys, mac);
-            assert!(problems.is_empty(), "{problems:?}");
         }
         let pc = default_text(Theme::System, false);
         assert!(pc.contains("\"Ctrl+Shift+F\"") && !pc.contains("Cmd+B\""));

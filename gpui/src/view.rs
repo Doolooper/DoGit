@@ -19,6 +19,7 @@ use crate::blame_view;
 use crate::branch_picker::{BranchPicker, PickerEvent};
 use crate::changes::{Changes, Committed};
 use crate::commit_menu::{self, CommitEvent, CommitMenu};
+use crate::config::Config;
 use crate::diff::{self, FileChange};
 use crate::diff_view;
 use crate::field::{Changed, Field};
@@ -31,6 +32,7 @@ use crate::parts::{self, EdgeAt, LANE_WIDTH, MAX_GRAPH_LANES};
 use crate::remote_view::{Remote, Synced};
 use crate::repo_picker::{RepoEvent, RepoPicker, Source};
 use crate::search::{self, Query};
+use crate::settings::{self, Closed, Settings};
 use crate::stashes::Stashes;
 use crate::theme::{Theme, color};
 use crate::watch::{self, GitDirs, Poll, RepoWatcher};
@@ -198,6 +200,7 @@ pub struct DoGit {
     repo_picker: Entity<RepoPicker>,
     file_menu: Entity<FileMenu>,
     commit_menu: Entity<CommitMenu>,
+    settings: Entity<Settings>,
     /// Select the commit HEAD is at when the history is read: a checkout moved it.
     to_head: bool,
     selected: Option<Selected>,
@@ -233,13 +236,14 @@ pub struct DoGit {
 impl DoGit {
     /// `repos` reads the list of known repositories. Without a `path` the
     /// window to choose one opens.
-    pub fn new(path: Option<PathBuf>, repos: Source, started: Instant, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(path: Option<PathBuf>, repos: Source, config: Config, started: Instant, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let search_field = cx.new(|cx| Field::new("Summary, author, hash, branch or tag", false, cx));
         cx.subscribe(&search_field, |this, _, _: &Changed, cx| this.search(cx)).detach();
         // Files change while another program has the keyboard.
         cx.observe_window_activation(window, |this, window, cx| {
             if window.is_window_active() {
                 this.refresh_files(cx);
+                this.settings.update(cx, Settings::refresh);
             }
         })
         .detach();
@@ -286,6 +290,10 @@ impl DoGit {
             }
         })
         .detach();
+        let settings = cx.new(|cx| Settings::new(config, cx));
+        cx.subscribe_in(&settings, window, |this, _, _: &Closed, window, cx| this.picker_closed(window, cx)).detach();
+        // Its button has the number of problems.
+        cx.observe(&settings, |_, _, cx| cx.notify()).detach();
         // The toolbar says what it does and did.
         cx.observe(&commit_menu, |_, _, cx| cx.notify()).detach();
         let window_handle = window.window_handle();
@@ -302,6 +310,7 @@ impl DoGit {
             repo_picker,
             file_menu,
             commit_menu,
+            settings,
             window: window_handle,
             to_head: false,
             selected: None,
@@ -699,12 +708,19 @@ impl DoGit {
         self.repo_picker.update(cx, |picker, cx| picker.close(cx));
         self.file_menu.update(cx, |menu, cx| menu.close(cx));
         self.commit_menu.update(cx, |menu, cx| menu.close(cx));
+        self.settings.update(cx, Settings::close);
+    }
+
+    fn open_settings(&mut self, _: &OpenSettings, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_open(cx);
+        self.close_pickers(cx);
+        self.settings.update(cx, |settings, cx| settings.open(window, cx));
     }
 
     /// Take the keyboard back, unless the other window opened in its place.
     fn picker_closed(&self, window: &mut Window, cx: &mut Context<Self>) {
         let open = self.branch_picker.read(cx).is_open() || self.repo_picker.read(cx).is_open() || self.file_menu.read(cx).is_open();
-        if !open && !self.commit_menu.read(cx).is_open() {
+        if !open && !self.commit_menu.read(cx).is_open() && !self.settings.read(cx).is_open() {
             self.focus_mode(window, cx);
         }
     }
@@ -995,6 +1011,7 @@ impl DoGit {
         };
         let changed = self.changes.as_ref().and_then(|changes| changes.read(cx).count()).filter(|&n| n > 0);
         let stashed = self.stashes.as_ref().map(|stashes| stashes.read(cx).count()).filter(|&n| n > 0);
+        let problems = self.settings.read(cx).problems();
         let attention = self.changes.as_ref().is_some_and(|changes| changes.read(cx).needs_attention());
         let tab = |id: &'static str, label: String, mode: Mode, cx: &mut Context<Self>| {
             let (on, hover) = (self.mode == mode, color(theme.hover));
@@ -1057,6 +1074,15 @@ impl DoGit {
             })
             .child(parts::button("search", "Search", true, theme).on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.open_search(&Search, window, cx))))
             .child(parts::button("reload", "Reload", true, theme).on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.reload(&Reload, window, cx))))
+            .child(
+                parts::button("settings", settings::label(problems), true, theme)
+                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.open_settings(&OpenSettings, window, cx)))
+                    .text_size(px(15.0))
+                    .line_height(px(19.0))
+                    .when(problems > 0, |el| el.text_color(color(theme.modified)))
+                    .debug_selector(|| "settings".into())
+                    .tooltip(parts::tip(if problems > 0 { "Settings: the config file has problems".into() } else { "Settings".into() })),
+            )
     }
 
     /// Why the last fetch, pull or push failed, and the last command from the
@@ -1429,6 +1455,7 @@ impl Render for DoGit {
             .on_action(cx.listener(Self::open))
             .on_action(cx.listener(Self::reload))
             .on_action(cx.listener(Self::open_search))
+            .on_action(cx.listener(Self::open_settings))
             .on_action(cx.listener(Self::close_search))
             .on_action(cx.listener(|this, _: &SwitchBranch, window, cx| this.open_branches(None, window, cx)))
             .on_action(cx.listener(|this, _: &ShowHistory, window, cx| this.show_mode(Mode::History, window, cx)))
@@ -1464,6 +1491,7 @@ impl Render for DoGit {
             .child(self.repo_picker.clone())
             .child(self.file_menu.clone())
             .child(self.commit_menu.clone())
+            .child(self.settings.clone())
     }
 }
 
@@ -1474,6 +1502,7 @@ mod tests {
 
     use super::*;
     use crate::changes::Side;
+    use crate::presets::{ACCENTS, Preset};
     use crate::remote_view::Ended;
     use crate::repos::RepoList;
     use crate::stash::StashOp;
@@ -1486,8 +1515,13 @@ mod tests {
 
     /// The window on `repo`, or on none. Never with the user's own list: opening writes to it.
     fn open_window(repo: Option<&Path>, repos: Source, cx: &mut TestAppContext) -> (Entity<DoGit>, VisualTestContext) {
+        open_with(repo, repos, Config::default(), cx)
+    }
+
+    /// Nor with the user's own config: the settings write to it.
+    fn open_with(repo: Option<&Path>, repos: Source, config: Config, cx: &mut TestAppContext) -> (Entity<DoGit>, VisualTestContext) {
         cx.update(init);
-        let (view, cx) = cx.add_window_view(|window, cx| DoGit::new(repo.map(Path::to_path_buf), repos, Instant::now(), window, cx));
+        let (view, cx) = cx.add_window_view(|window, cx| DoGit::new(repo.map(Path::to_path_buf), repos, config, Instant::now(), window, cx));
         cx.simulate_resize(size(px(1280.0), px(800.0)));
         cx.run_until_parked();
         (view, cx.clone())
@@ -3035,6 +3069,84 @@ mod tests {
         assert!(view.read_with(cx, |view, _| matches!(view.state, State::Failed(_))));
     }
 
+    /// What is selected in: light or dark, and which colours.
+    fn colours(view: &Entity<DoGit>, cx: &mut VisualTestContext) -> (u32, u32) {
+        view.update_in(cx, |_, window, cx| (Theme::of(window, cx).panel, Theme::of(window, cx).selection))
+    }
+
+    #[gpui::test]
+    fn settings_change_the_colours_and_the_file(cx: &mut TestAppContext) {
+        let (tmp, repo) = temp_repo();
+        commit_file(&repo, "a.txt", "a\n");
+        let file = tmp.0.join("config.toml");
+        std::fs::write(&file, "# mine\n[general]\ntheme = \"system\"\nzoom = 1.25\n").unwrap();
+        let read = || std::fs::read_to_string(&file).unwrap();
+        let (view, cx) = &mut open_with(Some(&repo), Box::new(RepoList::default), Config::load_file(file.clone()), cx);
+        let settings = view.read_with(cx, |view, _| view.settings.clone());
+        let light = crate::theme::LIGHT.panel;
+        assert_eq!(colours(view, cx).0, light);
+
+        // By keys: dark, with the dim colours; the menu stays open.
+        keys(cx, &cmd(","));
+        assert!(settings.read_with(cx, |settings, _| settings.is_open()));
+        keys(cx, "right right");
+        assert_eq!(colours(view, cx).0, crate::theme::DARK.panel);
+        keys(cx, "down down right right");
+        assert_eq!(colours(view, cx).0, crate::theme::DIM.panel);
+        assert!(read().contains("theme = \"dark\"\n") && read().contains("dark_theme = \"dim\""), "{}", read());
+        // The rest of the file stays.
+        assert!(read().starts_with("# mine\n") && read().contains("zoom = 1.25"), "{}", read());
+
+        // By mouse: a light preset brings the light theme along.
+        press_on("colours-paper", MouseButton::Left, cx);
+        assert_eq!(colours(view, cx), (crate::theme::PAPER.panel, crate::theme::PAPER.selection));
+        // The fourth accent offered, after the theme's own.
+        press_on("accent-4", MouseButton::Left, cx);
+        assert_eq!(ACCENTS[3].0, "Red");
+        assert_ne!(colours(view, cx).1, crate::theme::PAPER.selection);
+        assert!(read().contains("accent = \"#e01b24\""), "{}", read());
+        press_on("accent-0", MouseButton::Left, cx);
+        assert_eq!(colours(view, cx).1, crate::theme::PAPER.selection);
+
+        press_on("theme-System", MouseButton::Left, cx);
+        assert!(read().contains("\ntheme = \"system\""), "{}", read());
+        keys(cx, "escape");
+        assert!(!settings.read_with(cx, |settings, _| settings.is_open()));
+        // The keyboard is back with the history.
+        keys(cx, "down");
+        assert_eq!(selected(view, cx), Some(0));
+    }
+
+    #[gpui::test]
+    fn settings_follow_the_file(cx: &mut TestAppContext) {
+        let (tmp, repo) = temp_repo();
+        let file = tmp.0.join("config.toml");
+        let edit = |text: &str, later: u64| {
+            std::fs::write(&file, text).unwrap();
+            let time = std::time::SystemTime::now() + Duration::from_secs(later);
+            std::fs::File::options().write(true).open(&file).unwrap().set_modified(time).unwrap();
+        };
+        edit("[general]\ntheme = \"dark\"\n", 0);
+        let (view, cx) = &mut open_with(Some(&repo), Box::new(RepoList::default), Config::load_file(file.clone()), cx);
+        let settings = view.read_with(cx, |view, _| view.settings.clone());
+        assert_eq!(colours(view, cx).0, crate::theme::DARK.panel);
+
+        // Edited elsewhere, with a mistake: read when the window comes to the front.
+        edit("[general]\ntheme = \"light\"\nlight_theme = \"paper\"\naccent = \"blau\"\n", 5);
+        cx.deactivate_window();
+        cx.run_until_parked();
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+        assert_eq!(colours(view, cx).0, crate::theme::PAPER.panel);
+        assert_eq!(settings.read_with(cx, |settings, _| settings::label(settings.problems())), "⚙ 1");
+
+        // Edited elsewhere, then changed here before that was read: both stay.
+        edit("[general]\ntheme = \"light\"\nlight_theme = \"paper\"\nzoom = 2.0\n", 10);
+        settings.update(cx, |settings, cx| settings.look(Preset::Dim, Some([1, 2, 3]), cx));
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(text.contains("zoom = 2.0") && text.contains("accent = \"#010203\"") && text.contains("theme = \"dark\""), "{text}");
+    }
+
     /// Draw the screens of the repository at `DOGIT_TEST_REPO` into PNG files in
     /// the folder `DOGIT_SHOTS`, with the system's own text and GPU drawing.
     /// It commits nothing and stages nothing, but fetches.
@@ -3050,7 +3162,7 @@ mod tests {
         let mut cx = gpui::HeadlessAppContext::with_platform(text, Arc::new(()), gpui_platform::current_headless_renderer);
         cx.update(init);
         let window = cx
-            .open_window(size(px(1280.0), px(800.0)), |window, cx| cx.new(|cx| DoGit::new(Some(repo), Box::new(move || RepoList::parse(&known)), Instant::now(), window, cx)))
+            .open_window(size(px(1280.0), px(800.0)), |window, cx| cx.new(|cx| DoGit::new(Some(repo), Box::new(move || RepoList::parse(&known)), Config::default(), Instant::now(), window, cx)))
             .unwrap();
         let view = cx.update(|cx| window.entity(cx).unwrap());
         let window = window.into();
@@ -3063,14 +3175,26 @@ mod tests {
             }
         };
         let letters = |text: &str| text.chars().map(|c| if c == ' ' { "space".into() } else { c.to_string() }).collect::<Vec<_>>().join(" ");
+        let settings = cx.update(|cx| view.read(cx).settings.clone());
         for dark in [false, true] {
-            crate::theme::DRAW_DARK.set(dark);
+            let preset = if dark { Preset::Dark } else { Preset::Light };
+            cx.update(|cx| settings.update(cx, |settings, cx| settings.look(preset, None, cx)));
             let shoot = |cx: &mut gpui::HeadlessAppContext, name: &str| {
                 cx.update_window(window, |_, window, _| window.refresh()).unwrap();
                 cx.run_until_parked();
                 let file = shots.join(format!("{name}-{}.png", if dark { "dark" } else { "light" }));
                 cx.capture_screenshot(window).unwrap().save(file).unwrap();
             };
+            press(&mut cx, &cmd(","));
+            shoot(&mut cx, "settings");
+            for (preset, accent) in [(Preset::Paper, None), (Preset::Dim, None), (Preset::Light, Some(ACCENTS[3].1)), (Preset::Dark, Some(ACCENTS[6].1)), (Preset::Dim, Some([0x12, 0xab, 0xcd]))] {
+                if preset.is_dark() == dark {
+                    cx.update(|cx| settings.update(cx, |settings, cx| settings.look(preset, accent, cx)));
+                    shoot(&mut cx, &format!("settings-{}{}", preset.key(), if accent.is_some() { "-accent" } else { "" }));
+                }
+            }
+            cx.update(|cx| settings.update(cx, |settings, cx| settings.look(if dark { Preset::Dark } else { Preset::Light }, None, cx)));
+            press(&mut cx, "escape");
             let remote = cx.update(|cx| view.read(cx).remote.clone().unwrap());
             cx.update(|cx| remote.update(cx, |remote, cx| remote.pretend(Some("Receiving objects:  45% (1230/2733), 1.20 MiB | 3.10 MiB/s"), cx)));
             shoot(&mut cx, "fetching");

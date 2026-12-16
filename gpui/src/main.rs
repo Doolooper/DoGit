@@ -5,6 +5,9 @@
 
 // The egui app's UI-free modules, unchanged. Only part of them is used here.
 #[allow(dead_code)]
+#[path = "../../src/actions.rs"]
+mod actions;
+#[allow(dead_code)]
 #[path = "../../src/badges.rs"]
 mod badges;
 #[allow(dead_code)]
@@ -13,6 +16,9 @@ mod branches;
 #[allow(dead_code)]
 #[path = "../../src/commit_ops.rs"]
 mod commit_ops;
+#[allow(dead_code)]
+#[path = "../../src/config.rs"]
+mod config;
 #[allow(dead_code)]
 #[path = "../../src/conflicts.rs"]
 mod conflicts;
@@ -40,6 +46,8 @@ mod graph;
 #[allow(dead_code)]
 #[path = "../../src/highlight.rs"]
 mod highlight;
+#[path = "../../src/presets.rs"]
+mod presets;
 #[path = "../../src/remote.rs"]
 mod remote;
 #[allow(dead_code)]
@@ -71,6 +79,7 @@ mod parts;
 mod picker;
 mod remote_view;
 mod repo_picker;
+mod settings;
 mod stashes;
 mod theme;
 mod view;
@@ -79,7 +88,8 @@ use std::path::PathBuf;
 use std::time::Instant;
 
 use gpui::{App, Bounds, Menu, MenuItem, TitlebarOptions, WindowBounds, WindowOptions, prelude::*, px, size};
-use keys::{Fetch, Open, Pull, Push, Quit, Reload, Search, ShowChanges, ShowHistory, ShowStashes, SwitchBranch};
+use config::Config;
+use keys::{Fetch, Open, OpenSettings, Pull, Push, Quit, Reload, Search, ShowChanges, ShowHistory, ShowStashes, SwitchBranch};
 use repos::RepoList;
 use view::DoGit;
 
@@ -93,11 +103,18 @@ fn main() {
         .or_else(|| std::env::current_dir().ok().filter(|dir| gix::discover(dir).is_ok()))
         .map(|path| repos::normalize(&path))
         .or_else(|| RepoList::load().startup());
+    if let Some(dir) = repos::settings_dir() {
+        errlog::init(&dir);
+    }
     gpui_platform::application().run(move |cx: &mut App| {
         keys::init(cx);
         cx.on_action(|_: &Quit, cx| cx.quit());
         cx.set_menus([
-            Menu::new("DoGit").items([MenuItem::action("Quit DoGit", Quit)]),
+            Menu::new("DoGit").items([
+                MenuItem::action("Settings…", OpenSettings),
+                MenuItem::separator(),
+                MenuItem::action("Quit DoGit", Quit),
+            ]),
             Menu::new("Repository").items([
                 MenuItem::action("Open…", Open),
                 MenuItem::action("Switch Branch…", SwitchBranch),
@@ -122,7 +139,7 @@ fn main() {
             titlebar: Some(TitlebarOptions { title: Some("DoGit (GPUI)".into()), ..Default::default() }),
             ..Default::default()
         };
-        cx.open_window(options, move |window, cx| cx.new(|cx| DoGit::new(path, Box::new(RepoList::load), started, window, cx)))
+        cx.open_window(options, move |window, cx| cx.new(|cx| DoGit::new(path, Box::new(RepoList::load), Config::load(), started, window, cx)))
             .detach_and_log_err(cx);
         cx.activate(true);
     });

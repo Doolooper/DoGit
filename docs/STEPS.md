@@ -45,12 +45,14 @@ UI-free modules:
 | `src/picker.rs` | Shared window pieces: key handling, selection movement, highlighted text, scrolling | Yes (egui only) |
 | `src/badge_view.rs` | Painting history badges, marks and the `+N` chip | Yes (egui only) |
 | `src/palette.rs` | The app's own colours per theme preset (graph lanes, change letters, diff rows, badges, code), the accent colour applied to egui's visuals, with contrast tests | No (egui colour types only) |
-| `src/themes.rs` | Theme presets (Light, Paper, Dark, Dim): egui visuals and palette of each, which preset some visuals are, with contrast tests | No (egui colour and style types only) |
+| `src/presets.rs` | Names of the theme presets, the accents offered, and the luminance arithmetic that keeps an accent readable (shared with `gpui/`) | No |
+| `src/themes.rs` | The theme presets' colours: egui visuals and palette of each, which preset some visuals are, with contrast tests | No (egui colour and style types only) |
 | `src/fonts.rs` | Fonts from the config: finding an installed font by name (fontique) or reading a file, checking it as egui will, taking the private-use area out of a UI font, egui's font definitions with the icons and the code size, row heights for taller fonts (tested) | Yes (egui fonts only) |
 | `src/title_bar.rs` | Room the toolbar leaves for the macOS window buttons when it is the title bar (tested) | No |
 | `src/config.rs` | The config file `~/.config/DoGit/config.toml`: created with defaults, a small TOML reader, theme and its presets, accent, zoom, fonts and `[keys]`, rewriting one line on change, reload when it changes | No |
 | `src/icons.rs` | Monochrome icons: the Phosphor glyphs we use, subset at compile time and added as a text-font fallback (by `fonts.rs`) | Yes (egui fonts only) |
-| `src/shortcuts.rs` | The configurable actions and their default keys, parsing `Cmd+Shift+F`, conflicts, exact matching, labels (`⇧⌘F` on macOS, `Ctrl+Shift+F` elsewhere) | No (egui key types only) |
+| `src/actions.rs` | The configurable actions: names in the config, descriptions, where they listen, default keys (shared with `gpui/`) | No |
+| `src/shortcuts.rs` | The keys of the actions: parsing `Cmd+Shift+F`, conflicts, exact matching, labels (`⇧⌘F` on macOS, `Ctrl+Shift+F` elsewhere) | No (egui key types only) |
 | `src/nav.rs` | The fixed list keys (arrows, Page Up/Down, Home/End, Tab): list and folder-tree moves, panes, scrolling a row into view | No (egui key types only) |
 | `src/highlight.rs` | Syntax highlighting: languages by file name, a scanner per line with the state carried between lines (tested) | No |
 | `src/code_view.rs` | Paints one line of code in its highlighting colours | Yes (egui only) |
@@ -1226,7 +1228,7 @@ $env:DOGIT_TEST_REPO = "D:\path\to\repo"; cargo test --release load_real_repo --
 An experiment with GPUI 0.3.0 (history, search, diffs, staging, commits,
 conflicts, stashes, file history and blame, fetch, pull and push, the menus
 of commits and stashes, the branch and repository windows, watching the
-repository) is in `gpui/`; what it measured and what is left are in [GPUI.md](GPUI.md).
+repository, settings, themes and the accent) is in `gpui/`; what it measured and what is left are in [GPUI.md](GPUI.md).
 
 GPUI is retained/immediate hybrid, GPU-rendered, and has few built-in widgets
 (`gpui-component` adds many). The UI-free modules move unchanged; only
