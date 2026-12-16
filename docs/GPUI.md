@@ -3,8 +3,8 @@
 Branch `experiment/gpui`, 2026-12-15. A second front end in `gpui/`, beside
 the egui app, to find out what a move to GPUI costs and gives. The egui app
 works as before, but for two faults in `src/remote.rs` found here (below);
-some of its code moved to new files to be shared (`actions.rs`,
-`presets.rs`).
+some of its code moved to new files, so that the rest can be shared
+(`actions.rs`, `presets.rs`, `dock.rs`).
 
 ```sh
 cargo run --release --manifest-path gpui/Cargo.toml -- /path/to/some/repo
@@ -76,8 +76,7 @@ cargo run --release --manifest-path gpui/Cargo.toml -- /path/to/some/repo
   mouse or arrow keys. The macOS title bar follows. All of it is kept in the
   egui app's `config.toml`, which is read again when the window comes to the
   front and before each change; a number on the gear counts its problems.
-  **Not used yet from that file:** `close_to_tray`. Failed git commands and
-  crashes now go to the same `dogit.log`.
+  Failed git commands and crashes go to the same `dogit.log`.
 - The egui app's 21 shortcuts with its default keys, changed by `[keys]`:
   several keys for an action or none, and different ones for staging and
   unstaging. Plain keys are text while typing. The menu bar, tooltips and the
@@ -102,13 +101,26 @@ cargo run --release --manifest-path gpui/Cargo.toml -- /path/to/some/repo
   other button that is not plain has a tooltip too. A name that is cut off
   (summary, author, path, branch) shows the whole when the mouse rests on it,
   one that fits shows nothing; a badge and `+N` always say their full names.
+- The menu bar icon (macOS) or tray icon (Windows) of the egui app, with its
+  menu: Show DoGit, Open recent, Fetch, Quit. The first time the window is
+  closed, DoGit asks whether to keep running there (Esc keeps the window);
+  the answer is `close_to_tray` in the config, and "When closed" in the
+  settings menu changes it: Ask, Keep running or Quit, where the egui app has
+  a checkbox that cannot go back to asking. While hidden it is not in the
+  Dock; Finder, Spotlight and the Dock bring it back.
+- Single instance: a later launch hands its repository to the running copy,
+  which comes forward and opens it (not during a fetch, pull or push, and not
+  if it is open already). For a folder without a repository, the repository
+  window opens and says so. **The two apps do not answer each other**: this
+  one has its `instance.txt` in the folder `gpui/` of the settings, so both
+  can run side by side while they are compared. A full move would drop that.
 - Arrow keys, Page Up/Down, Home/End; panels that resize; scrollbars.
 
 `gpui/` is a crate of its own, so its dependencies and lock file stay out of
-the app's. It compiles twenty-three UI-free modules straight from `src/` with
+the app's. It compiles twenty-five UI-free modules straight from `src/` with
 `#[path]`: `actions`, `badges`, `branches`, `commit_ops`, `config`,
-`conflicts`, `diff`, `errlog`, `file_history`, `file_tree`, `fuzzy`, `git`, `graph`, `highlight`,
-`key_names`, `presets`, `remote`, `repos`, `search`, `shortcuts`, `stash`, `watch`, `worktree`.
+`conflicts`, `diff`, `errlog`, `file_history`, `file_tree`, `fuzzy`, `git`, `graph`, `highlight`, `instance`,
+`key_names`, `presets`, `remote`, `repos`, `search`, `shortcuts`, `stash`, `tray`, `watch`, `worktree`.
 
 Both apps keep the list of repositories in the same `repos.txt`. This one
 reads it again before each change; the egui app only reads it at start, so if
@@ -136,6 +148,7 @@ both run, what the egui app writes last wins.
 | `gpui/src/edit.rs` | A text field's text: cursor, selection, undo, input method offsets (UI-free) |
 | `gpui/src/field.rs` | The text field, one line or several |
 | `gpui/src/parts.rs` | A row's graph, badges, marked and highlighted text, text that is cut off, icons, buttons, dialogs, menus, tooltips, resize strips, the scrollbar |
+| `gpui/src/closing.rs` | What closing the window does: the question, hiding and showing; the tray's icon as pixels |
 | `gpui/src/settings.rs` | The config: applying it, and the settings menu |
 | `gpui/src/shortcut_list.rs` | The Keyboard shortcuts window |
 | `gpui/src/theme.rs` | The colours of the four presets, the accent, and which are shown; contrast tests |
@@ -150,7 +163,7 @@ Stashes mode and everything added after it; the binary is with all of it.
 
 | | GPUI | egui |
 |---|---|---|
-| Binary | 7,229,392 bytes | 6,575,520 bytes |
+| Binary | 7,467,744 bytes | 6,575,520 bytes |
 | Binary, bare window only | 4,572,592 bytes | 4,111,504 bytes |
 | Memory, bare window (one run) | 69 MB | 74 MB |
 | Memory, small repository | 63–71 MB | 110–140 MB |
@@ -159,7 +172,7 @@ Stashes mode and everything added after it; the binary is with all of it.
 | Launch to window on screen, large | 300–358 ms | 321–339 ms |
 | CPU time, first 5 s, large | 2.03–2.09 s | 2.19–2.21 s |
 | CPU time while idle | none | none |
-| Crates, macOS / Windows / Linux | 351 / 330 / 505 | 259 / 247 / 333 |
+| Crates, macOS / Windows / Linux | 355 / 335 / 506 | 259 / 247 / 333 |
 
 Read the first rows with care: **the GPUI build has only part of the
 features**, so its binary, memory and CPU time will grow. The bare windows
@@ -174,7 +187,9 @@ stashes 49,888; none of them a new crate. Watching the repository added
 crates on macOS). Settings, themes and the accent added 66,480; shortcuts, zoom and
 fonts 82,976, with no new crate. Icons and tooltips added 49,568 (they cost
 the egui app 2,688, which had an icon font already), and the current branch
-alone 16,576. The GPUI build is now the larger one, with
+alone 16,576. The tray, closing to it and single instance added 238,352, with
+four new crates on macOS (`tray-icon`, `muda`, `dpi`, `keyboard-types`); they
+cost the egui app 171,840 (steps 12 and 13). The GPUI build is now the larger one, with
 fewer features.
 
 Fonts from the config, on this repository, five runs each: the window is on
@@ -185,6 +200,11 @@ built-in font.
 
 The current branch alone takes 37–39 ms to work out in a generated repository
 of 249,995 commits, 166,747 of them on it, beside the UI thread.
+
+With the tray, on a repository of one commit, three runs each: the window is
+on screen after 301–322 ms and takes 62 MB, against 289–617 ms and 109 MB for
+the egui app. A later launch hands over and exits in 11 ms. Hidden in the
+menu bar, DoGit took 0.02 s of CPU in 10 s.
 
 Watching, with the release build: nothing is read or drawn while nothing
 changes (0.01 s of CPU in 15 s). 30 commits made at once are one reload. In
@@ -272,6 +292,18 @@ right after a build, used 0.1–0.3 s in four seconds, not looked into.
   the branch tree only there. Of two bindings equally deep, the one added
   later wins.
 
+- **Hiding is for the whole app.** GPUI has no call to hide one window, only
+  `cx.hide()`, which its Windows part leaves out. On macOS that and
+  `set_activation_policy` (leaving the Dock) are enough, and
+  `Application::on_reopen` replaces the method that the egui app adds to
+  winit's delegate by hand. On Windows `closing.rs` calls `ShowWindowAsync`
+  itself.
+- **`tray-icon` works beside GPUI's event loop** on macOS. Made in `run`'s
+  callback, its clicks come on other threads and wake the window over a
+  channel. `tray.rs` is shared, now that it takes what to wake and how to read
+  a PNG as arguments (the egui binary stayed at 6,575,520 bytes).
+- **A covered window is not redrawn** on macOS until it shows again, so a
+  picture of it can be out of date while the app is right.
 - **Tests allow no other threads.** GPUI's test runner fails a test that is
   woken from a thread of its own, as the watcher's is. The window's side of it
   (`DoGit::follow`) takes what it waits for as arguments, so the tests bring
@@ -287,7 +319,10 @@ right after a build, used 0.1–0.3 s in four seconds, not looked into.
 - Screen readers.
 - Fetch, pull and push with a real server and credentials: the tests use
   local repositories.
-- `tray-icon` beside GPUI's event loop.
+- The tray's Open recent and Fetch by hand (Quit was used; their code has the
+  same way in as a later launch, which was tried). Hiding the window, its
+  return and the tray on Windows, where nothing was compiled.
+- Closing the window while it is in full screen.
 - The shortcuts with a real keyboard, above all symbols on layouts other than
   US: the tests send the keys as GPUI would name them.
 
@@ -296,5 +331,4 @@ right after a build, used 0.1–0.3 s in four seconds, not looked into.
 1. Compile on Windows and Linux in CI, before anything else is ported.
 2. Take egui's types out of the three modules above, so both front ends share
    them.
-3. The app around the window: tray, single instance, start at sign-in,
-   toolbar in the title bar.
+3. The app around the window: start at sign-in, toolbar in the title bar.

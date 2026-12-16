@@ -39,6 +39,7 @@ use crate::stash_view::StashView;
 use crate::presets::{self, Preset};
 use crate::shortcuts::{Action, Keymap, Scope};
 use crate::tray::{self, Tray, TrayCommand};
+use crate::dock;
 use crate::watch::{self, GitDirs, RepoWatcher};
 use crate::worktree_view::{Event, WorktreeView};
 
@@ -367,7 +368,11 @@ pub struct DoGitApp {
 impl DoGitApp {
     /// Opens `initial_path`, else the last repository used, else shows the repository window.
     pub fn new(ctx: &egui::Context, config: Config, fonts: fonts::Loading, initial_path: Option<PathBuf>, instance: Option<Listener>, hidden: bool) -> Self {
-        tray::watch_reopen(ctx);
+        dock::watch_reopen(ctx);
+        let tray_wake = {
+            let ctx = ctx.clone();
+            move || ctx.request_repaint()
+        };
         let wake = ctx.clone();
         let requests = instance.as_ref().and_then(|l| l.serve(move || wake.request_repaint()));
         let (keymap, key_problems) = Keymap::new(&config.keys, cfg!(target_os = "macos"));
@@ -418,7 +423,7 @@ impl DoGitApp {
             details_view: ListView::default(),
             show_shortcuts: false,
             pending_nav: Default::default(),
-            tray: Tray::new(ctx),
+            tray: Tray::new(tray_wake, decode_png),
             hidden: false,
             start_hidden_frames: 0,
             quitting: false,
@@ -1663,7 +1668,7 @@ impl DoGitApp {
 
     fn show_window(&mut self, ctx: &egui::Context) {
         if std::mem::take(&mut self.hidden) {
-            tray::set_in_dock(true);
+            dock::set_in_dock(true);
         }
         ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
         ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
@@ -1672,7 +1677,7 @@ impl DoGitApp {
 
     fn hide_window(&mut self, ctx: &egui::Context) {
         ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
-        tray::set_in_dock(false);
+        dock::set_in_dock(false);
         self.hidden = true;
     }
 
@@ -2219,7 +2224,7 @@ impl eframe::App for DoGitApp {
         self.tray_commands(ctx);
         self.launch_requests(ctx);
         // macOS: opened again from Finder or the Dock while hidden in the menu bar.
-        if tray::take_reopen() && self.hidden {
+        if dock::take_reopen() && self.hidden {
             self.show_window(ctx);
         }
     }
@@ -2420,6 +2425,12 @@ fn title_bar(ui: &mut egui::Ui) -> Option<crate::title_bar::Room> {
 fn fill_panel(ui: &mut egui::Ui) {
     let full = ui.max_rect();
     ui.expand_to_include_rect(full);
+}
+
+/// For the tray's icon.
+fn decode_png(png: &[u8]) -> Option<(Vec<u8>, u32, u32)> {
+    let image = eframe::icon_data::from_png_bytes(png).ok()?;
+    Some((image.rgba, image.width, image.height))
 }
 
 /// Theme, its light and dark presets, accent and zoom from the config.

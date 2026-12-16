@@ -16,6 +16,7 @@ use crate::picker::{self, ROW};
 use crate::repos::{self, RepoList};
 use crate::shortcuts;
 use crate::theme::{Theme, color};
+use crate::tray;
 
 pub enum RepoEvent {
     /// The window closed; the keyboard is free.
@@ -218,6 +219,28 @@ impl RepoPicker {
     fn step(&mut self, by: isize, cx: &mut Context<Self>) {
         if let Some(row) = self.open.as_ref().and_then(|open| open.step(open.selected(), by)) {
             self.select(row, cx);
+        }
+    }
+
+    /// The repositories for the tray's menu.
+    pub fn known(&self) -> Vec<PathBuf> {
+        let list = (self.source)();
+        tray::recent_entries(&list.pinned, &list.recent)
+    }
+
+    /// Open the repository that `folder` is in, asked for outside the window.
+    /// When there is none, this window opens and says so.
+    pub fn open_from_outside(&mut self, folder: &Path, current: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+        match repo_root(folder) {
+            Ok(root) if current.as_deref().is_some_and(|current| repos::same_path(current, &root)) => {}
+            Ok(root) => {
+                self.close(cx);
+                cx.emit(RepoEvent::Open(root));
+            }
+            Err(_) => {
+                self.open(current, window, cx);
+                self.open_folder(folder, cx);
+            }
         }
     }
 

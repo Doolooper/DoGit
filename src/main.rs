@@ -14,6 +14,7 @@ mod branches;
 mod code_view;
 mod commit_ops;
 mod diff;
+mod dock;
 mod errlog;
 mod file_history;
 mod highlight;

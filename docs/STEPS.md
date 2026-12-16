@@ -70,7 +70,8 @@ UI-free modules:
 | `src/watch.rs` | Watches `.git` (notify): which changed paths mean history or status, waiting for quiet (tested) | No |
 | `src/instance.rs` | Single instance: hands a later launch's repository to the running copy over a localhost socket (tested) | No |
 | `src/autostart.rs` | Start at sign-in: macOS LaunchAgent, Windows Run value via `reg.exe`; their text formats (tested) | No |
-| `src/tray.rs` | Tray / menu bar icon and menu (Windows, macOS): menu entries and ids (tested), events to the app, leaving the Dock while hidden on macOS | Platform only (no egui drawing) |
+| `src/tray.rs` | Tray / menu bar icon and menu (Windows, macOS): menu entries and ids (tested), events to the app; shared with the GPUI experiment | No |
+| `src/dock.rs` | macOS: leaving the Dock while hidden, and being opened again from there | Platform only (egui only to wake it) |
 | `src/branch_picker.rs` | The branch window (Ctrl+B) | Yes (egui only) |
 | `src/repo_picker.rs` | The repository window (Ctrl+O), folder picker | Yes (egui only) |
 | `src/main.rs` | Window setup and icon; the repository argument and `--hidden`; handing off to a running copy; on macOS, the toolbar in the title bar and starting out of the Dock when hidden | Yes (eframe only) |
@@ -506,7 +507,7 @@ UI work (steps 23–25) is closed for now.
     Then, macOS reopen: opening DoGit again from Finder, Spotlight or the
     Dock while it is hidden in the menu bar did nothing, because macOS
     sends the running app a "reopen" event (not a second launch) and
-    winit does not pass it on. `tray::watch_reopen` adds
+    winit does not pass it on. `dock::watch_reopen` adds
     `applicationShouldHandleReopen:hasVisibleWindows:` to winit's app
     delegate class at startup (with `class_addMethod`, then sets the
     delegate again so AppKit sees it); the handler sets a flag and wakes
@@ -1236,7 +1237,7 @@ An experiment with GPUI 0.3.0 (history, search, diffs, staging, commits,
 conflicts, stashes, file history and blame, fetch, pull and push, the menus
 of commits and stashes, the branch and repository windows, watching the
 repository, settings, themes and the accent, custom shortcuts, zoom and fonts,
-toolbar icons and tooltips, the current branch only) is in `gpui/`; what it measured and what is left are in [GPUI.md](GPUI.md).
+toolbar icons and tooltips, the current branch only, the tray and single instance) is in `gpui/`; what it measured and what is left are in [GPUI.md](GPUI.md).
 
 GPUI is retained/immediate hybrid, GPU-rendered, and has few built-in widgets
 (`gpui-component` adds many). The UI-free modules move unchanged; only

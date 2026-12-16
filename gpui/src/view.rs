@@ -6,6 +6,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
 use gix::ObjectId;
@@ -18,6 +19,7 @@ use crate::badges::{BadgeRules, RowBadges};
 use crate::blame_view;
 use crate::branch_picker::{BranchPicker, PickerEvent};
 use crate::changes::{Changes, Committed};
+use crate::closing::{self, Closing};
 use crate::commit_menu::{self, CommitEvent, CommitMenu};
 use crate::config::Config;
 use crate::diff::{self, FileChange};
@@ -28,10 +30,12 @@ use crate::file_menu::{Ask, FileMenu, MenuEvent, Target};
 use crate::git::{self, CommitText, RepoData};
 use crate::graph::{self, Graph};
 use crate::icons::{self, Icon};
+use crate::instance::Request;
 use crate::keys::{self, *};
 use crate::look::{self, pt};
 use crate::parts::{self, EdgeAt, LANE_WIDTH, MAX_GRAPH_LANES};
 use crate::remote_view::{Remote, Synced};
+use crate::repos;
 use crate::repo_picker::{RepoEvent, RepoPicker, Source};
 use crate::search::{self, Query};
 use crate::settings::{self, Settings, SettingsEvent};
@@ -39,6 +43,7 @@ use crate::shortcut_list::{Closed, ShortcutList};
 use crate::shortcuts::{self, Action};
 use crate::stashes::Stashes;
 use crate::theme::{Theme, color};
+use crate::tray::{Tray, TrayCommand};
 use crate::watch::{self, GitDirs, Poll, RepoWatcher};
 
 const ROW: f32 = 24.0;
@@ -222,6 +227,11 @@ pub struct DoGit {
     commit_menu: Entity<CommitMenu>,
     settings: Entity<Settings>,
     shortcuts: Entity<ShortcutList>,
+    closing: Entity<Closing>,
+    /// The icon in the menu bar or tray, where there is one.
+    tray: Option<Tray>,
+    /// Waits for clicks there and for later launches.
+    serving: Task<()>,
     /// Select the commit HEAD is at when the history is read: a checkout moved it.
     to_head: bool,
     /// "Current branch only"; `Loaded::line` follows when it is worked out.
@@ -324,6 +334,18 @@ impl DoGit {
         .detach();
         let shortcuts = cx.new(|cx| ShortcutList::new(settings.clone(), cx));
         cx.subscribe_in(&shortcuts, window, |this, _, _: &Closed, window, cx| this.picker_closed(window, cx)).detach();
+        let closing = cx.new(|cx| Closing::new(settings.clone(), cx));
+        cx.subscribe_in(&closing, window, |this, _, closing::Closed(before): &closing::Closed, window, cx| match before {
+            Some(before) => before.focus(window, cx),
+            None => this.focus_mode(window, cx),
+        })
+        .detach();
+        let view = cx.weak_entity();
+        window.on_window_should_close(cx, move |window, cx| {
+            view.update(cx, |this, cx| this.closing.update(cx, |closing, cx| closing.may_close(window, cx))).unwrap_or(true)
+        });
+        // The tray's menu has the list.
+        cx.observe(&repo_picker, |this, _, cx| this.update_tray(cx)).detach();
         // Its button has the number of problems.
         cx.observe(&settings, |_, _, cx| cx.notify()).detach();
         // The toolbar says what it does and did.
@@ -344,6 +366,9 @@ impl DoGit {
             commit_menu,
             settings,
             shortcuts,
+            closing,
+            tray: None,
+            serving: Task::ready(()),
             window: window_handle,
             to_head: false,
             head_only: false,
@@ -377,6 +402,69 @@ impl DoGit {
             None => this.open(&Open, window, cx),
         }
         this
+    }
+
+    /// Take on the tray and what later launches ask; `woken` tells when there is something.
+    pub fn serve(&mut self, tray: Option<Tray>, requests: Option<Receiver<Request>>, woken: async_channel::Receiver<()>, window: &mut Window, cx: &mut Context<Self>) {
+        self.closing.update(cx, |closing, cx| closing.set_tray(tray.is_some(), cx));
+        self.tray = tray;
+        self.update_tray(cx);
+        self.serving = cx.spawn_in(window, async move |this, cx| {
+            while woken.recv().await.is_ok() {
+                let looked = this.update_in(cx, |this, window, cx| {
+                    let mut asked = this.tray.as_mut().map_or(Vec::new(), Tray::poll);
+                    asked.extend(requests.iter().flat_map(Receiver::try_iter).map(|request| match request {
+                        Request::Show => TrayCommand::Show,
+                        Request::Open(path) => TrayCommand::Open(path),
+                    }));
+                    for command in asked {
+                        this.asked_outside(command, window, cx);
+                    }
+                });
+                if looked.is_err() {
+                    return;
+                }
+            }
+        });
+    }
+
+    /// The menu of the tray, or a later launch, wants something.
+    fn asked_outside(&mut self, command: TrayCommand, window: &mut Window, cx: &mut Context<Self>) {
+        match command {
+            TrayCommand::Show => self.come_forward(window, cx),
+            TrayCommand::Open(path) => {
+                self.come_forward(window, cx);
+                // As its button in the toolbar, not during a fetch, pull or push.
+                if !self.is_syncing(cx) {
+                    let current = self.path().map(Path::to_path_buf);
+                    self.repo_picker.update(cx, |picker, cx| picker.open_from_outside(&path, current, window, cx));
+                }
+            }
+            TrayCommand::Fetch => self.with_remote(cx, Remote::fetch),
+            TrayCommand::Quit => cx.quit(),
+        }
+    }
+
+    /// Show the window, from the tray or behind others.
+    pub fn come_forward(&self, window: &mut Window, cx: &mut Context<Self>) {
+        self.closing.update(cx, |closing, cx| closing.show(window, cx));
+    }
+
+    /// The repository shown or being read.
+    fn path(&self) -> Option<&Path> {
+        match &self.state {
+            State::Ready(loaded) => Some(&loaded.repo.path),
+            State::Loading(path) => Some(path),
+            State::Empty | State::Failed(_) => None,
+        }
+    }
+
+    fn update_tray(&mut self, cx: &mut Context<Self>) {
+        let name = self.path().map_or("DoGit".into(), |path| format!("DoGit · {}", repos::display_name(path)));
+        if let Some(tray) = &mut self.tray {
+            tray.set_repos(self.repo_picker.read(cx).known());
+            tray.set_tooltip(&name);
+        }
     }
 
     fn timing(&self, what: &str) {
@@ -494,6 +582,7 @@ impl DoGit {
         }
         let no_line = loaded.line.is_none();
         self.state = State::Ready(Box::new(loaded));
+        self.update_tray(cx);
         self.lining = Task::ready(());
         self.keep_place(place, cx);
         match (&mut self.selected, commit) {
@@ -1124,11 +1213,7 @@ impl DoGit {
     fn toolbar(&self, theme: &'static Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let name_of = |path: &Path| path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned();
         let mut branch = None;
-        let path = match &self.state {
-            State::Ready(loaded) => Some(&loaded.repo.path),
-            State::Loading(path) => Some(path),
-            State::Empty | State::Failed(_) => None,
-        };
+        let path = self.path();
         let repository_tip = keys::tip(if path.is_some() { "Switch repository" } else { "Open a repository" }, Action::OpenRepo, cx);
         let repository_tip = path.map_or(repository_tip.clone(), |path| format!("{}\n{repository_tip}", path.display()));
         let (name, detail) = match &self.state {
@@ -1694,6 +1779,8 @@ impl Render for DoGit {
             .child(self.commit_menu.clone())
             .child(self.settings.clone())
             .child(self.shortcuts.clone())
+            // Over the others, which stay open.
+            .child(self.closing.clone())
     }
 }
 
@@ -1704,6 +1791,7 @@ mod tests {
 
     use super::*;
     use crate::changes::Side;
+    use crate::config::CloseToTray;
     use crate::presets::{ACCENTS, Preset};
     use crate::remote_view::Ended;
     use crate::repos::RepoList;
@@ -3694,6 +3782,113 @@ mod tests {
     }
 
     #[gpui::test]
+    fn closing_asks_once_then_hides_or_quits(cx: &mut TestAppContext) {
+        let (tmp, repo) = sixty();
+        let file = tmp.0.join("config.toml");
+        std::fs::write(&file, "").unwrap();
+        let (view, cx) = &mut open_with(Some(&repo), Box::new(RepoList::default), Config::load_file(file.clone()), cx);
+        let closing = view.read_with(cx, |view, _| view.closing.clone());
+        let now = |cx: &mut VisualTestContext| closing.read_with(cx, |closing, _| (closing.is_asking(), closing.is_hidden()));
+        let saved = || Config::load_file(file.clone()).close_to_tray;
+        let come_back = |cx: &mut VisualTestContext| view.update_in(cx, |view, window, cx| view.come_forward(window, cx));
+        // Without a tray, nothing could bring it back.
+        assert!(cx.simulate_close());
+        keys(cx, &cmd(","));
+        assert!(cx.debug_bounds("closing-Quit").is_none());
+        keys(cx, "escape");
+        closing.update(cx, |closing, cx| closing.set_tray(true, cx));
+
+        // Esc keeps the window, and the keyboard goes back to what had it: here the search field.
+        keys(cx, &cmd("f"));
+        assert!(!cx.simulate_close());
+        cx.run_until_parked();
+        assert_eq!(now(cx), (true, false));
+        // Asked again while it asks, it still knows where the keyboard was.
+        assert!(!cx.simulate_close());
+        keys(cx, "escape");
+        assert_eq!(now(cx), (false, false));
+        assert_eq!(saved(), CloseToTray::Ask);
+        keys(cx, "x");
+        assert_eq!(view.read_with(cx, |view, cx| view.search_field.read(cx).text().to_string()), "x");
+
+        assert!(!cx.simulate_close());
+        cx.run_until_parked();
+        press_on("keep-running", MouseButton::Left, cx);
+        assert_eq!(now(cx), (false, true));
+        assert_eq!(saved(), CloseToTray::Yes);
+        come_back(cx);
+        assert_eq!(now(cx), (false, false));
+        // Not asked again.
+        assert!(!cx.simulate_close());
+        assert_eq!(now(cx), (false, true));
+        come_back(cx);
+
+        // The settings menu has it, by mouse and keys, and another app may change the file.
+        keys(cx, &cmd(","));
+        press_on("closing-Quit", MouseButton::Left, cx);
+        assert_eq!(saved(), CloseToTray::No);
+        keys(cx, "down down down down left left");
+        assert_eq!(saved(), CloseToTray::Ask);
+        keys(cx, "right right right escape");
+        assert_eq!(saved(), CloseToTray::No);
+        assert!(cx.simulate_close());
+        std::fs::write(&file, "[general]\nclose_to_tray = true # changed elsewhere\n").unwrap();
+        assert!(!cx.simulate_close());
+        assert_eq!(now(cx), (false, true));
+    }
+
+    #[gpui::test]
+    fn later_launches_show_the_window_and_open_their_repository(cx: &mut TestAppContext) {
+        let (_tmp, repo) = sixty();
+        let (_other_tmp, other) = temp_repo();
+        std::fs::create_dir(other.join("sub")).unwrap();
+        let (view, cx) = &mut open(&repo, cx);
+        let (ask, requests) = std::sync::mpsc::channel();
+        let (wake, woken) = async_channel::bounded(1);
+        view.update_in(cx, |view, window, cx| view.serve(None, Some(requests), woken, window, cx));
+        let closing = view.read_with(cx, |view, _| view.closing.clone());
+        let ask = |request: Request, cx: &mut VisualTestContext| {
+            ask.send(request).unwrap();
+            let _ = wake.try_send(());
+            cx.run_until_parked();
+        };
+        let path = |cx: &mut VisualTestContext| view.read_with(cx, |view, _| view.path().map(Path::to_path_buf));
+        let hide = |cx: &mut VisualTestContext| {
+            closing.update(cx, |closing, cx| closing.set_tray(true, cx));
+            view.read_with(cx, |view, _| view.settings.clone()).update(cx, |settings, cx| settings.set_close_to_tray(CloseToTray::Yes, cx));
+            assert!(!cx.simulate_close());
+        };
+        let hidden = |cx: &mut VisualTestContext| closing.read_with(cx, |closing, _| closing.is_hidden());
+
+        hide(cx);
+        assert!(hidden(cx));
+        ask(Request::Show, cx);
+        assert!(!hidden(cx));
+        assert_eq!(path(cx).unwrap(), repo);
+        // The one that is open stays as it is.
+        keys(cx, "home down");
+        hide(cx);
+        ask(Request::Open(repo.clone()), cx);
+        assert!(!hidden(cx));
+        assert_eq!(selected(view, cx), Some(1));
+        // From a folder inside, as in the repository window.
+        ask(Request::Open(other.join("sub")), cx);
+        assert_eq!(path(cx).unwrap(), other);
+        // Not while a fetch runs.
+        let remote = view.read_with(cx, |view, _| view.remote.clone().unwrap());
+        remote.update(cx, |remote, cx| remote.pretend(Some("Fetching"), cx));
+        let before = path(cx);
+        ask(Request::Open(repo.clone()), cx);
+        assert_eq!(path(cx), before);
+        remote.update(cx, |remote, cx| remote.pretend(None, cx));
+        // No repository: the window to choose one says so.
+        let empty = temp_dir();
+        ask(Request::Open(empty.0.clone()), cx);
+        assert_eq!(path(cx), before);
+        assert!(view.read_with(cx, |view, cx| view.repo_picker.read(cx).is_open()));
+    }
+
+    #[gpui::test]
     fn settings_follow_the_file(cx: &mut TestAppContext) {
         let (tmp, repo) = temp_repo();
         let file = tmp.0.join("config.toml");
@@ -3760,6 +3955,11 @@ mod tests {
                 let file = shots.join(format!("{name}-{}.png", if dark { "dark" } else { "light" }));
                 cx.capture_screenshot(window).unwrap().save(file).unwrap();
             };
+            let closing = cx.update(|cx| view.read(cx).closing.clone());
+            cx.update(|cx| closing.update(cx, |closing, cx| closing.set_tray(true, cx)));
+            cx.update_window(window, |_, window, cx| closing.update(cx, |closing, cx| closing.may_close(window, cx))).unwrap();
+            shoot(&mut cx, "closing");
+            press(&mut cx, "escape");
             press(&mut cx, &cmd(","));
             shoot(&mut cx, "settings");
             for (preset, accent) in [(Preset::Paper, None), (Preset::Dim, None), (Preset::Light, Some(ACCENTS[3].1)), (Preset::Dark, Some(ACCENTS[6].1)), (Preset::Dim, Some([0x12, 0xab, 0xcd]))] {

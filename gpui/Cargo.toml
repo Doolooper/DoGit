@@ -24,6 +24,17 @@ async-channel = { version = "2.5", default-features = false }
 # The version GPUI itself uses: cursor steps over whole characters.
 unicode-segmentation = "1"
 
+# Tray / menu bar icon, as in the egui app (`src/tray.rs`). `png` reads its
+# picture; tray-icon and GPUI have it already.
+[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
+tray-icon = { version = "0.28.0", default-features = false }
+png = "0.18"
+
+# Hiding one window: GPUI can only hide the whole app, and only on macOS.
+# GPUI has this crate too.
+[target.'cfg(windows)'.dependencies]
+raw-window-handle = "0.6"
+
 [target.'cfg(target_os = "linux")'.dependencies]
 gpui_platform = { version = "0.3.0", default-features = false, features = ["x11", "wayland"] }
 

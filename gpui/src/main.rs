@@ -46,6 +46,8 @@ mod graph;
 #[allow(dead_code)]
 #[path = "../../src/highlight.rs"]
 mod highlight;
+#[path = "../../src/instance.rs"]
+mod instance;
 #[allow(dead_code)]
 #[path = "../../src/key_names.rs"]
 mod key_names;
@@ -66,6 +68,8 @@ mod shortcuts;
 #[allow(dead_code)]
 #[path = "../../src/stash.rs"]
 mod stash;
+#[path = "../../src/tray.rs"]
+mod tray;
 #[allow(dead_code)]
 #[path = "../../src/watch.rs"]
 mod watch;
@@ -76,6 +80,7 @@ mod worktree;
 mod blame_view;
 mod branch_picker;
 mod changes;
+mod closing;
 mod commit_menu;
 mod diff_view;
 mod edit;
@@ -100,8 +105,10 @@ use std::time::Instant;
 
 use gpui::{App, Bounds, TitlebarOptions, WindowBounds, WindowOptions, prelude::*, px, size};
 use config::Config;
+use instance::{Request, Start};
 use keys::Quit;
 use repos::RepoList;
+use tray::Tray;
 use view::DoGit;
 
 fn main() {
@@ -112,12 +119,42 @@ fn main() {
         .nth(1)
         .map(PathBuf::from)
         .or_else(|| std::env::current_dir().ok().filter(|dir| gix::discover(dir).is_ok()))
-        .map(|path| repos::normalize(&path))
-        .or_else(|| RepoList::load().startup());
+        .map(|path| repos::normalize(&path));
+    // One at a time: a running one opens the repository, or just comes
+    // forward, and this launch ends here. The egui app is not asked: it has a
+    // file of its own, one folder up.
+    let request = path.clone().map_or(Request::Show, Request::Open);
+    let mut listener = match repos::settings_dir().map(|dir| instance::start(&dir.join("gpui"), &request)) {
+        Some(Start::Handed) => return,
+        Some(Start::First(listener)) => listener,
+        None => None,
+    };
+    let path = path.or_else(|| RepoList::load().startup());
     if let Some(dir) = repos::settings_dir() {
         errlog::init(&dir);
     }
-    gpui_platform::application().run(move |cx: &mut App| {
+    let app = gpui_platform::application();
+    // macOS: opened again from Finder, Spotlight or the Dock while no window shows.
+    app.on_reopen(|cx| {
+        if let Some(window) = cx.windows().first().and_then(|window| window.downcast::<DoGit>()) {
+            window.update(cx, |view, window, cx| view.come_forward(window, cx)).ok();
+        }
+    });
+    app.run(move |cx: &mut App| {
+        // Clicks in the tray's menu and later launches come on threads of their own.
+        let (wake, woken) = async_channel::bounded(1);
+        // When it is full, the window has yet to look.
+        let wake = move || {
+            let _ = wake.try_send(());
+        };
+        let requests = listener.as_ref().and_then(|listener| listener.serve(wake.clone()));
+        let tray = Tray::new(wake, closing::decode_png);
+        // Dropped, it removes its file. The process ends without coming back here.
+        cx.on_app_quit(move |_| {
+            listener.take();
+            async {}
+        })
+        .detach();
         cx.on_action(|_: &Quit, cx| cx.quit());
         cx.on_window_closed(|cx, _| cx.quit()).detach();
         let options = WindowOptions {
@@ -126,8 +163,12 @@ fn main() {
             titlebar: Some(TitlebarOptions { title: Some("DoGit (GPUI)".into()), ..Default::default() }),
             ..Default::default()
         };
-        cx.open_window(options, move |window, cx| cx.new(|cx| DoGit::new(path, Box::new(RepoList::load), Config::load(), started, window, cx)))
-            .detach_and_log_err(cx);
+        cx.open_window(options, move |window, cx| {
+            let view = cx.new(|cx| DoGit::new(path, Box::new(RepoList::load), Config::load(), started, window, cx));
+            view.update(cx, |view, cx| view.serve(tray, requests, woken, window, cx));
+            view
+        })
+        .detach_and_log_err(cx);
         cx.activate(true);
     });
 }

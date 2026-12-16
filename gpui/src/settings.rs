@@ -7,7 +7,7 @@ use std::path::Path;
 
 use gpui::{ClickEvent, Context, Div, EventEmitter, FocusHandle, MouseDownEvent, Task, Window, div, point, prelude::*};
 
-use crate::config::{self, Config};
+use crate::config::{self, CloseToTray, Config};
 use crate::errlog;
 use crate::fonts;
 use crate::keys::{self, Cancel, Collapse, Confirm, Down, Expand, Up};
@@ -16,6 +16,7 @@ use crate::parts;
 use crate::presets::{ACCENTS, Preset};
 use crate::shortcuts::Action;
 use crate::theme::{self, Theme, color};
+use crate::tray;
 
 pub enum SettingsEvent {
     /// The menu closed; the keyboard is free.
@@ -30,20 +31,21 @@ enum Row {
     /// The colours of light or of dark mode.
     Colours { dark: bool },
     Accent,
+    /// What closing the window does, where there is a tray.
+    Closing,
     Shortcuts,
     ConfigFile,
     LogFolder,
 }
 
 impl Row {
-    const CHOICES: [Row; 4] = [Row::Theme, Row::Colours { dark: false }, Row::Colours { dark: true }, Row::Accent];
-
     fn label(self) -> &'static str {
         match self {
             Row::Theme => "Theme",
             Row::Colours { dark: false } => "Light colours",
             Row::Colours { dark: true } => "Dark colours",
             Row::Accent => "Accent",
+            Row::Closing => "When closed",
             Row::Shortcuts => "Keyboard shortcuts",
             Row::ConfigFile => "Edit config file",
             Row::LogFolder => "Open log folder",
@@ -53,9 +55,17 @@ impl Row {
 
 type Accent = Option<[u8; 3]>;
 
+/// What closing the window can do: its name, and more about it.
+const CLOSING: [(CloseToTray, &str, &str); 3] = [
+    (CloseToTray::Ask, "Ask", "Ask when the window is closed"),
+    (CloseToTray::Yes, "Keep running", "Closing the window leaves DoGit in the {place}, ready to open again at once"),
+    (CloseToTray::No, "Quit", "Closing the window quits DoGit"),
+];
+
 pub struct Settings {
     focus: FocusHandle,
     config: Config,
+    has_tray: bool,
     /// The row the arrow keys are on, while the menu is open.
     open: Option<Row>,
     /// Why a file or folder could not be opened.
@@ -77,6 +87,7 @@ impl Settings {
         let mut this = Self {
             focus: cx.focus_handle(),
             config,
+            has_tray: false,
             open: None,
             error: None,
             keys: None,
@@ -220,15 +231,37 @@ impl Settings {
         std::iter::once(("The theme's own", None)).chain(offered).chain(custom).collect()
     }
 
-    fn rows() -> Vec<Row> {
-        let mut rows = Row::CHOICES.to_vec();
+    pub fn set_tray(&mut self, has_tray: bool, cx: &mut Context<Self>) {
+        self.has_tray = has_tray;
+        cx.notify();
+    }
+
+    /// What closing the window does, as the file says now.
+    pub fn close_to_tray(&mut self, cx: &mut Context<Self>) -> CloseToTray {
+        self.refresh(cx);
+        self.config.close_to_tray
+    }
+
+    pub fn set_close_to_tray(&mut self, choice: CloseToTray, cx: &mut Context<Self>) {
+        self.change(|config| config.set_close_to_tray(choice), cx);
+    }
+
+    /// The rows with choices, above the line.
+    fn choice_rows(&self) -> Vec<Row> {
+        let mut rows = vec![Row::Theme, Row::Colours { dark: false }, Row::Colours { dark: true }, Row::Accent];
+        rows.extend(self.has_tray.then_some(Row::Closing));
+        rows
+    }
+
+    fn rows(&self) -> Vec<Row> {
+        let mut rows = self.choice_rows();
         rows.extend([Row::Shortcuts, Row::ConfigFile]);
         rows.extend(errlog::folder().map(|_| Row::LogFolder));
         rows
     }
 
     fn step(&mut self, by: isize, cx: &mut Context<Self>) {
-        let rows = Self::rows();
+        let rows = self.rows();
         self.open = self.open.map(|row| {
             let at = rows.iter().position(|&other| other == row).unwrap_or(0);
             rows[at.saturating_add_signed(by).min(rows.len() - 1)]
@@ -260,6 +293,11 @@ impl Settings {
                     self.set_accent(accent, cx);
                 }
             }
+            Some(Row::Closing) => {
+                if let Some((choice, ..)) = next(&CLOSING, &CLOSING.into_iter().find(|(choice, ..)| *choice == self.config.close_to_tray).unwrap_or(CLOSING[0]), by) {
+                    self.set_close_to_tray(choice, cx);
+                }
+            }
             Some(Row::Shortcuts | Row::ConfigFile | Row::LogFolder) | None => {}
         }
     }
@@ -284,19 +322,22 @@ impl Settings {
 
     fn choices(&self, row: Row, theme: &'static Theme, cx: &mut Context<Self>) -> Div {
         let list = div().flex().items_center();
+        let option = |name: &'static str, on: bool| {
+            let hover = color(theme.hover);
+            div()
+                .id(name)
+                .px_2()
+                .py(pt(2.0))
+                .rounded(pt(4.0))
+                .border_1()
+                .border_color(color(theme.line))
+                .map(|el| if on { el.bg(color(theme.selection)) } else { el.hover(move |el| el.bg(hover)) })
+                .child(name)
+        };
         match row {
             Row::Theme => list.gap_1().children(config::Theme::ALL.map(|choice| {
-                let (on, hover) = (self.config.theme == choice, color(theme.hover));
-                div()
-                    .id(choice.name())
+                option(choice.name(), self.config.theme == choice)
                     .debug_selector(|| format!("theme-{}", choice.name()))
-                    .px_2()
-                    .py(pt(2.0))
-                    .rounded(pt(4.0))
-                    .border_1()
-                    .border_color(color(theme.line))
-                    .map(|el| if on { el.bg(color(theme.selection)) } else { el.hover(move |el| el.bg(hover)) })
-                    .child(choice.name())
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.set_theme(choice, cx)))
             })),
             // Each in its own colours.
@@ -321,6 +362,12 @@ impl Settings {
                     .child(div().size(pt(14.0)).rounded_full().bg(color(fill)))
                     .tooltip(parts::tip(text))
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.set_accent(accent, cx)))
+            })),
+            Row::Closing => list.gap_1().children(CLOSING.map(|(choice, name, about)| {
+                option(name, self.config.close_to_tray == choice)
+                    .debug_selector(|| format!("closing-{name}"))
+                    .tooltip(parts::tip(about.replace("{place}", tray::place())))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.set_close_to_tray(choice, cx)))
             })),
             Row::Shortcuts | Row::ConfigFile | Row::LogFolder => list,
         }
@@ -361,9 +408,9 @@ impl Render for Settings {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let Some(at) = self.open else { return gpui::Empty.into_any_element() };
         let theme = Theme::of(window, cx);
-        let choices = Row::CHOICES.map(|row| self.row(row, theme, cx));
+        let choices: Vec<Div> = self.choice_rows().into_iter().map(|row| self.row(row, theme, cx)).collect();
         let mut files = Vec::new();
-        for (i, row) in Self::rows().into_iter().skip(Row::CHOICES.len()).enumerate() {
+        for (i, row) in self.rows().into_iter().skip(choices.len()).enumerate() {
             let (about, hint) = match row {
                 Row::ConfigFile => (format!("{}\nShared with the egui app. Also has the keys, the zoom and the fonts.", self.file().unwrap_or(Path::new("")).display()), None),
                 Row::LogFolder => (format!("Failed git commands and crashes are written to {}", errlog::folder().unwrap_or_default().join(errlog::FILE).display()), None),
