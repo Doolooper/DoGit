@@ -347,6 +347,53 @@ right after a build, used 0.1–0.3 s in four seconds, not looked into.
   (`DoGit::follow`) takes what it waits for as arguments, so the tests bring
   their own; the real watcher was run in the app, on a throwaway repository.
 
+## Why the Linux binary is so large
+
+Measured 2026-12-16 in Docker on the same Mac (Ubuntu 24.04, ARM, Rust
+1.100.1), so it is compared with macOS on the same kind of processor: the
+GPUI app is 16,656,760 bytes there and 7,534,080 on macOS, the egui app
+9,853,688 and 6,575,520. Code by crate, from the symbols of a build that
+keeps them (a generic function counts for the first crate in its name that
+is not the standard library):
+
+| More than on macOS | Bytes |
+|---|---|
+| Graphics: `wgpu` for Vulkan and OpenGL, with the shader compiler `naga` (860,004) | 1,982,316 |
+| D-Bus: keyring, notifications, file dialogs, power, accessibility; `zbus` alone 966,480 | 1,990,668 |
+| Windows and input: Wayland, X11, GPUI's Linux part | 984,192 |
+| Text: `cosmic-text`, `swash`, more versions of `harfrust`, `skrifa`, `read-fonts` | 814,260 |
+| The rest (the app, `gpui`, `gix`, std), less what only macOS has | -28,468 |
+| **All code** | **5,742,968** |
+
+About 3.4 MB more is not code: unwind tables 1.3 MB, constants and other
+read-only data 1.2 MB, relocations (addresses set at start) 1.0 MB. macOS has
+the graphics, text, windows and services in the system, and packs the tables.
+
+GPUI brings in two versions of `zbus` and `ashpd`, as its keyring crate
+(`oo7`) and `notify-rust` use newer ones. DoGit does not use the keyring. None
+of this, nor OpenGL, can be turned off with a feature; X11 or Wayland can.
+
+What can be changed here, each on its own and then together; every file was
+started, without a display:
+
+| Change | GPUI | Saves | egui | Saves |
+|---|---|---|---|---|
+| As it is | 16,656,760 | | 9,853,688 | |
+| `lld` as the linker | 16,613,248 | 43,512 | 9,848,320 | 5,368 |
+| `lld`, `--icf=all` (one copy of equal functions) | 16,346,240 | 310,520 | 9,719,424 | 134,264 |
+| `lld`, `-z pack-relative-relocs` | 15,663,560 | 993,200 | 9,394,888 | 458,800 |
+| `-C force-unwind-tables=no` | 16,198,008 | 458,752 | 9,657,080 | 196,608 |
+| The last three together | 14,982,472 | 1,674,288 | not built | |
+| X11 only | 15,869,880 | 786,880 | | |
+| Wayland only | 16,066,904 | 589,856 | | |
+
+Packed relocations are the one to take for a Linux release: they change
+nothing in the program and need glibc 2.36, where a build on Ubuntu 24.04
+needs 2.39 already. GNU ld 2.42 ignores the option on ARM, and `lld`'s other
+spelling, `--pack-dyn-relocs=relr`, makes a file that glibc refuses to start.
+Nothing is changed yet. Much more than this would have to come from GPUI:
+the keyring and notifications as features, and one version of each crate.
+
 ## CI
 
 `ci.yml` has a job for `gpui/` on Windows, Linux and macOS: the tests, clippy
@@ -377,7 +424,6 @@ helpers that only macOS uses, and `\\?\` paths in a list of repositories.
 
 ## What a full move still needs
 
-1. Try it by hand on Windows and Linux, and find out what makes the Linux
-   binary so much larger.
+1. Try it by hand on Windows and Linux.
 2. A decision on one DoGit: the two apps now have an `instance.txt` and a
    sign-in entry each.
