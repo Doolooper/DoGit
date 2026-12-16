@@ -1,12 +1,12 @@
 //! The pieces the views are made of: a row's graph, its badges, highlighted
-//! text, buttons, dialogs, the strips that resize panels, and a scrollbar (GPUI has
+//! text, buttons, dialogs, menus, the strips that resize panels, and a scrollbar (GPUI has
 //! no widgets of its own).
 
 use std::ops::Range;
 
 use gpui::{
-    AnyElement, App, Bounds, ClickEvent, Deferred, Div, DragMoveEvent, Empty, FontWeight, HighlightStyle, Hsla, IntoElement, MouseButton,
-    MouseDownEvent, PathBuilder, Pixels, ScrollHandle, SharedString, Stateful, StyledText, UniformListScrollHandle, Window, anchored, canvas,
+    AnyElement, App, Bounds, ClickEvent, Deferred, Div, DragMoveEvent, Empty, FontWeight, HighlightStyle, Hsla, IntoElement,
+    MouseDownEvent, PathBuilder, Pixels, Point, ScrollHandle, SharedString, Stateful, StyledText, UniformListScrollHandle, Window, anchored, canvas,
     deferred, div, fill, font, point, prelude::*, px, quad, size,
 };
 
@@ -184,7 +184,7 @@ pub fn radio(on: bool, theme: &Theme) -> Div {
 }
 
 /// The box of a dialog, with its title; show it with `over_window`.
-pub fn dialog_panel(title: &'static str, theme: &Theme) -> Div {
+pub fn dialog_panel(title: impl Into<SharedString>, theme: &Theme) -> Div {
     div()
         .flex()
         .flex_col()
@@ -196,24 +196,49 @@ pub fn dialog_panel(title: &'static str, theme: &Theme) -> Div {
         .border_color(color(theme.line))
         .bg(color(theme.panel))
         .shadow_lg()
-        .child(div().text_size(px(15.0)).font_weight(FontWeight::SEMIBOLD).child(title))
+        .child(div().text_size(px(15.0)).font_weight(FontWeight::SEMIBOLD).child(title.into()))
 }
 
-/// Show `panel` over everything else in the window, which the mouse then
-/// cannot reach; pressing beside the panel calls `outside`.
+/// Show `panel` in the middle of the window, over everything else, which the
+/// mouse then cannot reach; pressing beside the panel calls `outside`.
 pub fn over_window(panel: Div, outside: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static, window: &Window) -> Deferred {
+    let backdrop = backdrop(outside, window).flex().items_center().justify_center().bg(gpui::black().opacity(0.4));
+    deferred(anchored().position(Point::default()).child(backdrop.child(panel.occlude())))
+}
+
+/// As `over_window`, with the panel's corner at `at`, moved to fit the window.
+pub fn menu_over_window(
+    panel: Div,
+    at: Point<Pixels>,
+    outside: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
+    window: &Window,
+) -> Deferred {
+    let menu = anchored().position(at).snap_to_window_with_margin(px(8.0)).child(panel.occlude());
+    deferred(anchored().position(Point::default()).child(backdrop(outside, window).child(menu)))
+}
+
+fn backdrop(outside: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static, window: &Window) -> Div {
     let size = window.viewport_size();
-    let backdrop = div()
-        .occlude()
+    div().occlude().w(size.width).h(size.height).on_any_mouse_down(outside)
+}
+
+/// The box of a menu, for `menu_row`s; show it with `menu_over_window`.
+pub fn menu_panel(theme: &Theme) -> Div {
+    div().flex().flex_col().min_w(px(240.0)).p_1().rounded(px(6.0)).border_1().border_color(color(theme.line)).bg(color(theme.panel)).shadow_lg()
+}
+
+/// One choice of a menu, with a line about it; `on` is where the arrow keys are.
+pub fn menu_row(id: usize, label: &str, hint: &str, on: bool, theme: &Theme) -> Stateful<Div> {
+    div()
+        .id(id)
         .flex()
-        .items_center()
-        .justify_center()
-        .w(size.width)
-        .h(size.height)
-        .bg(gpui::black().opacity(0.4))
-        .on_mouse_down(MouseButton::Left, outside)
-        .child(panel.occlude());
-    deferred(anchored().position(point(px(0.0), px(0.0))).child(backdrop))
+        .flex_col()
+        .px_2()
+        .py_1()
+        .rounded(px(4.0))
+        .when(on, |el| el.bg(color(theme.selection)))
+        .child(label.to_string())
+        .child(div().text_size(px(12.0)).text_color(color(theme.weak)).child(hint.to_string()))
 }
 
 /// A line of weak text where a list would be.

@@ -410,6 +410,7 @@ impl DoGit {
         if self.mode != mode {
             self.mode = mode;
             self.focus_mode(window, cx);
+            self.with_changes(cx, |changes, _| changes.leave_mode());
             if mode != Mode::History {
                 self.with_changes(cx, |changes, cx| changes.refresh(cx));
             }
@@ -481,6 +482,7 @@ impl DoGit {
         };
         let changed = self.changes.as_ref().and_then(|changes| changes.read(cx).count()).filter(|&n| n > 0);
         let stashed = self.stashes.as_ref().map(|stashes| stashes.read(cx).count()).filter(|&n| n > 0);
+        let attention = self.changes.as_ref().is_some_and(|changes| changes.read(cx).needs_attention());
         let tab = |id: &'static str, label: String, mode: Mode, cx: &mut Context<Self>| {
             let (on, hover) = (self.mode == mode, color(theme.hover));
             div()
@@ -489,6 +491,7 @@ impl DoGit {
                 .py(px(2.0))
                 .rounded(px(4.0))
                 .map(|el| if on { el.bg(color(theme.selection)) } else { el.hover(move |el| el.bg(hover)) })
+                .when(attention && mode == Mode::Changes, |el| el.text_color(color(theme.modified)))
                 .child(label)
                 .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.show_mode(mode, window, cx)))
         };
@@ -1147,9 +1150,146 @@ mod tests {
         // The status was read again, and git commands can run again.
         view.read_with(cx, |view, cx| {
             let changes = view.changes.as_ref().unwrap().read(cx);
-            assert_eq!(changes.paths(Side::Unstaged), ["a.txt"]);
+            assert_eq!(changes.paths(Side::Conflicts), ["a.txt"]);
+            assert!(changes.needs_attention());
             assert!(!changes.is_busy());
         });
+    }
+
+    /// main merging `other`, stopped: a.txt changed on both sides, b.txt deleted
+    /// by theirs, c.txt merged. d.txt is changed besides.
+    fn conflicted() -> (TempDir, PathBuf) {
+        let (tmp, repo) = temp_repo();
+        let write = |file: &str, text: &str| std::fs::write(repo.join(file), text).unwrap();
+        let commit = |message: &str| {
+            git(&repo, &["add", "-A"]);
+            git(&repo, &["commit", "-q", "-m", message]);
+        };
+        for file in ["a.txt", "b.txt", "c.txt", "d.txt"] {
+            write(file, "base\n");
+        }
+        commit("base");
+        git(&repo, &["switch", "-q", "-c", "other"]);
+        write("a.txt", "theirs\n");
+        write("c.txt", "theirs\n");
+        std::fs::remove_file(repo.join("b.txt")).unwrap();
+        commit("theirs");
+        git(&repo, &["switch", "-q", "main"]);
+        write("a.txt", "ours\n");
+        write("b.txt", "ours\n");
+        commit("ours");
+        assert!(crate::worktree::run_git(&repo, &["merge", "other"], None).is_err());
+        write("d.txt", "mine\n");
+        (tmp, repo)
+    }
+
+    /// The window on `repo`, in the Changes mode.
+    fn open_changes(repo: &Path, cx: &mut TestAppContext) -> (Entity<DoGit>, Entity<Changes>, VisualTestContext) {
+        let (view, mut cx) = open(repo, cx);
+        keys(&mut cx, &cmd("2"));
+        let changes = view.read_with(&cx, |view, _| view.changes.clone().unwrap());
+        (view, changes, cx)
+    }
+
+    /// The conflicted, unstaged and staged paths.
+    fn lists(changes: &Entity<Changes>, cx: &mut VisualTestContext) -> [String; 3] {
+        changes.read_with(cx, |c, _| [Side::Conflicts, Side::Unstaged, Side::Staged].map(|side| c.paths(side).join(" ")))
+    }
+
+    fn menu(changes: &Entity<Changes>, cx: &mut VisualTestContext) -> Option<(String, usize)> {
+        changes.read_with(cx, |c, _| c.menu().map(|(labels, at)| (labels.join(", "), at)))
+    }
+
+    #[gpui::test]
+    fn resolves_a_merge_with_the_keyboard_and_continues(cx: &mut TestAppContext) {
+        let (_tmp, repo) = conflicted();
+        let (view, changes, cx) = &mut open_changes(&repo, cx);
+        assert_eq!(lists(changes, cx), ["a.txt b.txt", "d.txt", "c.txt"]);
+        assert_eq!(changes.read_with(cx, |c, _| c.shown().map(String::from)).as_deref(), Some("a.txt"));
+        keys(cx, "space");
+        let (labels, at) = menu(changes, cx).unwrap();
+        assert!(labels.starts_with("Mark resolved, Use ours, Use theirs, Open in editor") && at == 0, "{labels} {at}");
+        keys(cx, "down down enter");
+        assert_eq!(menu(changes, cx), None);
+        assert_eq!(std::fs::read_to_string(repo.join("a.txt")).unwrap(), "theirs\n");
+        assert_eq!(lists(changes, cx), ["b.txt", "d.txt", "a.txt c.txt"]);
+        // Nothing to continue while b.txt is left.
+        changes.update(cx, |changes, cx| changes.press_continue(cx));
+        cx.run_until_parked();
+        assert_eq!(lists(changes, cx)[0], "b.txt");
+        // The cursor went to it.
+        keys(cx, "space");
+        assert_eq!(menu(changes, cx).unwrap().0, "Mark resolved, Use ours, Use theirs (delete the file)");
+        keys(cx, "down enter");
+        assert_eq!(lists(changes, cx), ["", "d.txt", "a.txt c.txt"]); // ours is what HEAD has
+        changes.update(cx, |changes, cx| changes.press_continue(cx));
+        cx.run_until_parked();
+        changes.read_with(cx, |c, _| assert_eq!((c.error(), c.info(), c.needs_attention()), (None, Some("Finished the merge"), false)));
+        assert_eq!(git(&repo, &["log", "-1", "--format=%s"]).trim(), "Merge branch 'other'");
+        assert_eq!(git(&repo, &["rev-list", "--parents", "-1", "HEAD"]).split_whitespace().count(), 3);
+        assert_eq!(rows(view, cx), 4);
+    }
+
+    #[gpui::test]
+    fn stage_all_and_unstage_all_leave_a_merge_alone(cx: &mut TestAppContext) {
+        let (_tmp, repo) = conflicted();
+        let (_view, changes, cx) = &mut open_changes(&repo, cx);
+        keys(cx, &cmd("shift-s"));
+        assert_eq!(lists(changes, cx), ["a.txt b.txt", "", "c.txt d.txt"]);
+        keys(cx, &cmd("shift-u"));
+        assert_eq!(lists(changes, cx), ["a.txt b.txt", "c.txt d.txt", ""]);
+        assert!(repo.join(".git/MERGE_HEAD").exists());
+    }
+
+    #[gpui::test]
+    fn abort_asks_first(cx: &mut TestAppContext) {
+        let (_tmp, repo) = conflicted();
+        let (_view, changes, cx) = &mut open_changes(&repo, cx);
+        let asks = |cx: &mut VisualTestContext| changes.read_with(cx, |c, _| c.asks_to_abort());
+        for answer in ["escape", "enter"] {
+            assert!(repo.join(".git/MERGE_HEAD").exists());
+            cx.update(|window, cx| changes.update(cx, |changes, cx| changes.press_abort(window, cx)));
+            cx.run_until_parked();
+            assert!(asks(cx));
+            keys(cx, answer);
+            assert!(!asks(cx));
+        }
+        assert!(!repo.join(".git/MERGE_HEAD").exists());
+        changes.read_with(cx, |c, _| assert_eq!((c.info(), c.needs_attention()), (Some("Aborted the merge"), false)));
+        assert_eq!(std::fs::read_to_string(repo.join("d.txt")).unwrap(), "mine\n");
+    }
+
+    #[gpui::test]
+    fn the_mouse_opens_and_closes_the_resolve_menu(cx: &mut TestAppContext) {
+        let (_tmp, repo) = conflicted();
+        let (view, changes, cx) = &mut open_changes(&repo, cx);
+        let y = changes.read_with(cx, |c, _| c.top(Side::Conflicts)) + px(11.0);
+        let press = |button: MouseButton, at: gpui::Point<Pixels>, cx: &mut VisualTestContext| {
+            cx.simulate_mouse_down(at, button, Modifiers::none());
+            cx.simulate_mouse_up(at, button, Modifiers::none());
+            cx.run_until_parked();
+        };
+        press(MouseButton::Left, point(px(340.0), y), cx); // Resolve
+        assert!(menu(changes, cx).is_some());
+        press(MouseButton::Left, point(px(900.0), px(600.0)), cx);
+        assert_eq!(menu(changes, cx), None);
+        let at = point(px(60.0), y);
+        press(MouseButton::Right, at, cx); // on the name
+        assert!(menu(changes, cx).is_some());
+        // "Use ours", the second choice, from the menu's corner.
+        press(MouseButton::Left, at + point(px(30.0), px(65.0)), cx);
+        assert_eq!(lists(changes, cx)[0], "b.txt");
+        assert_eq!(std::fs::read_to_string(repo.join("a.txt")).unwrap(), "ours\n");
+
+        // Resolved in a terminal: the menu about it goes, and the keys still work.
+        press(MouseButton::Right, at, cx);
+        assert!(menu(changes, cx).is_some());
+        git(&repo, &["rm", "-q", "b.txt"]);
+        changes.update(cx, |changes, cx| changes.refresh(cx));
+        cx.run_until_parked();
+        assert_eq!(menu(changes, cx), None);
+        keys(cx, &cmd("1"));
+        assert_eq!(view.read_with(cx, |view, _| view.mode), Mode::History);
     }
 
     /// Draw the screens of the repository at `DOGIT_TEST_REPO` into PNG files in
@@ -1198,6 +1338,13 @@ mod tests {
             press(&mut cx, &letters("a long line of details that has to wrap in the box to be seen whole and "));
             press(&mut cx, "shift-up shift-left");
             shoot(&mut cx, "changes");
+            if cx.update(|cx| view.read(cx).changes.as_ref().unwrap().read(cx).needs_attention()) {
+                press(&mut cx, &cmd("1"));
+                press(&mut cx, &cmd("2"));
+                press(&mut cx, "home space down");
+                shoot(&mut cx, "conflicts");
+                press(&mut cx, "escape");
+            }
             press(&mut cx, &cmd("3"));
             shoot(&mut cx, "stashes");
             let stashes = cx.update(|cx| view.read(cx).stashes.clone().unwrap());

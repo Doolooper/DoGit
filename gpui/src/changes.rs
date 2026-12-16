@@ -1,6 +1,8 @@
 //! The Changes mode: unstaged and staged files as folder trees, the commit
-//! message, and the diff of the selected file. Git runs on background
-//! threads, one action at a time.
+//! message, and the diff of the selected file; conflicts are in
+//! `changes/resolve.rs`. Git runs on background threads, one action at a time.
+
+mod resolve;
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -28,11 +30,21 @@ pub struct Committed;
 /// The file and folder lists, in the order the arrow keys go through them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Side {
+    Conflicts,
     Unstaged,
     Staged,
 }
 
-const SIDES: [Side; 2] = [Side::Unstaged, Side::Staged];
+const SIDES: [Side; 3] = [Side::Conflicts, Side::Unstaged, Side::Staged];
+
+/// What a git action did.
+enum Outcome {
+    Changed,
+    /// A new commit, with its summary.
+    Committed(String),
+    /// An operation was continued or aborted; what to say about it.
+    Finished(String),
+}
 
 /// A row that stays the same row when the status is read again.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -78,9 +90,9 @@ impl List {
     }
 }
 
-/// Conflicted files are listed first among the unstaged, to be seen.
-fn split(status: &WorkingStatus) -> [Vec<StatusEntry>; 2] {
-    [status.conflicted().chain(status.unstaged()).cloned().collect(), status.staged().cloned().collect()]
+/// The entries of each of `SIDES`.
+fn split(status: &WorkingStatus) -> [Vec<StatusEntry>; 3] {
+    [status.conflicted().cloned().collect(), status.unstaged().cloned().collect(), status.staged().cloned().collect()]
 }
 
 pub struct Changes {
@@ -88,7 +100,7 @@ pub struct Changes {
     handle: gix::ThreadSafeRepository,
     focus: FocusHandle,
     status: Option<WorkingStatus>,
-    lists: [List; 2],
+    lists: [List; 3],
     collapsed: HashSet<(Side, String)>,
     cursor: Option<(Side, Place)>,
     /// The file whose diff is shown: the cursor's, or the last it was on.
@@ -100,6 +112,9 @@ pub struct Changes {
     busy: bool,
     error: Option<String>,
     info: Option<String>,
+    /// The Resolve menu, or the question before aborting.
+    popup: Option<resolve::Popup>,
+    popup_focus: FocusHandle,
     /// Replacing one drops the older answer.
     reading: Task<()>,
     diffing: Task<()>,
@@ -137,6 +152,8 @@ impl Changes {
             busy: false,
             error: None,
             info: None,
+            popup: None,
+            popup_focus: cx.focus_handle(),
             reading: Task::ready(()),
             diffing: Task::ready(()),
         };
@@ -169,7 +186,7 @@ impl Changes {
 
     /// Rows that fit in a list, less one to keep the place.
     pub fn page(&self) -> isize {
-        parts::page(&self.lists[0].scroll, ROW)
+        parts::page(&self.list(Side::Unstaged).scroll, ROW)
     }
 
     fn list(&self, side: Side) -> &List {
@@ -194,11 +211,12 @@ impl Changes {
     }
 
     fn show_status(&mut self, status: WorkingStatus, cx: &mut Context<Self>) {
-        let [unstaged, staged] = split(&status);
-        self.lists[0].entries = unstaged;
-        self.lists[1].entries = staged;
+        for (list, entries) in self.lists.iter_mut().zip(split(&status)) {
+            list.entries = entries;
+        }
         self.status = Some(status);
         self.arrange();
+        self.check_popup();
         // Keep the cursor if its row is still there, else take the first file.
         let there = self.cursor.as_ref().is_some_and(|(side, place)| self.list(*side).row_of(place).is_some());
         if !there {
@@ -216,9 +234,11 @@ impl Changes {
         self.read_diff(cx);
     }
 
-    /// Lay out the folder trees again.
+    /// Lay out the folder trees again. The conflicts are a plain list.
     fn arrange(&mut self) {
-        for side in SIDES {
+        let conflicts = &mut self.lists[Side::Conflicts as usize];
+        conflicts.rows = Rc::new((0..conflicts.entries.len()).map(|index| TreeRow::File { index, depth: 0, name: String::new() }).collect());
+        for side in [Side::Unstaged, Side::Staged] {
             let collapsed = self.collapsed.iter().filter(|(at, _)| *at == side).map(|(_, key)| key.clone()).collect();
             let list = &mut self.lists[side as usize];
             let paths: Vec<&str> = list.entries.iter().map(|e| e.path.as_str()).collect();
@@ -274,17 +294,15 @@ impl Changes {
         cx.notify();
     }
 
-    /// Move the cursor `by` rows, from the unstaged files on into the staged ones.
+    /// Move the cursor `by` rows, from the end of one list on into the next.
     pub fn step(&mut self, by: isize, cx: &mut Context<Self>) {
-        let unstaged = self.lists[0].rows.len();
-        let total = unstaged + self.lists[1].rows.len();
-        if total == 0 {
-            return;
-        }
-        let at = self.cursor.as_ref().and_then(|(side, place)| Some(self.list(*side).row_of(place)? + if *side == Side::Staged { unstaged } else { 0 }));
-        let to = at.map_or(0, |at| at.saturating_add_signed(by).min(total - 1));
-        let (side, row) = if to < unstaged { (Side::Unstaged, to) } else { (Side::Staged, to - unstaged) };
-        if let Some(place) = self.list(side).place(row) {
+        let rows: Vec<(Side, usize)> = SIDES.into_iter().flat_map(|side| (0..self.list(side).rows.len()).map(move |row| (side, row))).collect();
+        let here = self.cursor.as_ref().and_then(|(side, place)| Some((*side, self.list(*side).row_of(place)?)));
+        let at = here.and_then(|here| rows.iter().position(|row| *row == here));
+        let to = at.map_or(0, |at| at.saturating_add_signed(by).min(rows.len() - 1));
+        if let Some(&(side, row)) = rows.get(to)
+            && let Some(place) = self.list(side).place(row)
+        {
             self.put_cursor(side, place, cx);
         }
     }
@@ -303,11 +321,16 @@ impl Changes {
         }
     }
 
-    fn toggle_staged(&mut self, _: &ToggleStaged, _: &mut Window, cx: &mut Context<Self>) {
+    /// Space: stage or unstage, or ask how to resolve a conflict.
+    fn toggle_staged(&mut self, _: &ToggleStaged, window: &mut Window, cx: &mut Context<Self>) {
         if let Some((side, place)) = self.cursor.clone()
             && let Some(row) = self.list(side).row_of(&place)
         {
-            self.stage_row(side, row, cx);
+            if side == Side::Conflicts {
+                self.open_menu(row, None, window, cx);
+            } else {
+                self.stage_row(side, row, cx);
+            }
         }
     }
 
@@ -320,20 +343,13 @@ impl Changes {
         let files = list.files(row);
         let entries = files.iter().map(|&i| &list.entries[i]);
         if side == Side::Unstaged {
-            // Staging a conflicted file marks it resolved, which this version does not offer.
-            let paths: Vec<String> = entries.filter(|e| !e.is_conflicted()).map(|e| e.path.clone()).collect();
-            if paths.is_empty() {
-                self.error = Some("This file is in conflict. Resolve it and run git add, or use the egui app.".into());
-                cx.notify();
-                return;
-            }
+            let paths: Vec<String> = entries.map(|e| e.path.clone()).collect();
             self.leave(side, row);
-            self.run(cx, move |repo| worktree::stage(repo, &paths).map(|()| None));
+            self.run(cx, false, move |repo| worktree::stage(repo, &paths).map(|()| Outcome::Changed));
         } else {
-            // Unstaging a rename must also restore its source path.
-            let paths: Vec<String> = entries.flat_map(|e| std::iter::once(e.path.clone()).chain(e.orig_path.clone())).collect();
+            let paths = unstage_paths(entries);
             self.leave(side, row);
-            self.run(cx, move |repo| worktree::unstage(repo, &paths).map(|()| None));
+            self.run(cx, false, move |repo| worktree::unstage(repo, &paths).map(|()| Outcome::Changed));
         }
     }
 
@@ -347,37 +363,47 @@ impl Changes {
     }
 
     pub fn stage_all(&mut self, cx: &mut Context<Self>) {
-        if !self.lists[0].entries.is_empty() {
-            // `git add -A` would also mark conflicted files resolved.
-            if self.lists[0].entries.iter().any(StatusEntry::is_conflicted) {
-                self.error = Some("Some files are in conflict; stage the others one by one.".into());
-                cx.notify();
-                return;
-            }
-            self.run(cx, |repo| worktree::stage_all(repo).map(|()| None));
+        let entries = &self.list(Side::Unstaged).entries;
+        if entries.is_empty() {
+            return;
+        }
+        if self.needs_attention() {
+            // `git add -A` would also mark conflicted files resolved, markers and all.
+            let paths: Vec<String> = entries.iter().map(|e| e.path.clone()).collect();
+            self.run(cx, false, move |repo| worktree::stage(repo, &paths).map(|()| Outcome::Changed));
+        } else {
+            self.run(cx, false, |repo| worktree::stage_all(repo).map(|()| Outcome::Changed));
         }
     }
 
     pub fn unstage_all(&mut self, cx: &mut Context<Self>) {
-        if !self.lists[1].entries.is_empty() {
-            self.run(cx, |repo| worktree::unstage_all(repo).map(|()| None));
+        let entries = &self.list(Side::Staged).entries;
+        if entries.is_empty() {
+            return;
+        }
+        if self.needs_attention() {
+            // `git reset` would also forget the merge in progress and which files conflict.
+            let paths = unstage_paths(entries.iter());
+            self.run(cx, false, move |repo| worktree::unstage(repo, &paths).map(|()| Outcome::Changed));
+        } else {
+            self.run(cx, false, |repo| worktree::unstage_all(repo).map(|()| Outcome::Changed));
         }
     }
 
     fn can_commit(&self, cx: &App) -> bool {
-        !self.busy && !self.lists[1].entries.is_empty() && !self.message.read(cx).text().trim().is_empty()
+        !self.busy && !self.list(Side::Staged).entries.is_empty() && !self.message.read(cx).text().trim().is_empty()
     }
 
     pub fn commit(&mut self, cx: &mut Context<Self>) {
         if self.can_commit(cx) {
             let message = self.message.read(cx).text().to_string();
-            self.run(cx, move |repo| worktree::commit(repo, &message).map(Some));
+            self.run(cx, true, move |repo| worktree::commit(repo, &message).map(Outcome::Committed));
         }
     }
 
-    /// Run a git action in the background, then read the status again. It
-    /// returns the new commit's summary if it made one.
-    fn run(&mut self, cx: &mut Context<Self>, action: impl FnOnce(&Path) -> anyhow::Result<Option<String>> + Send + 'static) {
+    /// Run a git action in the background, then read the status again, and
+    /// the history too if the action `moves_head`.
+    fn run(&mut self, cx: &mut Context<Self>, moves_head: bool, action: impl FnOnce(&Path) -> anyhow::Result<Outcome> + Send + 'static) {
         if self.busy {
             return;
         }
@@ -391,15 +417,19 @@ impl Changes {
             this.update(cx, |this, cx| {
                 this.busy = false;
                 match result {
-                    Ok(Some(commit)) => {
+                    Ok(Outcome::Committed(commit)) => {
                         this.info = Some(format!("Committed {commit}"));
                         this.message.update(cx, |message, cx| message.clear(cx));
-                        cx.emit(Committed);
                     }
-                    Ok(None) => {}
+                    Ok(Outcome::Finished(info)) => this.info = Some(info),
+                    Ok(Outcome::Changed) => {}
                     Err(error) => this.error = Some(format!("{error:#}")),
                 }
-                // Also after a failure: git may have changed something before it.
+                // Also after a failure: git may have changed something before
+                // it, as a rebase that goes on and stops at a later commit.
+                if moves_head {
+                    cx.emit(Committed);
+                }
                 this.refresh(cx);
                 cx.notify();
             })
@@ -413,12 +443,12 @@ impl Changes {
         let list = self.list(side);
         let count = list.entries.len();
         let (title, all) = match side {
-            Side::Unstaged => ("Unstaged", "Stage all"),
             Side::Staged => ("Staged", "Unstage all"),
+            _ => ("Unstaged", "Stage all"),
         };
         let button = parts::button(all, all, !self.busy && count > 0, theme).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| match side {
-            Side::Unstaged => this.stage_all(cx),
             Side::Staged => this.unstage_all(cx),
+            _ => this.stage_all(cx),
         }));
         let rows = uniform_list(
             title,
@@ -463,9 +493,8 @@ impl Changes {
             TreeRow::File { index, depth, name } => {
                 let entry = &list.entries[*index];
                 let (letter, letter_color) = letter(entry, side, theme);
-                let name = match (&entry.orig_path, entry.conflict) {
-                    (_, Some(conflict)) => format!("{name}  ({})", conflict.describe()),
-                    (Some(old), _) if side == Side::Staged => format!("{name} ← {old}"),
+                let name = match &entry.orig_path {
+                    Some(old) if side == Side::Staged => format!("{name} ← {old}"),
                     _ => name.clone(),
                 };
                 parts::tree_label(*depth, letter, letter_color, name)
@@ -512,7 +541,7 @@ impl Changes {
     }
 
     fn commit_box(&self, theme: &'static Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let staged = self.lists[1].entries.len();
+        let staged = self.list(Side::Staged).entries.len();
         let label = format!("Commit {staged} file{}", if staged == 1 { "" } else { "s" });
         let message = |text: &String, color: Hsla| div().id("message").max_h(px(90.0)).overflow_y_scroll().text_color(color).child(text.clone());
         div()
@@ -541,6 +570,11 @@ impl Changes {
     }
 }
 
+/// Unstaging a rename must also restore its source path.
+fn unstage_paths<'a>(entries: impl Iterator<Item = &'a StatusEntry>) -> Vec<String> {
+    entries.flat_map(|e| std::iter::once(e.path.clone()).chain(e.orig_path.clone())).collect()
+}
+
 fn letter(entry: &StatusEntry, side: Side, theme: &Theme) -> (&'static str, Hsla) {
     let kind = if side == Side::Staged { entry.staged } else { entry.unstaged };
     match kind {
@@ -553,7 +587,6 @@ fn letter(entry: &StatusEntry, side: Side, theme: &Theme) -> (&'static str, Hsla
 impl Render for Changes {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::of(window, cx);
-        let operation = self.status.as_ref().and_then(|status| status.operation.as_ref());
         let shown = self.shown_entry().zip(self.shown.as_ref()).map(|(entry, (side, path))| {
             let (letter, color) = letter(entry, *side, theme);
             (letter, color, path.as_str())
@@ -574,10 +607,6 @@ impl Render for Changes {
                     .w(self.width)
                     .border_r_1()
                     .border_color(color(theme.line))
-                    .when_some(operation, |el, operation| {
-                        let text = format!("{} in progress {}. Finish or abort it in a terminal or the egui app.", operation.kind.doing(), operation.detail);
-                        el.child(div().px_3().py_2().text_color(color(theme.modified)).child(text))
-                    })
                     .child(
                         div()
                             .key_context("Files")
@@ -589,6 +618,7 @@ impl Render for Changes {
                             .flex_col()
                             .flex_1()
                             .min_h_0()
+                            .children(self.conflicts_box(theme, cx))
                             .child(self.side_list(Side::Unstaged, theme, cx))
                             .child(self.side_list(Side::Staged, theme, cx)),
                     )
@@ -596,6 +626,7 @@ impl Render for Changes {
                     .child(parts::splitter("changes-edge", parts::EdgeAt::Right, || Edge)),
             )
             .child(diff_view::panel(shown, self.diff.as_ref(), &self.diff_scroll, theme).flex_1().min_w_0())
+            .children(self.popup(theme, window, cx))
     }
 }
 
@@ -620,6 +651,10 @@ pub mod tests {
 
         pub fn shown(&self) -> Option<&str> {
             self.shown.as_ref().map(|(_, path)| path.as_str())
+        }
+
+        pub fn info(&self) -> Option<&str> {
+            self.info.as_deref()
         }
 
         pub fn error(&self) -> Option<&str> {
