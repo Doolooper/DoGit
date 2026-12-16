@@ -1,9 +1,12 @@
-//! The pieces the window is made of: a row's graph, its badges, a
-//! highlighted line of code, and a scrollbar (GPUI draws none).
+//! The pieces the views are made of: a row's graph, its badges, highlighted
+//! text, buttons, the strips that resize panels, and a scrollbar (GPUI has
+//! no widgets of its own).
+
+use std::ops::Range;
 
 use gpui::{
-    AnyElement, App, Bounds, DragMoveEvent, Empty, Hsla, IntoElement, PathBuilder, Pixels, ScrollHandle, SharedString, StyledText,
-    Window, canvas, div, fill, font, point, prelude::*, px, quad, size,
+    AnyElement, App, Bounds, ClickEvent, Div, DragMoveEvent, Empty, FontWeight, HighlightStyle, Hsla, IntoElement, PathBuilder, Pixels,
+    ScrollHandle, SharedString, StyledText, Window, canvas, div, fill, font, point, prelude::*, px, quad, size,
 };
 
 use crate::badges::{Badge, RowBadges};
@@ -99,6 +102,72 @@ pub fn mono() -> gpui::Font {
     } else {
         "monospace"
     })
+}
+
+/// `text` with the characters at the byte offsets in `marks` standing out.
+pub fn marked(text: &str, marks: &[usize], theme: &Theme) -> StyledText {
+    let mut ranges: Vec<Range<usize>> = Vec::new();
+    for &at in marks {
+        let end = at + text[at..].chars().next().map_or(0, char::len_utf8);
+        match ranges.last_mut() {
+            Some(last) if last.end == at => last.end = end,
+            _ => ranges.push(at..end),
+        }
+    }
+    let style = HighlightStyle { font_weight: Some(FontWeight::BOLD), background_color: Some(color(theme.modified).opacity(0.35)), ..Default::default() };
+    StyledText::new(SharedString::from(text.to_owned())).with_highlights(ranges.into_iter().map(|range| (range, style)))
+}
+
+/// A button; give it its `on_click`, which a disabled one ignores.
+pub fn button(id: &'static str, label: impl Into<SharedString>, enabled: bool, theme: &Theme) -> Button {
+    Button { id, label: label.into(), enabled, text: theme.text, weak: theme.weak, line: theme.line, hover: theme.hover }
+}
+
+pub struct Button {
+    id: &'static str,
+    label: SharedString,
+    enabled: bool,
+    text: u32,
+    weak: u32,
+    line: u32,
+    hover: u32,
+}
+
+impl Button {
+    pub fn on_click(self, act: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> impl IntoElement {
+        let hover = color(self.hover);
+        let button = div().id(self.id).flex_shrink_0().px_2().py(px(2.0)).rounded(px(4.0)).border_1().border_color(color(self.line)).child(self.label);
+        if self.enabled {
+            button.text_color(color(self.text)).hover(move |el| el.bg(hover)).on_click(act)
+        } else {
+            button.text_color(color(self.weak))
+        }
+    }
+}
+
+/// A line of weak text where a list would be.
+pub fn hint(text: &'static str, theme: &Theme) -> Div {
+    div().flex_1().px_3().text_color(color(theme.weak)).child(text)
+}
+
+/// The edge of its (relative) parent a splitter is on.
+pub enum EdgeAt {
+    Left,
+    Right,
+    Top,
+}
+
+/// The strip on a panel's edge that resizes it; the view handles the moves of
+/// the `drag` value. Each needs its own id: GPUI keeps the state of a drag by
+/// id, and two strips with one id would share it.
+pub fn splitter<T: 'static>(id: &'static str, at: EdgeAt, drag: impl Fn() -> T) -> impl IntoElement {
+    let strip = div().id(id).absolute().top_0();
+    let strip = match at {
+        EdgeAt::Left => strip.left_0().w(px(5.0)).h_full().cursor_col_resize(),
+        EdgeAt::Right => strip.right_0().w(px(5.0)).h_full().cursor_col_resize(),
+        EdgeAt::Top => strip.left_0().h(px(5.0)).w_full().cursor_row_resize(),
+    };
+    strip.on_drag(drag(), |_, _, _, cx| cx.new(|_| Empty))
 }
 
 /// What is dragged when a scrollbar is: where in the thumb it was taken.

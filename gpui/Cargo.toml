@@ -17,6 +17,8 @@ gpui = { version = "0.3.0", default-features = false, features = ["font-kit"] }
 # `runtime_shaders`: macOS compiles the Metal shaders at start, so building
 # does not need Xcode's separate Metal toolchain.
 gpui_platform = { version = "0.3.0", default-features = false, features = ["font-kit", "runtime_shaders"] }
+# The version GPUI itself uses: cursor steps over whole characters.
+unicode-segmentation = "1"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 gpui_platform = { version = "0.3.0", default-features = false, features = ["x11", "wayland"] }
@@ -31,3 +33,8 @@ panic = "abort"
 
 [dev-dependencies]
 gpui = { version = "0.3.0", default-features = false, features = ["font-kit", "test-support"] }
+# Draws the windows of tests to images.
+gpui_platform = { version = "0.3.0", default-features = false, features = ["font-kit", "runtime_shaders", "test-support"] }
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+gpui_platform_apple = { version = "0.3.0", default-features = false, features = ["font-kit"] }

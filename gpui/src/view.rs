@@ -1,57 +1,78 @@
-//! The window: toolbar, history, commit details with its changed files, and
-//! the diff of one file. Git work runs on GPUI's background threads.
+//! The window: toolbar, the History mode (history with search, commit
+//! details and the diff of one file) and the Changes mode (`changes.rs`).
+//! Git work runs on GPUI's background threads.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Instant;
 
 use gix::ObjectId;
 use gpui::{
-    Action, App, ClickEvent, Context, DragMoveEvent, Empty, FocusHandle, Focusable, Hsla, KeyBinding, ListHorizontalSizingBehavior, PathPromptOptions, Pixels,
-    ScrollHandle, ScrollStrategy, SharedString, Task, UniformListScrollHandle, Window, actions, div, prelude::*, px, uniform_list,
+    App, ClickEvent, Context, DragMoveEvent, Entity, FocusHandle, Focusable, PathPromptOptions, Pixels, ScrollHandle, ScrollStrategy,
+    SharedString, Task, UniformListScrollHandle, Window, div, prelude::*, px, uniform_list,
 };
 
 use crate::badges::{BadgeRules, RowBadges};
-use crate::diff::{self, FileChange, FileDiff, LineKind};
+use crate::changes::{Changes, Committed};
+use crate::diff::{self, FileChange};
+use crate::diff_view;
+use crate::field::{Changed, Field};
 use crate::git::{self, CommitText, RepoData};
 use crate::graph::{self, Graph};
-use crate::parts::{self, LANE_WIDTH, MAX_GRAPH_LANES};
-use crate::theme::{Theme, alpha, color};
-
-actions!(dogit, [Open, Reload, Up, Down, PageUp, PageDown, First, Last, Quit]);
-
-/// The default shortcuts.
-pub fn bind_keys(cx: &mut App) {
-    let keys: [(&str, Box<dyn Action>); 9] = [
-        ("secondary-o", Box::new(Open)),
-        ("secondary-r", Box::new(Reload)),
-        ("secondary-q", Box::new(Quit)),
-        ("up", Box::new(Up)),
-        ("down", Box::new(Down)),
-        ("pageup", Box::new(PageUp)),
-        ("pagedown", Box::new(PageDown)),
-        ("home", Box::new(First)),
-        ("end", Box::new(Last)),
-    ];
-    // `load` rather than `new`: only it knows `secondary` (Cmd on macOS, Ctrl elsewhere).
-    let keys = keys.map(|(key, action)| KeyBinding::load(key, action, None, false, None, cx).expect("a valid shortcut"));
-    cx.bind_keys(keys);
-}
+use crate::keys::*;
+use crate::parts::{self, EdgeAt, LANE_WIDTH, MAX_GRAPH_LANES};
+use crate::search::{self, Query};
+use crate::theme::{Theme, color};
 
 const ROW: f32 = 24.0;
-const DIFF_ROW: f32 = 18.0;
 
 struct Loaded {
-    repo: RepoData,
+    repo: Arc<RepoData>,
     graph: Graph,
     badges: HashMap<ObjectId, RowBadges>,
+    /// The matches shown instead of the whole history.
+    found: Option<Found>,
 }
 
-fn load(path: PathBuf) -> anyhow::Result<Loaded> {
-    let repo = git::load(&path)?;
-    let graph = graph::layout(&repo.commits);
-    let badges = BadgeRules::new(&repo).all(&repo.labels);
-    Ok(Loaded { repo, graph, badges })
+struct Found {
+    query: Query,
+    /// Indices of the matching commits, ascending.
+    commits: Vec<usize>,
+    graph: Graph,
+}
+
+impl Loaded {
+    fn new(repo: RepoData) -> Self {
+        let graph = graph::layout(&repo.commits);
+        let badges = BadgeRules::new(&repo).all(&repo.labels);
+        Self { repo: Arc::new(repo), graph, badges, found: None }
+    }
+
+    /// How many rows the history shows.
+    fn rows(&self) -> usize {
+        self.found.as_ref().map_or(self.repo.commits.len(), |found| found.commits.len())
+    }
+
+    /// The commit on a row.
+    fn commit_at(&self, row: usize) -> Option<usize> {
+        match &self.found {
+            Some(found) => found.commits.get(row).copied(),
+            None => (row < self.repo.commits.len()).then_some(row),
+        }
+    }
+
+    /// The row a commit is on, if it is shown.
+    fn row_of(&self, commit: usize) -> Option<usize> {
+        match &self.found {
+            Some(found) => found.commits.binary_search(&commit).ok(),
+            None => Some(commit),
+        }
+    }
+
+    fn graph(&self) -> &Graph {
+        self.found.as_ref().map_or(&self.graph, |found| &found.graph)
+    }
 }
 
 enum State {
@@ -63,15 +84,22 @@ enum State {
 
 /// The selected commit; its parts fill in as they are read.
 struct Selected {
-    row: usize,
+    /// Index into the repository's commits.
+    commit: usize,
     text: Option<CommitText>,
     files: Result<Vec<FileChange>, String>,
     file: Option<usize>,
-    diff: Option<Result<FileDiff, String>>,
+    diff: Option<diff_view::Read>,
 }
 
-/// The borders that can be dragged.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Mode {
+    History,
+    Changes,
+}
+
+/// The borders that can be dragged in the History mode.
+#[derive(Clone, Copy)]
 enum Split {
     Details,
     Diff,
@@ -80,26 +108,52 @@ enum Split {
 pub struct DoGit {
     focus: FocusHandle,
     state: State,
+    mode: Mode,
+    /// The working copy; `None` without a repository, or for a bare one.
+    changes: Option<Entity<Changes>>,
     selected: Option<Selected>,
+    search_open: bool,
+    search_field: Entity<Field>,
     history: UniformListScrollHandle,
     diff_scroll: UniformListScrollHandle,
     details_scroll: ScrollHandle,
     details_width: Pixels,
     diff_height: Pixels,
-    /// The job that reads a repository, and the one for the selection.
-    /// Replacing one cancels it.
+    /// The job that reads a repository, the one for the selection and the
+    /// search. Replacing one drops its answer.
     loading: Task<()>,
     reading: Task<()>,
+    searching: Option<Task<()>>,
     started: Instant,
     timings: bool,
 }
 
 impl DoGit {
-    pub fn new(path: Option<PathBuf>, started: Instant, cx: &mut Context<Self>) -> Self {
+    pub fn new(path: Option<PathBuf>, started: Instant, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let search_field = cx.new(|cx| Field::new("Summary, author, hash, branch or tag", false, cx));
+        cx.subscribe(&search_field, |this, _, _: &Changed, cx| this.search(cx)).detach();
+        // Files change while another program has the keyboard.
+        cx.observe_window_activation(window, |this, window, cx| {
+            if window.is_window_active()
+                && let Some(changes) = &this.changes
+            {
+                changes.update(cx, |changes, cx| changes.refresh(cx));
+            }
+        })
+        .detach();
+        // What had the keyboard is gone (a field, or the files of another repository):
+        // without this, no shortcut would work until a click.
+        cx.on_focus_lost(window, |this, window, cx| this.focus_mode(window, cx)).detach();
+        let focus = cx.focus_handle();
+        focus.focus(window, cx);
         let mut this = Self {
-            focus: cx.focus_handle(),
+            focus,
             state: State::Empty,
+            mode: Mode::History,
+            changes: None,
             selected: None,
+            search_open: false,
+            search_field,
             history: UniformListScrollHandle::new(),
             diff_scroll: UniformListScrollHandle::new(),
             details_scroll: ScrollHandle::new(),
@@ -107,6 +161,7 @@ impl DoGit {
             diff_height: px(300.0),
             loading: Task::ready(()),
             reading: Task::ready(()),
+            searching: None,
             started,
             timings: std::env::var_os("DOGIT_TIMINGS").is_some(),
         };
@@ -123,12 +178,24 @@ impl DoGit {
     }
 
     fn load(&mut self, path: PathBuf, cx: &mut Context<Self>) {
-        // Keep showing the history while it is read again.
-        if !matches!(&self.state, State::Ready(loaded) if loaded.repo.path == path) {
+        // Keep showing the history while it is read again, and reuse its commits.
+        let previous = match &self.state {
+            State::Ready(loaded) if loaded.repo.path == path => Some(Arc::clone(&loaded.repo)),
+            _ => None,
+        };
+        if previous.is_none() {
             self.state = State::Loading(path.clone());
             self.selected = None;
+            self.changes = None;
+            self.search_open = false;
         }
-        let job = cx.background_spawn(async move { load(path) });
+        let job = cx.background_spawn(async move {
+            let repo = match previous {
+                Some(previous) => git::reload(&previous),
+                None => git::load(&path),
+            };
+            repo.map(Loaded::new)
+        });
         self.loading = cx.spawn(async move |this, cx| {
             let result = job.await;
             this.update(cx, |this, cx| {
@@ -142,36 +209,47 @@ impl DoGit {
 
     fn loaded(&mut self, result: anyhow::Result<Loaded>, cx: &mut Context<Self>) {
         let previous = self.selected_id();
-        match result {
-            Ok(loaded) => {
-                let row = previous.and_then(|id| loaded.repo.index_of.get(&id).copied());
-                self.state = State::Ready(Box::new(loaded));
-                self.timing("history ready");
-                if row != self.selected.as_ref().map(|s| s.row) {
-                    self.selected = None;
-                    if let Some(row) = row {
-                        self.select(row, cx);
-                    }
-                }
-            }
+        let loaded = match result {
+            Ok(loaded) => loaded,
             Err(error) => {
                 self.state = State::Failed(format!("{error:#}"));
                 self.selected = None;
+                self.changes = None;
+                return;
             }
+        };
+        self.timing("history ready");
+        let commit = previous.and_then(|id| loaded.repo.index_of.get(&id).copied());
+        if self.changes.is_none() && loaded.repo.handle.to_thread_local().workdir().is_some() {
+            let (path, handle) = (loaded.repo.path.clone(), loaded.repo.handle.clone());
+            let changes = cx.new(|cx| Changes::new(path, handle, cx));
+            cx.subscribe(&changes, |this, _, _: &Committed, cx| this.reload_history(cx)).detach();
+            // The toolbar shows how many files are changed.
+            cx.observe(&changes, |_, _, cx| cx.notify()).detach();
+            self.changes = Some(changes);
         }
+        self.state = State::Ready(Box::new(loaded));
+        match (&mut self.selected, commit) {
+            // The same commit, perhaps further down: what was read of it still holds.
+            (Some(selected), Some(commit)) => selected.commit = commit,
+            _ => self.selected = None,
+        }
+        self.search(cx);
     }
 
     fn selected_id(&self) -> Option<ObjectId> {
         let State::Ready(loaded) = &self.state else { return None };
-        Some(loaded.repo.commits.get(self.selected.as_ref()?.row)?.id)
+        Some(loaded.repo.commits.get(self.selected.as_ref()?.commit)?.id)
     }
 
-    fn select(&mut self, row: usize, cx: &mut Context<Self>) {
+    fn select(&mut self, commit: usize, cx: &mut Context<Self>) {
         let State::Ready(loaded) = &self.state else { return };
-        let Some(commit) = loaded.repo.commits.get(row) else { return };
-        let (id, handle) = (commit.id, loaded.repo.handle.clone());
-        self.history.scroll_to_item(row, ScrollStrategy::Nearest);
-        self.selected = Some(Selected { row, text: None, files: Ok(Vec::new()), file: None, diff: None });
+        let Some(info) = loaded.repo.commits.get(commit) else { return };
+        let (id, handle) = (info.id, loaded.repo.handle.clone());
+        if let Some(row) = loaded.row_of(commit) {
+            self.history.scroll_to_item(row, ScrollStrategy::Nearest);
+        }
+        self.selected = Some(Selected { commit, text: None, files: Ok(Vec::new()), file: None, diff: None });
         let job = cx.background_spawn(async move {
             let repo = handle.to_thread_local();
             (git::commit_text(&repo, id), diff::commit_changes(&repo, id))
@@ -205,7 +283,7 @@ impl DoGit {
             let result = job.await;
             this.update(cx, |this, cx| {
                 if let Some(selected) = &mut this.selected {
-                    selected.diff = Some(result.map_err(|e| format!("{e:#}")));
+                    selected.diff = Some(result.map(Arc::new).map_err(|e| format!("{e:#}")));
                 }
                 cx.notify();
             })
@@ -214,18 +292,130 @@ impl DoGit {
         cx.notify();
     }
 
-    /// Move the selection by `by` rows; from nothing selected, to the first.
+    /// Move the cursor of the current mode's list by `by` rows.
     fn step(&mut self, by: isize, cx: &mut Context<Self>) {
+        if self.mode == Mode::Changes {
+            if let Some(changes) = &self.changes {
+                changes.update(cx, |changes, cx| changes.step(by, cx));
+            }
+            return;
+        }
         let State::Ready(loaded) = &self.state else { return };
-        let last = loaded.repo.commits.len().saturating_sub(1);
-        let row = self.selected.as_ref().map_or(0, |s| s.row.saturating_add_signed(by).min(last));
-        self.select(row, cx);
+        let last = loaded.rows().saturating_sub(1);
+        // From nothing selected, to the first row.
+        let at = self.selected.as_ref().and_then(|s| loaded.row_of(s.commit));
+        let row = at.map_or(0, |row| row.saturating_add_signed(by).min(last));
+        if let Some(commit) = loaded.commit_at(row) {
+            self.select(commit, cx);
+        }
     }
 
     /// Rows that fit in the history, less one to keep the place.
     fn page(&self) -> isize {
         let height = self.history.0.borrow().base_handle.bounds().size.height;
         ((height / px(ROW)) as isize - 1).max(1)
+    }
+
+    fn scroll_to_selected(&self) {
+        if let (State::Ready(loaded), Some(selected)) = (&self.state, &self.selected)
+            && let Some(row) = loaded.row_of(selected.commit)
+        {
+            self.history.scroll_to_item(row, ScrollStrategy::Center);
+        }
+    }
+
+    /// Show the commits that match what is typed, or all when there is nothing to look for.
+    fn search(&mut self, cx: &mut Context<Self>) {
+        self.searching = None;
+        let query = if self.search_open { Query::parse(self.search_field.read(cx).text()) } else { None };
+        let State::Ready(loaded) = &mut self.state else { return };
+        let Some(query) = query else {
+            if loaded.found.take().is_some() {
+                self.scroll_to_selected();
+            }
+            cx.notify();
+            return;
+        };
+        if loaded.repo.commits.len() <= search::INLINE_ROWS {
+            let commits = query.run(&loaded.repo, None);
+            self.show_found(query, commits, cx);
+            return;
+        }
+        let (repo, wanted) = (Arc::clone(&loaded.repo), query.clone());
+        let job = cx.background_spawn(async move { wanted.run(&repo, None) });
+        self.searching = Some(cx.spawn(async move |this, cx| {
+            let commits = job.await;
+            this.update(cx, |this, cx| {
+                this.searching = None;
+                this.show_found(query, commits, cx);
+            })
+            .ok();
+        }));
+        cx.notify();
+    }
+
+    fn show_found(&mut self, query: Query, commits: Vec<usize>, cx: &mut Context<Self>) {
+        let State::Ready(loaded) = &mut self.state else { return };
+        let first = commits.first().copied();
+        loaded.found = Some(Found { query, graph: Graph::dots(commits.len()), commits });
+        // Keep the selected commit if it matches, else take the first that does.
+        let kept = self.selected.as_ref().is_some_and(|s| loaded.row_of(s.commit).is_some());
+        match first {
+            Some(first) if !kept => self.select(first, cx),
+            _ => self.scroll_to_selected(),
+        }
+        cx.notify();
+    }
+
+    fn open_search(&mut self, _: &Search, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_mode(Mode::History, window, cx);
+        self.search_open = true;
+        self.search_field.update(cx, |field, cx| field.take_focus(window, cx));
+        self.search(cx);
+    }
+
+    fn close_search(&mut self, _: &CloseSearch, window: &mut Window, cx: &mut Context<Self>) {
+        if self.search_open {
+            self.search_open = false;
+            self.focus.focus(window, cx);
+            self.search(cx);
+        }
+    }
+
+    /// Go to the next match, or the previous with `back`, around the ends.
+    fn next_match(&mut self, back: bool, cx: &mut Context<Self>) {
+        let State::Ready(loaded) = &self.state else { return };
+        let Some(found) = &loaded.found else { return };
+        let at = self.selected.as_ref().and_then(|s| loaded.row_of(s.commit));
+        if let Some(row) = search::step(at, found.commits.len(), back) {
+            self.select(found.commits[row], cx);
+        }
+    }
+
+    fn show_mode(&mut self, mode: Mode, window: &mut Window, cx: &mut Context<Self>) {
+        if self.mode != mode {
+            self.mode = mode;
+            self.focus_mode(window, cx);
+            if mode == Mode::Changes {
+                self.with_changes(cx, |changes, cx| changes.refresh(cx));
+            }
+            cx.notify();
+        }
+    }
+
+    /// Give the keyboard to the current mode's list.
+    fn focus_mode(&self, window: &mut Window, cx: &mut Context<Self>) {
+        match (self.mode, &self.changes) {
+            (Mode::Changes, Some(changes)) => changes.focus_handle(cx).focus(window, cx),
+            _ => self.focus.focus(window, cx),
+        }
+    }
+
+    /// Do something with the working copy, from any mode.
+    fn with_changes(&self, cx: &mut Context<Self>, act: impl FnOnce(&mut Changes, &mut Context<Changes>)) {
+        if let Some(changes) = &self.changes {
+            changes.update(cx, act);
+        }
     }
 
     fn open(&mut self, _: &Open, _: &mut Window, cx: &mut Context<Self>) {
@@ -241,26 +431,37 @@ impl DoGit {
     }
 
     fn reload(&mut self, _: &Reload, _: &mut Window, cx: &mut Context<Self>) {
+        self.reload_history(cx);
+        self.with_changes(cx, |changes, cx| changes.refresh(cx));
+    }
+
+    fn reload_history(&mut self, cx: &mut Context<Self>) {
         if let State::Ready(loaded) = &self.state {
             self.load(loaded.repo.path.clone(), cx);
         }
     }
 
-    fn button(id: &'static str, label: &'static str, theme: &Theme) -> gpui::Stateful<gpui::Div> {
-        let (hover, line) = (color(theme.hover), color(theme.line));
-        div().id(id).px_2().py(px(2.0)).rounded(px(4.0)).border_1().border_color(line).hover(move |el| el.bg(hover)).child(label)
-    }
-
-    fn toolbar(&self, theme: &'static Theme, cx: &mut Context<Self>) -> impl IntoElement {
+    fn toolbar(&self, theme: &'static Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let name_of = |path: &Path| path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned();
         let (name, detail) = match &self.state {
             State::Ready(loaded) => {
-                let repo = &loaded.repo;
-                let name = repo.path.file_name().unwrap_or(repo.path.as_os_str()).to_string_lossy().into_owned();
-                let head = repo.head_branch.clone().unwrap_or_else(|| "detached HEAD".into());
-                (name, format!("{head}  ·  {} commits", repo.commits.len()))
+                let head = loaded.repo.head_branch.clone().unwrap_or_else(|| "detached HEAD".into());
+                (name_of(&loaded.repo.path), format!("{head}  ·  {} commits", loaded.repo.commits.len()))
             }
-            State::Loading(path) => (path.display().to_string(), "Loading…".into()),
+            State::Loading(path) => (name_of(path), "Loading…".into()),
             State::Empty | State::Failed(_) => ("DoGit".into(), String::new()),
+        };
+        let changed = self.changes.as_ref().and_then(|changes| changes.read(cx).count()).filter(|&n| n > 0);
+        let tab = |id: &'static str, label: String, mode: Mode, cx: &mut Context<Self>| {
+            let (on, hover) = (self.mode == mode, color(theme.hover));
+            div()
+                .id(id)
+                .px_2()
+                .py(px(2.0))
+                .rounded(px(4.0))
+                .map(|el| if on { el.bg(color(theme.selection)) } else { el.hover(move |el| el.bg(hover)) })
+                .child(label)
+                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.show_mode(mode, window, cx)))
         };
         div()
             .flex()
@@ -272,21 +473,57 @@ impl DoGit {
             .border_b_1()
             .border_color(color(theme.line))
             .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child(name))
-            .child(div().flex_1().text_color(color(theme.weak)).child(detail))
-            .child(Self::button("reload", "Reload", theme).on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.reload(&Reload, window, cx))))
-            .child(Self::button("open", "Open…", theme).on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.open(&Open, window, cx))))
+            .child(div().flex_1().min_w_0().truncate().text_color(color(theme.weak)).child(detail))
+            .child(tab("history-mode", "History".into(), Mode::History, cx))
+            .when(self.changes.is_some(), |el| {
+                let label = changed.map_or("Changes".into(), |n| format!("Changes ({n})"));
+                el.child(tab("changes-mode", label, Mode::Changes, cx))
+            })
+            .child(parts::button("search", "Search", true, theme).on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.open_search(&Search, window, cx))))
+            .child(parts::button("reload", "Reload", true, theme).on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.reload(&Reload, window, cx))))
+            .child(parts::button("open", "Open…", true, theme).on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.open(&Open, window, cx))))
     }
 
-    fn history(&self, loaded: &Loaded, theme: &'static Theme, cx: &mut Context<Self>) -> impl IntoElement {
-        let lanes = loaded.graph.max_width().clamp(1, MAX_GRAPH_LANES);
+    /// The bar above the history, as `search_view.rs` in the egui app.
+    fn search_bar(&self, loaded: &Loaded, theme: &'static Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let at = self.selected.as_ref().and_then(|s| loaded.row_of(s.commit));
+        let found = match (&self.searching, &loaded.found) {
+            (Some(_), _) => "Searching…".into(),
+            (None, None) => String::new(),
+            (None, Some(found)) => match (found.commits.len(), at) {
+                (0, _) => "No matches".into(),
+                (n, Some(at)) => format!("{} of {n}", at + 1),
+                (1, None) => "1 match".into(),
+                (n, None) => format!("{n} matches"),
+            },
+        };
+        div()
+            .key_context("Search")
+            .on_action(cx.listener(|this, _: &NextMatch, _, cx| this.next_match(false, cx)))
+            .on_action(cx.listener(|this, _: &PreviousMatch, _, cx| this.next_match(true, cx)))
+            .flex()
+            .flex_shrink_0()
+            .items_center()
+            .gap_2()
+            .px_3()
+            .py_1()
+            .border_b_1()
+            .border_color(color(theme.line))
+            .child(div().flex_1().max_w(px(420.0)).child(self.search_field.clone()))
+            .child(div().flex_1().text_color(color(theme.weak)).child(found))
+            .child(parts::button("close-search", "✕", true, theme).on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.close_search(&CloseSearch, window, cx))))
+    }
+
+    fn history(&self, loaded: &Loaded, theme: &'static Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let lanes = loaded.graph().max_width().clamp(1, MAX_GRAPH_LANES);
         let graph_width = lanes as f32 * LANE_WIDTH + LANE_WIDTH / 2.0;
         let rows = uniform_list(
             "history",
-            loaded.repo.commits.len(),
+            loaded.rows(),
             cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
                 let State::Ready(loaded) = &this.state else { return Vec::new() };
-                let selected = this.selected.as_ref().map(|s| s.row);
-                range.map(|i| history_row(loaded, i, selected == Some(i), graph_width, theme, cx)).collect()
+                let selected = this.selected.as_ref().map(|s| s.commit);
+                range.filter_map(|row| history_row(loaded, row, selected, graph_width, theme, cx)).collect()
             }),
         )
         .size_full()
@@ -295,14 +532,14 @@ impl DoGit {
         div().relative().flex_1().min_h_0().child(rows).child(parts::scrollbar("history-bar", &handle, theme))
     }
 
-    fn details(&self, loaded: &Loaded, selected: &Selected, theme: &'static Theme, cx: &mut Context<Self>) -> impl IntoElement {
-        let commit = &loaded.repo.commits[selected.row];
+    fn details(&self, loaded: &Loaded, selected: &Selected, theme: &'static Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let commit = &loaded.repo.commits[selected.commit];
         let email = selected.text.as_ref().map(|t| format!(" <{}>", t.author_email)).unwrap_or_default();
         let body: SharedString = selected.text.as_ref().map(|t| git::message_body(&t.message).to_owned()).unwrap_or_default().into();
         let weak = color(theme.weak);
         let field = |name: &'static str, value: String| div().flex().gap_2().child(div().w(px(52.0)).flex_shrink_0().text_color(weak).child(name)).child(value);
         let parents = commit.parents.iter().enumerate().map(|(n, parent)| {
-            let row = loaded.repo.index_of.get(parent).copied();
+            let target = loaded.repo.index_of.get(parent).copied();
             div()
                 .id(("parent", n))
                 .font(parts::mono())
@@ -310,13 +547,13 @@ impl DoGit {
                 .cursor_pointer()
                 .child(parent.to_hex_with_len(8).to_string())
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    if let Some(row) = row {
-                        this.select(row, cx);
+                    if let Some(target) = target {
+                        this.select(target, cx);
                     }
                 }))
         });
         let files = match &selected.files {
-            Err(error) => div().text_color(color(theme.deleted)).child(error.clone()),
+            Err(error) => div().px_3().text_color(color(theme.deleted)).child(error.clone()),
             Ok(files) => div().flex().flex_col().children(files.iter().enumerate().map(|(i, file)| {
                 let hover = color(theme.hover);
                 div()
@@ -364,130 +601,90 @@ impl DoGit {
             .border_color(color(theme.line))
             .child(content)
             .child(parts::scrollbar("details-bar", &self.details_scroll, theme))
-            .child(splitter(Split::Details))
+            .child(parts::splitter("details-edge", EdgeAt::Left, || Split::Details))
     }
 
-    fn diff(&self, selected: &Selected, theme: &'static Theme, cx: &mut Context<Self>) -> impl IntoElement {
+    fn diff(&self, selected: &Selected, theme: &'static Theme) -> impl IntoElement + use<> {
         let file = selected.files.as_ref().ok().and_then(|files| files.get(selected.file?));
-        let note = |text: String, color: Hsla| div().p_3().text_color(color).child(text).into_any_element();
-        let mut counts = None;
-        let body = match &selected.diff {
-            None => Empty.into_any_element(),
-            Some(Err(error)) => note(error.clone(), color(theme.deleted)),
-            Some(Ok(FileDiff { note: Some(text), .. })) => note(text.clone(), color(theme.weak)),
-            Some(Ok(diff)) => {
-                counts = Some((diff.additions, diff.deletions));
-                // The list is as wide as its longest line.
-                let widest = (0..diff.lines.len()).max_by_key(|&i| diff.lines[i].text.chars().count());
-                let lines = uniform_list(
-                    "diff",
-                    diff.lines.len(),
-                    cx.processor(move |this, range: std::ops::Range<usize>, _, _| {
-                        let Some(Selected { diff: Some(Ok(diff)), .. }) = &this.selected else { return Vec::new() };
-                        range.map(|i| diff_row(diff, i, theme)).collect()
-                    }),
-                )
-                .with_width_from_item(widest)
-                .with_horizontal_sizing_behavior(ListHorizontalSizingBehavior::Unconstrained)
-                .size_full()
-                .track_scroll(&self.diff_scroll);
-                let handle = self.diff_scroll.0.borrow().base_handle.clone();
-                div().relative().size_full().child(lines).child(parts::scrollbar("diff-bar", &handle, theme)).into_any_element()
-            }
-        };
-        div()
+        let file = file.map(|file| (file.kind.letter(), theme.change(file.kind), file.path.as_str()));
+        diff_view::panel(file, selected.diff.as_ref(), &self.diff_scroll, theme)
             .relative()
-            .flex()
-            .flex_col()
             .flex_shrink_0()
             .h(self.diff_height)
             .border_t_1()
             .border_color(color(theme.line))
+            .child(parts::splitter("diff-edge", EdgeAt::Top, || Split::Diff))
+    }
+
+    fn history_mode(&self, loaded: &Loaded, theme: &'static Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        div()
+            .flex()
+            .size_full()
+            .on_drag_move(cx.listener(|this, event: &DragMoveEvent<Split>, _, cx| {
+                let (at, bounds) = (event.event.position, event.bounds);
+                match event.drag(cx) {
+                    Split::Details => this.details_width = (bounds.right() - at.x).clamp(px(240.0), bounds.size.width * 0.6),
+                    Split::Diff => this.diff_height = (bounds.bottom() - at.y).clamp(px(80.0), bounds.size.height * 0.75),
+                }
+                cx.notify();
+            }))
             .child(
                 div()
                     .flex()
-                    .gap_2()
-                    .px_3()
-                    .py_1()
-                    .when_some(file, |el, file| {
-                        el.child(div().text_color(theme.change(file.kind)).child(file.kind.letter())).child(file.path.clone())
-                    })
-                    .when_some(counts, |el, (added, deleted)| {
-                        el.child(div().text_color(color(theme.added)).child(format!("+{added}")))
-                            .child(div().text_color(color(theme.deleted)).child(format!("−{deleted}")))
-                    }),
+                    .flex_col()
+                    .flex_1()
+                    .min_w_0()
+                    .when(self.search_open, |el| el.child(self.search_bar(loaded, theme, cx)))
+                    .child(self.history(loaded, theme, cx))
+                    .when_some(self.selected.as_ref(), |el, selected| el.child(self.diff(selected, theme))),
             )
-            .child(div().flex_1().min_h_0().child(body))
-            .child(splitter(Split::Diff))
+            .when_some(self.selected.as_ref(), |el, selected| el.child(self.details(loaded, selected, theme, cx)))
     }
 }
 
-/// The strip on a panel's edge that resizes it. Each needs its own id: GPUI keeps
-/// the state of a drag by id, and two strips with one id would share it.
-fn splitter(split: Split) -> impl IntoElement {
-    let strip = div().id(("splitter", split as usize)).absolute().top_0().left_0();
-    let strip = match split {
-        Split::Details => strip.w(px(5.0)).h_full().cursor_col_resize(),
-        Split::Diff => strip.h(px(5.0)).w_full().cursor_row_resize(),
-    };
-    strip.on_drag(split, |_, _, _, cx| cx.new(|_| Empty))
-}
-
-fn history_row(loaded: &Loaded, i: usize, selected: bool, graph_width: f32, theme: &'static Theme, cx: &mut Context<DoGit>) -> impl IntoElement + use<> {
-    let commit = &loaded.repo.commits[i];
+fn history_row(
+    loaded: &Loaded,
+    row: usize,
+    selected: Option<usize>,
+    graph_width: f32,
+    theme: &'static Theme,
+    cx: &mut Context<DoGit>,
+) -> Option<impl IntoElement + use<>> {
+    let index = loaded.commit_at(row)?;
+    let commit = &loaded.repo.commits[index];
+    let query = loaded.found.as_ref().map(|found| &found.query);
+    let marked = |text: &str| parts::marked(text, &query.map_or(Vec::new(), |q| q.marks(text)), theme);
+    let hash = commit.id.to_hex_with_len(8).to_string();
+    let hash = parts::marked(&hash, &query.map_or(Vec::new(), |q| q.hash_marks(commit.id, 8)), theme);
     let (weak, hover) = (color(theme.weak), color(theme.hover));
-    div()
-        .id(i)
-        .flex()
-        .items_center()
-        .w_full()
-        .h(px(ROW))
-        .map(|el| if selected { el.bg(color(theme.selection)) } else { el.hover(move |el| el.bg(hover)) })
-        .child(parts::graph_cell(loaded.graph.row(i), graph_width, theme))
-        .child(
-            div()
-                .flex()
-                .flex_1()
-                .min_w_0()
-                .overflow_hidden()
-                .gap_2()
-                .items_center()
-                .when_some(loaded.badges.get(&commit.id), |el, row| el.child(parts::badges(row, theme)))
-                .child(div().flex_1().truncate().child(commit.summary.clone())),
-        )
-        .child(div().w(px(150.0)).pl_3().flex_shrink_0().truncate().child(commit.author_name.clone()))
-        .child(div().w(px(130.0)).pl_2().flex_shrink_0().text_color(weak).child(git::format_time(commit.time_seconds, commit.time_offset)))
-        .child(div().w(px(80.0)).flex_shrink_0().font(parts::mono()).text_size(px(12.0)).text_color(weak).child(commit.id.to_hex_with_len(8).to_string()))
-        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.select(i, cx)))
-}
-
-fn diff_row(diff: &FileDiff, i: usize, theme: &'static Theme) -> impl IntoElement + use<> {
-    let line = &diff.lines[i];
-    let (bg, sign) = match line.kind {
-        LineKind::Hunk => (Some(theme.diff_hunk_bg), ""),
-        LineKind::Added => (Some(theme.diff_added_bg), "+"),
-        LineKind::Removed => (Some(theme.diff_removed_bg), "−"),
-        LineKind::Context => (None, ""),
-    };
-    let weak = color(theme.weak);
-    let number = |no: Option<u32>| div().w(px(48.0)).flex_shrink_0().text_right().text_color(weak).child(no.map(|n| n.to_string()).unwrap_or_default());
-    let code = match line.kind {
-        LineKind::Hunk => div().text_color(weak).child(line.text.clone()),
-        _ => div().child(parts::code_line(&line.text, diff.lang, line.state, theme)),
-    };
-    div()
-        .flex()
-        .items_center()
-        .min_w_full()
-        .h(px(DIFF_ROW))
-        .whitespace_nowrap()
-        .font(parts::mono())
-        .text_size(px(12.0))
-        .when_some(bg, |el, bg| el.bg(alpha(bg)))
-        .child(number(line.old_no))
-        .child(number(line.new_no))
-        .child(div().w(px(20.0)).flex_shrink_0().text_center().child(sign))
-        .child(code.pr_4())
+    Some(
+        div()
+            .id(row)
+            .flex()
+            .items_center()
+            .w_full()
+            .h(px(ROW))
+            .map(|el| if selected == Some(index) { el.bg(color(theme.selection)) } else { el.hover(move |el| el.bg(hover)) })
+            .child(parts::graph_cell(loaded.graph().row(row), graph_width, theme))
+            .child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .gap_2()
+                    .items_center()
+                    .when_some(loaded.badges.get(&commit.id), |el, badges| el.child(parts::badges(badges, theme)))
+                    .child(div().flex_1().truncate().child(marked(&commit.summary))),
+            )
+            .child(div().w(px(150.0)).pl_3().flex_shrink_0().truncate().child(marked(&commit.author_name)))
+            .child(div().w(px(130.0)).pl_2().flex_shrink_0().text_color(weak).child(git::format_time(commit.time_seconds, commit.time_offset)))
+            .child(div().w(px(80.0)).flex_shrink_0().font(parts::mono()).text_size(px(12.0)).text_color(weak).child(hash))
+            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                this.focus.focus(window, cx);
+                this.select(index, cx);
+            })),
+    )
 }
 
 impl Focusable for DoGit {
@@ -500,26 +697,14 @@ impl Render for DoGit {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::of(window, cx);
         self.timing("drawing");
-        let centered = |text: String| div().flex_1().flex().items_center().justify_center().text_color(color(theme.weak)).child(text).into_any_element();
-        let body = match &self.state {
-            State::Empty => centered("No repository open".into()),
-            State::Loading(_) => centered("Reading the history…".into()),
-            State::Failed(error) => centered(error.clone()),
-            State::Ready(loaded) => div()
-                .flex()
-                .flex_1()
-                .min_h_0()
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .flex_1()
-                        .min_w_0()
-                        .child(self.history(loaded, theme, cx))
-                        .when_some(self.selected.as_ref(), |el, selected| el.child(self.diff(selected, theme, cx))),
-                )
-                .when_some(self.selected.as_ref(), |el, selected| el.child(self.details(loaded, selected, theme, cx)))
-                .into_any_element(),
+        let centered = |text: String| div().size_full().flex().items_center().justify_center().text_color(color(theme.weak)).child(text).into_any_element();
+        let body = match (&self.state, self.mode, &self.changes) {
+            (State::Empty, ..) => centered("No repository open".into()),
+            (State::Loading(_), ..) => centered("Reading the history…".into()),
+            (State::Failed(error), ..) => centered(error.clone()),
+            (State::Ready(_), Mode::Changes, Some(changes)) => changes.clone().into_any_element(),
+            (State::Ready(_), Mode::Changes, None) => centered("This repository has no working copy.".into()),
+            (State::Ready(loaded), Mode::History, _) => self.history_mode(loaded, theme, cx).into_any_element(),
         };
         div()
             .id("dogit")
@@ -527,20 +712,24 @@ impl Render for DoGit {
             .track_focus(&self.focus)
             .on_action(cx.listener(Self::open))
             .on_action(cx.listener(Self::reload))
+            .on_action(cx.listener(Self::open_search))
+            .on_action(cx.listener(Self::close_search))
+            .on_action(cx.listener(|this, _: &ShowHistory, window, cx| this.show_mode(Mode::History, window, cx)))
+            .on_action(cx.listener(|this, _: &ShowChanges, window, cx| this.show_mode(Mode::Changes, window, cx)))
+            .on_action(cx.listener(|this, _: &StageAll, _, cx| this.with_changes(cx, Changes::stage_all)))
+            .on_action(cx.listener(|this, _: &UnstageAll, _, cx| this.with_changes(cx, Changes::unstage_all)))
+            .on_action(cx.listener(|this, _: &Commit, _, cx| {
+                // Only where the message can be seen.
+                if this.mode == Mode::Changes {
+                    this.with_changes(cx, Changes::commit);
+                }
+            }))
             .on_action(cx.listener(|this, _: &Up, _, cx| this.step(-1, cx)))
             .on_action(cx.listener(|this, _: &Down, _, cx| this.step(1, cx)))
             .on_action(cx.listener(|this, _: &PageUp, _, cx| this.step(-this.page(), cx)))
             .on_action(cx.listener(|this, _: &PageDown, _, cx| this.step(this.page(), cx)))
-            .on_action(cx.listener(|this, _: &First, _, cx| this.select(0, cx)))
+            .on_action(cx.listener(|this, _: &First, _, cx| this.step(isize::MIN, cx)))
             .on_action(cx.listener(|this, _: &Last, _, cx| this.step(isize::MAX, cx)))
-            .on_drag_move(cx.listener(|this, event: &DragMoveEvent<Split>, _, cx| {
-                let (at, bounds) = (event.event.position, event.bounds);
-                match event.drag(cx) {
-                    Split::Details => this.details_width = (bounds.right() - at.x).clamp(px(240.0), bounds.size.width * 0.6),
-                    Split::Diff => this.diff_height = (bounds.bottom() - at.y).clamp(px(80.0), bounds.size.height * 0.75),
-                }
-                cx.notify();
-            }))
             .flex()
             .flex_col()
             .size_full()
@@ -548,65 +737,83 @@ impl Render for DoGit {
             .text_color(color(theme.text))
             .text_size(px(13.0))
             .child(self.toolbar(theme, cx))
-            .child(body)
+            .child(div().flex_1().min_h_0().child(body))
     }
 }
 
 /// The window driven with simulated input, drawn without a screen.
 #[cfg(test)]
 mod tests {
-    use gpui::{Entity, Modifiers, MouseButton, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext, point, size};
+    use gpui::{Modifiers, MouseButton, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext, point, size};
 
     use super::*;
+    use crate::changes::Side;
     use crate::worktree::tests_support::{TempDir, git, temp_repo};
 
-    /// The window on a repository of 60 commits that each add a file; row 0 is commit 59.
-    fn open(cx: &mut TestAppContext) -> (TempDir, Entity<DoGit>, &mut VisualTestContext) {
+    /// The window on `repo`.
+    fn open(repo: &Path, cx: &mut TestAppContext) -> (Entity<DoGit>, VisualTestContext) {
+        cx.update(init);
+        let (view, cx) = cx.add_window_view(|window, cx| DoGit::new(Some(repo.to_path_buf()), Instant::now(), window, cx));
+        cx.simulate_resize(size(px(1280.0), px(800.0)));
+        cx.run_until_parked();
+        (view, cx.clone())
+    }
+
+    /// 60 commits that each add a file; row 0 is commit 59.
+    fn sixty() -> (TempDir, PathBuf) {
         let (tmp, repo) = temp_repo();
         for i in 0..60 {
             std::fs::write(repo.join(format!("f{i}.rs")), "let a = 1;\n").unwrap();
             git(&repo, &["add", "."]);
             git(&repo, &["commit", "-q", "-m", &format!("commit {i}")]);
         }
-        cx.update(bind_keys);
-        let (view, cx) = cx.add_window_view(|window, cx| {
-            let view = DoGit::new(Some(repo), Instant::now(), cx);
-            view.focus.focus(window, cx);
-            view
-        });
-        cx.simulate_resize(size(px(1280.0), px(800.0)));
-        cx.run_until_parked();
-        (tmp, view, cx)
+        (tmp, repo)
     }
 
-    fn row(view: &Entity<DoGit>, cx: &mut VisualTestContext) -> Option<usize> {
-        view.read_with(cx, |view, _| view.selected.as_ref().map(|s| s.row))
+    fn keys(cx: &mut VisualTestContext, keys: &str) {
+        cx.simulate_keystrokes(keys);
+        cx.run_until_parked();
+    }
+
+    /// Cmd on macOS, Ctrl elsewhere, with `key`.
+    fn cmd(key: &str) -> String {
+        format!("{}-{key}", if cfg!(target_os = "macos") { "cmd" } else { "ctrl" })
+    }
+
+    fn selected(view: &Entity<DoGit>, cx: &mut VisualTestContext) -> Option<usize> {
+        view.read_with(cx, |view, _| view.selected.as_ref().map(|s| s.commit))
+    }
+
+    fn rows(view: &Entity<DoGit>, cx: &mut VisualTestContext) -> usize {
+        view.read_with(cx, |view, _| if let State::Ready(loaded) = &view.state { loaded.rows() } else { 0 })
     }
 
     #[gpui::test]
     fn click_and_keys_select_a_commit_and_read_its_diff(cx: &mut TestAppContext) {
-        let (_tmp, view, cx) = open(cx);
-        assert_eq!(row(&view, cx), None);
+        let (_tmp, repo) = sixty();
+        let (view, cx) = &mut open(&repo, cx);
+        assert_eq!(selected(view, cx), None);
         // The second row, below the toolbar.
         cx.simulate_click(point(px(400.0), px(38.0 + ROW * 1.5)), Modifiers::none());
         cx.run_until_parked();
-        assert_eq!(row(&view, cx), Some(1));
-        cx.simulate_keystrokes("down down up");
-        cx.run_until_parked();
-        assert_eq!(row(&view, cx), Some(2));
+        assert_eq!(selected(view, cx), Some(1));
+        keys(cx, "down down up");
+        assert_eq!(selected(view, cx), Some(2));
         view.read_with(cx, |view, _| {
             let selected = view.selected.as_ref().unwrap();
             assert_eq!(selected.files.as_ref().unwrap()[0].path, "f57.rs");
             assert_eq!(selected.diff.as_ref().unwrap().as_ref().unwrap().additions, 1);
         });
-        cx.simulate_keystrokes("end");
-        cx.run_until_parked();
-        assert_eq!(row(&view, cx), Some(59));
+        keys(cx, "end");
+        assert_eq!(selected(view, cx), Some(59));
+        keys(cx, "home");
+        assert_eq!(selected(view, cx), Some(0));
     }
 
     #[gpui::test]
     fn wheel_scrolls_the_history(cx: &mut TestAppContext) {
-        let (_tmp, view, cx) = open(cx);
+        let (_tmp, repo) = sixty();
+        let (view, cx) = &mut open(&repo, cx);
         let offset = |cx: &mut VisualTestContext| view.read_with(cx, |view, _| view.history.0.borrow().base_handle.offset().y);
         let at = point(px(400.0), px(300.0));
         for delta in [ScrollDelta::Lines(point(0.0, -3.0)), ScrollDelta::Pixels(point(px(0.0), px(-50.0)))] {
@@ -620,9 +827,9 @@ mod tests {
 
     #[gpui::test]
     fn each_edge_resizes_its_own_panel(cx: &mut TestAppContext) {
-        let (_tmp, view, cx) = open(cx);
-        cx.simulate_keystrokes("home");
-        cx.run_until_parked();
+        let (_tmp, repo) = sixty();
+        let (view, cx) = &mut open(&repo, cx);
+        keys(cx, "home");
         let sizes = |cx: &mut VisualTestContext| view.read_with(cx, |view, _| (view.details_width, view.diff_height));
         let drag = |from: gpui::Point<Pixels>, to: gpui::Point<Pixels>, cx: &mut VisualTestContext| {
             cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
@@ -636,5 +843,213 @@ mod tests {
         assert_eq!(sizes(cx), (px(480.0), px(300.0)));
         drag(point(px(400.0), px(502.0)), point(px(400.0), px(400.0)), cx);
         assert_eq!(sizes(cx), (px(480.0), px(400.0)));
+    }
+
+    #[gpui::test]
+    fn search_filters_steps_and_closes(cx: &mut TestAppContext) {
+        let (_tmp, repo) = sixty();
+        let (view, cx) = &mut open(&repo, cx);
+        keys(cx, &cmd("f"));
+        cx.simulate_input("commit 5");
+        cx.run_until_parked();
+        // 50 to 59, 45, 35, 25, 15 and 5, newest first; nothing was selected, so the first is.
+        assert_eq!((rows(view, cx), selected(view, cx)), (15, Some(0)));
+        keys(cx, "enter enter");
+        assert_eq!(selected(view, cx), Some(2));
+        keys(cx, "shift-enter shift-enter shift-enter");
+        assert_eq!(selected(view, cx), Some(54)); // around the top, to commit 5
+        // The arrow keys move in the history while typing.
+        keys(cx, "up");
+        assert_eq!(selected(view, cx), Some(44));
+        keys(cx, "escape");
+        assert_eq!((rows(view, cx), selected(view, cx)), (60, Some(44)));
+        // The text is kept, and selected: typing replaces it.
+        keys(cx, &cmd("f"));
+        assert_eq!(rows(view, cx), 15);
+        cx.simulate_input("nothing like it");
+        cx.run_until_parked();
+        assert_eq!(rows(view, cx), 0);
+    }
+
+    #[gpui::test]
+    fn stages_and_commits_with_the_keyboard(cx: &mut TestAppContext) {
+        let (_tmp, repo) = temp_repo();
+        for file in ["a.txt", "b.txt"] {
+            std::fs::write(repo.join(file), "one\n").unwrap();
+        }
+        git(&repo, &["add", "."]);
+        git(&repo, &["commit", "-q", "-m", "first"]);
+        for file in ["a.txt", "b.txt"] {
+            std::fs::write(repo.join(file), "one\ntwo\n").unwrap();
+        }
+        let (view, cx) = &mut open(&repo, cx);
+        keys(cx, &cmd("2"));
+        let changes = view.read_with(cx, |view, _| view.changes.clone().unwrap());
+        let lists = |cx: &mut VisualTestContext| {
+            changes.read_with(cx, |c, _| [Side::Unstaged, Side::Staged].map(|side| c.paths(side).join(" ")))
+        };
+        assert_eq!(lists(cx), ["a.txt b.txt", ""]);
+        keys(cx, "space");
+        assert_eq!(lists(cx), ["b.txt", "a.txt"]);
+        // The cursor stayed in the unstaged list, and its file's diff is shown.
+        assert_eq!(changes.read_with(cx, |c, _| c.shown().map(String::from)).as_deref(), Some("b.txt"));
+        // Down goes on into the staged files; Space there unstages.
+        keys(cx, "down space");
+        assert_eq!(lists(cx), ["a.txt b.txt", ""]);
+        keys(cx, "home space");
+
+        // Nothing to commit without a message.
+        keys(cx, &cmd("enter"));
+        assert_eq!(git(&repo, &["rev-list", "--count", "HEAD"]).trim(), "1");
+        let message = changes.read_with(cx, |c, _| c.message().clone());
+        cx.update(|window, cx| message.update(cx, |message, cx| message.take_focus(window, cx)));
+        cx.simulate_input("Second commit");
+        keys(cx, "enter enter");
+        cx.simulate_input("With details.");
+        keys(cx, &cmd("enter"));
+        assert_eq!(changes.read_with(cx, |c, _| c.error().map(String::from)), None);
+        assert_eq!(git(&repo, &["log", "-1", "--format=%B"]).trim(), "Second commit\n\nWith details.");
+        assert_eq!(git(&repo, &["show", "--name-only", "--format="]).trim(), "a.txt");
+        assert_eq!(lists(cx), ["b.txt", ""]);
+        assert_eq!(message.read_with(cx, |m, _| m.text().to_string()), "");
+        // The history has the new commit.
+        assert_eq!(rows(view, cx), 2);
+    }
+
+    #[gpui::test]
+    fn the_mouse_stages_and_unstages(cx: &mut TestAppContext) {
+        let (_tmp, repo) = temp_repo();
+        for file in ["a.txt", "b.txt"] {
+            std::fs::write(repo.join(file), "one\n").unwrap();
+        }
+        let (view, cx) = &mut open(&repo, cx);
+        keys(cx, &cmd("2"));
+        let changes = view.read_with(cx, |view, _| view.changes.clone().unwrap());
+        let staged = |cx: &mut VisualTestContext| changes.read_with(cx, |c, _| c.paths(Side::Staged).join(" "));
+        // The + of the first row, below the list's title; then a double click on the row that takes its place.
+        let row = |cx: &mut VisualTestContext| changes.read_with(cx, |c, _| c.top(Side::Unstaged)) + px(11.0);
+        let y = row(cx);
+        cx.simulate_click(point(px(16.0), y), Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(staged(cx), "a.txt");
+        for click_count in [1, 2] {
+            let position = point(px(120.0), y);
+            cx.simulate_event(gpui::MouseDownEvent { position, click_count, button: MouseButton::Left, ..Default::default() });
+            cx.simulate_event(gpui::MouseUpEvent { position, click_count, button: MouseButton::Left, ..Default::default() });
+        }
+        cx.run_until_parked();
+        assert_eq!(staged(cx), "a.txt b.txt");
+        keys(cx, &cmd("shift-u"));
+        assert_eq!(staged(cx), "");
+    }
+
+    #[gpui::test]
+    fn keys_still_work_after_opening_another_repository(cx: &mut TestAppContext) {
+        let (_tmp, repo) = sixty();
+        let (_other_tmp, other) = temp_repo();
+        std::fs::write(other.join("new.txt"), "one\n").unwrap();
+        let (view, cx) = &mut open(&repo, cx);
+        for shortcut in ["f", "2"] {
+            // From the search field, then from the first repository's files.
+            keys(cx, &cmd(shortcut));
+            for path in [&other, &repo] {
+                view.update(cx, |view, cx| view.load(path.clone(), cx));
+                cx.run_until_parked();
+                keys(cx, &cmd("1"));
+                assert_eq!(view.read_with(cx, |view, _| view.mode), Mode::History);
+                keys(cx, &cmd(shortcut));
+            }
+        }
+        assert_eq!(view.read_with(cx, |view, _| view.mode), Mode::Changes);
+    }
+
+    #[gpui::test]
+    fn a_refused_commit_keeps_the_message(cx: &mut TestAppContext) {
+        let (_tmp, repo) = temp_repo();
+        std::fs::write(repo.join("a.txt"), "one\n").unwrap();
+        git(&repo, &["add", "."]);
+        // No identity and no guessing one: git refuses on every system, hooks or not.
+        git(&repo, &["config", "user.useConfigOnly", "true"]);
+        git(&repo, &["config", "user.email", ""]);
+        git(&repo, &["config", "user.name", ""]);
+        let (view, cx) = &mut open(&repo, cx);
+        keys(cx, &cmd("2"));
+        let changes = view.read_with(cx, |view, _| view.changes.clone().unwrap());
+        let message = changes.read_with(cx, |c, _| c.message().clone());
+        cx.update(|window, cx| message.update(cx, |message, cx| message.take_focus(window, cx)));
+        cx.simulate_input("Mine");
+        keys(cx, &cmd("enter"));
+        assert!(changes.read_with(cx, |c, _| c.error().is_some()));
+        assert_eq!(message.read_with(cx, |m, _| m.text().to_string()), "Mine");
+        assert_eq!(changes.read_with(cx, |c, _| c.paths(Side::Staged).join(" ")), "a.txt");
+    }
+
+    #[gpui::test]
+    fn message_field_edits_text(cx: &mut TestAppContext) {
+        let (_tmp, repo) = sixty();
+        let (view, cx) = &mut open(&repo, cx);
+        keys(cx, &cmd("f"));
+        let field = view.read_with(cx, |view, _| view.search_field.clone());
+        let text = |cx: &mut VisualTestContext| field.read_with(cx, |f, _| f.text().to_string());
+        cx.simulate_input("fix the parser");
+        let word = if cfg!(target_os = "macos") { "alt" } else { "ctrl" };
+        keys(cx, &format!("{word}-backspace"));
+        assert_eq!(text(cx), "fix the ");
+        keys(cx, &format!("{} {}", cmd("z"), cmd("a")));
+        assert_eq!(text(cx), "fix the parser");
+        keys(cx, &format!("{} right {}", cmd("c"), cmd("v")));
+        assert_eq!(text(cx), "fix the parserfix the parser");
+        keys(cx, "home shift-right delete");
+        assert_eq!(text(cx), "ix the parserfix the parser");
+    }
+
+    /// Draw the screens of the repository at `DOGIT_TEST_REPO` into PNG files in
+    /// the folder `DOGIT_SHOTS`, with the system's own text and GPU drawing.
+    /// It commits nothing and stages nothing.
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore]
+    fn draw_screens() {
+        let repo = PathBuf::from(std::env::var_os("DOGIT_TEST_REPO").expect("DOGIT_TEST_REPO"));
+        let shots = PathBuf::from(std::env::var_os("DOGIT_SHOTS").expect("DOGIT_SHOTS"));
+        let text = Arc::new(gpui_platform_apple::AppleTextSystem::new());
+        let mut cx = gpui::HeadlessAppContext::with_platform(text, Arc::new(()), gpui_platform::current_headless_renderer);
+        cx.update(init);
+        let window = cx
+            .open_window(size(px(1280.0), px(800.0)), |window, cx| cx.new(|cx| DoGit::new(Some(repo), Instant::now(), window, cx)))
+            .unwrap();
+        let view = cx.update(|cx| window.entity(cx).unwrap());
+        let window = window.into();
+        cx.run_until_parked();
+        let press = |cx: &mut gpui::HeadlessAppContext, keys: &str| {
+            for key in keys.split(' ') {
+                let key = gpui::Keystroke::parse(String::from(key).leak()).unwrap();
+                cx.update_window(window, |_, window, cx| window.dispatch_keystroke(key, cx)).unwrap();
+                cx.run_until_parked();
+            }
+        };
+        let letters = |text: &str| text.chars().map(|c| if c == ' ' { "space".into() } else { c.to_string() }).collect::<Vec<_>>().join(" ");
+        for dark in [false, true] {
+            crate::theme::DRAW_DARK.set(dark);
+            let shoot = |cx: &mut gpui::HeadlessAppContext, name: &str| {
+                cx.update_window(window, |_, window, _| window.refresh()).unwrap();
+                cx.run_until_parked();
+                let file = shots.join(format!("{name}-{}.png", if dark { "dark" } else { "light" }));
+                cx.capture_screenshot(window).unwrap().save(file).unwrap();
+            };
+            press(&mut cx, &cmd("f"));
+            press(&mut cx, &letters("step diff"));
+            shoot(&mut cx, "search");
+            press(&mut cx, "escape");
+            press(&mut cx, &cmd("2"));
+            let message = cx.update(|cx| view.read(cx).changes.as_ref().unwrap().read(cx).message().clone());
+            cx.update_window(window, |_, window, cx| message.update(cx, |message, cx| message.take_focus(window, cx))).unwrap();
+            press(&mut cx, &letters("draw the screens"));
+            press(&mut cx, "enter enter");
+            press(&mut cx, &letters("a long line of details that has to wrap in the box to be seen whole and "));
+            press(&mut cx, "shift-up shift-left");
+            shoot(&mut cx, "changes");
+            press(&mut cx, &cmd("1"));
+        }
     }
 }

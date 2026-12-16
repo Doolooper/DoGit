@@ -1,4 +1,4 @@
-//! DoGit's history, commit details and diffs drawn with GPUI: an experiment
+//! DoGit's history, search, diffs and commits drawn with GPUI: an experiment
 //! to compare with the egui app (see docs/GPUI.md).
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
@@ -20,6 +20,9 @@ mod errlog;
 #[path = "../../src/file_history.rs"]
 mod file_history;
 #[allow(dead_code)]
+#[path = "../../src/file_tree.rs"]
+mod file_tree;
+#[allow(dead_code)]
 #[path = "../../src/git.rs"]
 mod git;
 #[allow(dead_code)]
@@ -29,12 +32,20 @@ mod graph;
 #[path = "../../src/highlight.rs"]
 mod highlight;
 #[allow(dead_code)]
+#[path = "../../src/search.rs"]
+mod search;
+#[allow(dead_code)]
 #[path = "../../src/stash.rs"]
 mod stash;
 #[allow(dead_code)]
 #[path = "../../src/worktree.rs"]
 mod worktree;
 
+mod changes;
+mod diff_view;
+mod edit;
+mod field;
+mod keys;
 mod parts;
 mod theme;
 mod view;
@@ -42,8 +53,9 @@ mod view;
 use std::path::PathBuf;
 use std::time::Instant;
 
-use gpui::{App, Bounds, Focusable, Menu, MenuItem, TitlebarOptions, WindowBounds, WindowOptions, prelude::*, px, size};
-use view::{DoGit, Open, Quit, Reload};
+use gpui::{App, Bounds, Menu, MenuItem, TitlebarOptions, WindowBounds, WindowOptions, prelude::*, px, size};
+use keys::{Open, Quit, Reload, Search, ShowChanges, ShowHistory};
+use view::DoGit;
 
 fn main() {
     let started = Instant::now();
@@ -54,9 +66,17 @@ fn main() {
         .or_else(|| std::env::current_dir().ok().filter(|dir| gix::discover(dir).is_ok()))
         .map(|path| std::path::absolute(&path).unwrap_or(path));
     gpui_platform::application().run(move |cx: &mut App| {
-        view::bind_keys(cx);
+        keys::init(cx);
         cx.on_action(|_: &Quit, cx| cx.quit());
-        cx.set_menus([Menu::new("DoGit").items([MenuItem::action("Open…", Open), MenuItem::action("Reload", Reload), MenuItem::action("Quit DoGit", Quit)])]);
+        cx.set_menus([
+            Menu::new("DoGit").items([MenuItem::action("Quit DoGit", Quit)]),
+            Menu::new("Repository").items([MenuItem::action("Open…", Open), MenuItem::action("Reload", Reload)]),
+            Menu::new("View").items([
+                MenuItem::action("History", ShowHistory),
+                MenuItem::action("Changes", ShowChanges),
+                MenuItem::action("Search the History", Search),
+            ]),
+        ]);
         cx.on_window_closed(|cx, _| cx.quit()).detach();
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(1280.0), px(800.0)), cx))),
@@ -64,12 +84,8 @@ fn main() {
             titlebar: Some(TitlebarOptions { title: Some("DoGit (GPUI)".into()), ..Default::default() }),
             ..Default::default()
         };
-        cx.open_window(options, move |window, cx| {
-            let view = cx.new(|cx| DoGit::new(path, started, cx));
-            view.focus_handle(cx).focus(window, cx);
-            view
-        })
-        .detach_and_log_err(cx);
+        cx.open_window(options, move |window, cx| cx.new(|cx| DoGit::new(path, started, window, cx)))
+            .detach_and_log_err(cx);
         cx.activate(true);
     });
 }

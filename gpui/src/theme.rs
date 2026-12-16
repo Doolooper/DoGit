@@ -10,6 +10,8 @@ use crate::highlight::Token;
 
 pub struct Theme {
     pub panel: u32,
+    /// Inside text fields.
+    pub field: u32,
     pub line: u32,
     pub text: u32,
     pub weak: u32,
@@ -33,6 +35,7 @@ pub struct Theme {
 
 pub static DARK: Theme = Theme {
     panel: 0x1b1b1b,
+    field: 0x0a0a0a,
     line: 0x3c3c3c,
     text: 0xc8c8c8,
     weak: 0x8c8c8c,
@@ -54,6 +57,7 @@ pub static DARK: Theme = Theme {
 
 pub static LIGHT: Theme = Theme {
     panel: 0xf8f8f8,
+    field: 0xffffff,
     line: 0xd0d0d0,
     text: 0x3c3c3c,
     weak: 0x6e6e6e,
@@ -73,9 +77,19 @@ pub static LIGHT: Theme = Theme {
     code: [0xcf222e, 0x0a3069, 0x57606a, 0x0550ae, 0x6639ba, 0x953800],
 };
 
+#[cfg(test)]
+thread_local! {
+    /// The windows of tests are always light; this draws them dark.
+    pub static DRAW_DARK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 impl Theme {
     /// The theme for the system's light or dark mode.
     pub fn of(window: &Window, _: &App) -> &'static Theme {
+        #[cfg(test)]
+        if DRAW_DARK.get() {
+            return &DARK;
+        }
         match window.appearance() {
             WindowAppearance::Light | WindowAppearance::VibrantLight => &LIGHT,
             WindowAppearance::Dark | WindowAppearance::VibrantDark => &DARK,

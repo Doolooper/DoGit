@@ -13,44 +13,62 @@ cargo run --release --manifest-path gpui/Cargo.toml -- /path/to/some/repo
 - The history with graph, branch and tag badges, author, date and hash.
 - Commit details (message, parents that can be clicked, changed files) and
   the highlighted diff of one file.
+- Search in the history (Cmd/Ctrl+F), as in the egui app: matches marked,
+  Enter and Shift+Enter to step, Esc to close.
+- Changes (Cmd/Ctrl+2): unstaged and staged files as folder trees, staging
+  by button, double click or Space, stage and unstage all, the diff of the
+  selected file, and committing (Cmd/Ctrl+Enter). The status is read again
+  after each action and when the window comes to the front. Conflicted files
+  are listed with their diff, but cannot be resolved here yet.
 - Arrow keys, Page Up/Down, Home/End; Cmd/Ctrl+O, R and Q; panels that
   resize; scrollbars; light and dark following the system.
 
 `gpui/` is a crate of its own, so its dependencies and lock file stay out of
-the app's. It compiles ten UI-free modules straight from `src/` with
+the app's. It compiles twelve UI-free modules straight from `src/` with
 `#[path]`, all unchanged: `badges`, `conflicts`, `diff`, `errlog`,
-`file_history`, `git`, `graph`, `highlight`, `stash`, `worktree`.
+`file_history`, `file_tree`, `git`, `graph`, `highlight`, `search`, `stash`,
+`worktree`.
 
 | File | Purpose |
 |---|---|
 | `gpui/src/main.rs` | The shared modules, window and menu |
-| `gpui/src/view.rs` | The window's state, background jobs, panels and rows; UI tests |
-| `gpui/src/parts.rs` | A row's graph, badges, a highlighted line, the scrollbar |
+| `gpui/src/keys.rs` | The shortcuts |
+| `gpui/src/view.rs` | The window: toolbar, History mode, search, background jobs; UI tests |
+| `gpui/src/changes.rs` | The Changes mode |
+| `gpui/src/diff_view.rs` | The diff panel, used by both modes |
+| `gpui/src/edit.rs` | A text field's text: cursor, selection, undo, input method offsets (UI-free) |
+| `gpui/src/field.rs` | The text field, one line or several |
+| `gpui/src/parts.rs` | A row's graph, badges, marked and highlighted text, buttons, resize strips, the scrollbar |
 | `gpui/src/theme.rs` | The Light and Dark colours |
 
 ## Measured
 
 macOS 27.3, M1 Pro, **Low Power Mode on**, `gpui` 0.3.0 against the egui app
 at step 28. Same release profile, four runs each, taking turns; ranges are
-lowest to highest. "Large" is a generated repository of 249,995 commits,
-"small" is this one (54 commits).
+lowest to highest. "Large" is a generated repository of 249,989 commits,
+"small" is this one (55 commits).
 
 | | GPUI | egui |
 |---|---|---|
-| Binary | 6,098,928 bytes | 6,575,520 bytes |
+| Binary | 6,414,528 bytes | 6,575,520 bytes |
 | Binary, bare window only | 4,572,592 bytes | 4,111,504 bytes |
 | Memory, bare window (one run) | 69 MB | 74 MB |
-| Memory, small repository | 62–64 MB | 112–113 MB |
-| Memory, large repository | 173–177 MB | 237–240 MB |
-| Launch to window on screen, small | 308–342 ms | 352–361 ms |
-| Launch to window on screen, large | 315–332 ms | 340–427 ms |
-| CPU time, first 5 s, large | 2.04–2.06 s | 2.24–2.27 s |
+| Memory, small repository | 63–71 MB | 110–140 MB |
+| Memory, large repository | 172–175 MB | 219–239 MB |
+| Launch to window on screen, small | 311–350 ms (first run 676) | 331–355 ms |
+| Launch to window on screen, large | 300–358 ms | 321–339 ms |
+| CPU time, first 5 s, large | 2.03–2.09 s | 2.19–2.21 s |
 | CPU time while idle | none | none |
 | Crates, macOS / Windows / Linux | 347 / 327 / 500 | 259 / 247 / 333 |
 
 Read the first rows with care: **the GPUI build has only part of the
 features**, so its binary, memory and CPU time will grow. The bare windows
 are the fair size comparison: GPUI itself costs about 0.46 MB more.
+
+Search, text fields, Changes and committing added 315,600 bytes to the GPUI
+build (from 6,098,928) and no new crate. "CPU time while idle" was none in
+six of eight GPUI runs; the first two, right after a build, used 0.1–0.3 s
+in four seconds, not looked into.
 
 ## What was learned
 
@@ -63,6 +81,15 @@ are the fair size comparison: GPUI itself costs about 0.46 MB more.
 - **UI tests without a screen.** GPUI's `test-support` draws the window in a
   unit test and simulates clicks, keys, wheel and drags. The egui app has
   nothing like it. Run them with `cargo test` in `gpui/`.
+- **Pictures without a screen.** On macOS the same tests can draw with the
+  real fonts and GPU into PNG files, in both themes:
+  `DOGIT_TEST_REPO=<repo> DOGIT_SHOTS=<folder> cargo test draw_screens -- --ignored`.
+- **`gpui-component` is too big for us.** A bare window with one of its
+  text inputs is 10,711,984 bytes, 6.1 MB over the bare window. Our own field
+  (`edit.rs`, `field.rs`, started from GPUI's `input` example) is about 800
+  lines with its tests, and covers search and commit messages.
+- **Focus can vanish.** When the focused element is no longer drawn, no
+  shortcut works until a click; `cx.on_focus_lost` puts it back (tested).
 - **Ids matter.** GPUI keeps drag state by element id: two resize strips
   with one id moved each other's panel (fixed, and tested).
 - `KeyBinding::new` panics on `secondary-…` (Cmd on macOS, Ctrl elsewhere);
@@ -71,27 +98,26 @@ are the fair size comparison: GPUI itself costs about 0.46 MB more.
 - GPUI has no scrollbars or text fields. The scrollbar here is our own, 50
   lines.
 
+Scrolling a larger repository by hand was fine.
+
 ## Not checked
 
 - **Windows and Linux**: nothing was compiled or run there. Linux also
   pulls in the most crates.
-- A real mouse wheel or trackpad: the wheel passes in a UI test, but
-  simulated screen input did not scroll the window.
-- The light theme on screen, scrolling smoothness, input methods and screen
-  readers.
-- `gpui-component` 1.0.0 (text fields, menus, dialogs): its manifest asks for
-  exactly `gpui` 0.3.0, but it was not built, nor its size measured.
+- The text field by hand: typing, selecting and the clipboard pass in UI
+  tests, with simulated keys. Input methods (Japanese, accents by long press)
+  are written for, but were not tried.
+- Screen readers.
 - `tray-icon` beside GPUI's event loop.
 
 ## What a full move still needs
 
 1. Compile on Windows and Linux in CI, before anything else is ported.
-2. Text input: search box, commit message, dialogs. Try `gpui-component` and
-   measure it; otherwise write our own from GPUI's `input` example.
+2. Menus, dialogs and tooltips of our own, as `gpui-component` is too big.
 3. Take egui's types out of the four modules above, so both front ends share
    them.
-4. The rest of the screens: Changes and Stashes modes, conflicts, branch and
-   repository windows, search, blame and file history, commit menu and its
+4. The rest of the screens: Stashes mode, resolving conflicts, branch and
+   repository windows, blame and file history, commit menu and its
    dialogs, fetch/pull/push with progress, settings, themes and accent.
 5. The app around the window: tray, single instance, watching `.git`, start
    at sign-in, toolbar in the title bar.

@@ -1,0 +1,94 @@
+//! The diff of one file: a header and the lines, as long as they are.
+//! Used for a commit's files and for local changes.
+
+use std::sync::Arc;
+
+use gpui::{AnyElement, Hsla, ListHorizontalSizingBehavior, Pixels, UniformListScrollHandle, div, prelude::*, px, uniform_list};
+
+use crate::diff::{FileDiff, LineKind};
+use crate::parts;
+use crate::theme::{Theme, alpha, color};
+
+const ROW: f32 = 18.0;
+
+/// A diff that was read, or why it could not be.
+pub type Read = Result<Arc<FileDiff>, String>;
+
+/// `file` is its change letter, the letter's colour and its path.
+pub fn panel(file: Option<(&str, Hsla, &str)>, diff: Option<&Read>, scroll: &UniformListScrollHandle, theme: &'static Theme) -> gpui::Div {
+    let note = |text: &str, color: Hsla| div().p_3().text_color(color).child(text.to_string()).into_any_element();
+    let mut counts = None;
+    let body = match diff {
+        None => gpui::Empty.into_any_element(),
+        Some(Err(error)) => note(error, color(theme.deleted)),
+        Some(Ok(diff)) => match &diff.note {
+            Some(text) => note(text, color(theme.weak)),
+            None => {
+                counts = Some((diff.additions, diff.deletions));
+                lines(diff, scroll, theme)
+            }
+        },
+    };
+    div()
+        .flex()
+        .flex_col()
+        .child(
+            div()
+                .flex()
+                .flex_shrink_0()
+                .gap_2()
+                .px_3()
+                .py_1()
+                .when_some(file, |el, (letter, color, path)| {
+                    el.child(div().text_color(color).child(letter.to_string())).child(div().min_w_0().truncate().child(path.to_string()))
+                })
+                .when_some(counts, |el, (added, deleted)| {
+                    el.child(div().text_color(color(theme.added)).child(format!("+{added}")))
+                        .child(div().text_color(color(theme.deleted)).child(format!("−{deleted}")))
+                }),
+        )
+        .child(div().flex_1().min_h_0().child(body))
+}
+
+fn lines(diff: &Arc<FileDiff>, scroll: &UniformListScrollHandle, theme: &'static Theme) -> AnyElement {
+    // The list is as wide as its longest line.
+    let widest = (0..diff.lines.len()).max_by_key(|&i| diff.lines[i].text.len());
+    let shown = Arc::clone(diff);
+    let list = uniform_list("diff", diff.lines.len(), move |range, _, _| range.map(|i| row(&shown, i, theme)).collect())
+        .with_width_from_item(widest)
+        .with_horizontal_sizing_behavior(ListHorizontalSizingBehavior::Unconstrained)
+        .size_full()
+        .track_scroll(scroll);
+    let handle = scroll.0.borrow().base_handle.clone();
+    div().relative().size_full().child(list).child(parts::scrollbar("diff-bar", &handle, theme)).into_any_element()
+}
+
+fn row(diff: &FileDiff, i: usize, theme: &'static Theme) -> gpui::Div {
+    let line = &diff.lines[i];
+    let (bg, sign) = match line.kind {
+        LineKind::Hunk => (Some(theme.diff_hunk_bg), ""),
+        LineKind::Added => (Some(theme.diff_added_bg), "+"),
+        LineKind::Removed => (Some(theme.diff_removed_bg), "−"),
+        LineKind::Context => (None, ""),
+    };
+    let weak = color(theme.weak);
+    let width = |width: f32| -> Pixels { px(width) };
+    let number = |no: Option<u32>| div().w(width(48.0)).flex_shrink_0().text_right().text_color(weak).child(no.map(|n| n.to_string()).unwrap_or_default());
+    let code = match line.kind {
+        LineKind::Hunk => div().text_color(weak).child(line.text.clone()),
+        _ => div().child(parts::code_line(&line.text, diff.lang, line.state, theme)),
+    };
+    div()
+        .flex()
+        .items_center()
+        .min_w_full()
+        .h(px(ROW))
+        .whitespace_nowrap()
+        .font(parts::mono())
+        .text_size(px(12.0))
+        .when_some(bg, |el, bg| el.bg(alpha(bg)))
+        .child(number(line.old_no))
+        .child(number(line.new_no))
+        .child(div().w(width(20.0)).flex_shrink_0().text_center().child(sign))
+        .child(code.pr_4())
+}
