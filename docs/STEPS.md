@@ -1265,6 +1265,11 @@ UI work (steps 23–25) is closed for now.
     - Two tests of the repository window failed on some Macs: its search is in
       the whole path, and the folder for temporary files can have the letters
       searched for in its random name. They look at the best match only now.
+    - After a first use: a repository opens with its newest commit selected,
+      so that its details and diff are there (there is no way to select
+      nothing); when the selected commit is gone after a reload, the first
+      one in view is taken. The graph has 3 pt more room on its left. Binary
+      unchanged; 217 tests.
     - Tried in the app on macOS: history, file tree, diff, Changes, a second
       launch. Not seen: the Dock icon by eye, and anything on Windows and
       Linux by hand.

@@ -35,7 +35,7 @@ use crate::instance::Request;
 use crate::keys::{self, *};
 use crate::look::{self, pt};
 use crate::nav::{self, TreeCursor};
-use crate::parts::{self, EdgeAt, LANE_WIDTH, MAX_GRAPH_LANES};
+use crate::parts::{self, EdgeAt};
 use crate::remote_view::{Remote, Synced};
 use crate::repos;
 use crate::repo_picker::{RepoEvent, RepoPicker, Source};
@@ -631,6 +631,7 @@ impl DoGit {
         {
             self.select(head, cx);
         }
+        self.select_one(place, cx);
         self.search_again(cx);
         self.read_file_history(false, cx);
         self.watch(cx);
@@ -707,6 +708,19 @@ impl DoGit {
             self.scroll_to_selected();
         } else if let Some(head) = self.head_commit() {
             self.select(head, cx);
+        }
+    }
+
+    /// Select a commit if none is, as in a repository just opened, or when the
+    /// selected one is gone: the first in view, which is `place` or the newest.
+    fn select_one(&mut self, place: Option<Place>, cx: &mut Context<Self>) {
+        let State::Ready(loaded) = &self.state else { return };
+        if self.selected.is_some() {
+            return;
+        }
+        let in_view = place.and_then(|(id, _)| loaded.repo.index_of.get(&id).copied()).filter(|&commit| loaded.row_of(commit).is_some());
+        if let Some(commit) = in_view.or_else(|| loaded.commit_at(0)) {
+            self.select(commit, cx);
         }
     }
 
@@ -1536,8 +1550,7 @@ impl DoGit {
     }
 
     fn history(&self, loaded: &Loaded, theme: &'static Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let lanes = loaded.graph().max_width().clamp(1, MAX_GRAPH_LANES);
-        let graph_width = lanes as f32 * LANE_WIDTH + LANE_WIDTH / 2.0;
+        let graph_width = parts::graph_width(loaded.graph().max_width());
         let rows = uniform_list(
             "history",
             loaded.rows(),
@@ -2016,7 +2029,7 @@ mod tests {
     fn click_and_keys_select_a_commit_and_read_its_diff(cx: &mut TestAppContext) {
         let (_tmp, repo) = sixty();
         let (view, cx) = &mut open(&repo, cx);
-        assert_eq!(selected(view, cx), None);
+        assert_eq!(selected(view, cx), Some(0));
         // The second row, below the toolbar.
         cx.simulate_click(point(px(400.0), px(title_bar::HEIGHT + ROW * 1.5)), Modifiers::none());
         cx.run_until_parked();
@@ -3810,21 +3823,22 @@ mod tests {
         keys(cx, "f1");
         assert!(open(cx));
         // It keeps the keys of the window behind it to itself, and scrolls.
-        keys(cx, &format!("{} end pagedown up home", cmd("2")));
-        assert!(open(cx) && view.read_with(cx, |view, _| view.mode == Mode::History && view.selected.is_none()));
+        keys(cx, &format!("{} home pagedown up end", cmd("2")));
+        assert!(open(cx) && view.read_with(cx, |view, _| view.mode == Mode::History));
+        assert_eq!(selected(view, cx), Some(0));
         keys(cx, "f1");
         assert!(!open(cx));
         keys(cx, "f1 escape");
         assert!(!open(cx));
         // The keyboard is back.
         keys(cx, "down");
-        assert_eq!(selected(view, cx), Some(0));
+        assert_eq!(selected(view, cx), Some(1));
         // From the settings menu, where it comes after the four choices.
         keys(cx, &format!("{} down down down down enter", cmd(",")));
         assert!(open(cx) && !settings.read_with(cx, |settings, _| settings.is_open()));
         keys(cx, "enter down");
         assert!(!open(cx));
-        assert_eq!(selected(view, cx), Some(1));
+        assert_eq!(selected(view, cx), Some(2));
     }
 
     #[gpui::test]
@@ -3946,6 +3960,29 @@ mod tests {
         changes.update(cx, |changes, cx| changes.release(cx));
         quiet(cx);
         assert_eq!(rows(view, cx), before + 2);
+    }
+
+    /// There is no way to select nothing, so it does not start that way either.
+    #[gpui::test]
+    fn a_commit_is_always_selected(cx: &mut TestAppContext) {
+        let (_tmp, dir, file) = known();
+        let (view, _, cx) = &mut open_repos(Some(&dir.join("one")), &file, cx);
+        assert_eq!(selected_message(view, cx), "one");
+        keys(cx, "t w o enter");
+        assert_eq!((opened(view, cx), selected_message(view, cx)), ("two".into(), "two".into()));
+
+        // When the selected commit is gone, the newest takes its place, with its files.
+        let repo = dir.join("two");
+        commit_file(&repo, "file.txt", "kept\n");
+        commit_file(&repo, "file.txt", "dropped\n");
+        changed(view, HISTORY, cx);
+        assert_eq!(selected_message(view, cx), "two");
+        keys(cx, "home");
+        assert_eq!(selected_message(view, cx), "file.txt: dropped");
+        git(&repo, &["reset", "-q", "--hard", "HEAD~"]);
+        git(&repo, &["reflog", "expire", "--expire=now", "--all"]);
+        changed(view, HISTORY, cx);
+        assert_eq!((selected_message(view, cx), shown_file(view, cx)), ("file.txt: kept".into(), "file.txt".into()));
     }
 
     #[gpui::test]

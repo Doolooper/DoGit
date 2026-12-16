@@ -19,9 +19,16 @@ use crate::look::{self, pt};
 use crate::nav;
 use crate::theme::{Theme, color};
 
-pub const LANE_WIDTH: f32 = 14.0;
-pub const MAX_GRAPH_LANES: usize = 24;
+const LANE_WIDTH: f32 = 14.0;
+const MAX_GRAPH_LANES: usize = 24;
+/// Room between the edge of the window and the first lane.
+const GRAPH_PAD: f32 = 3.0;
 const DOT_RADIUS: f32 = 4.0;
+
+/// How wide the graph of `lanes` lanes is drawn, with the room on both sides.
+pub fn graph_width(lanes: usize) -> f32 {
+    GRAPH_PAD + lanes.clamp(1, MAX_GRAPH_LANES) as f32 * LANE_WIDTH + LANE_WIDTH / 2.0
+}
 
 /// One row's part of the graph, `width` wide and as high as the row.
 pub fn graph_cell(row: GraphRow, width: f32, theme: &'static Theme) -> impl IntoElement {
@@ -31,7 +38,7 @@ pub fn graph_cell(row: GraphRow, width: f32, theme: &'static Theme) -> impl Into
 fn paint_graph(bounds: Bounds<Pixels>, row: &GraphRow, theme: &Theme, window: &mut Window) {
     let rem = window.rem_size();
     let px = |points: f32| pt(points).to_pixels(rem);
-    let x = |lane: usize| bounds.left() + px(LANE_WIDTH / 2.0 + lane.min(MAX_GRAPH_LANES) as f32 * LANE_WIDTH);
+    let x = |lane: usize| bounds.left() + px(GRAPH_PAD + LANE_WIDTH / 2.0 + lane.min(MAX_GRAPH_LANES) as f32 * LANE_WIDTH);
     let y = |y: Y| match y {
         Y::Top => bounds.top(),
         Y::Center => bounds.center().y,
