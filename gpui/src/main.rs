@@ -38,6 +38,9 @@ mod graph;
 #[path = "../../src/highlight.rs"]
 mod highlight;
 #[allow(dead_code)]
+#[path = "../../src/repos.rs"]
+mod repos;
+#[allow(dead_code)]
 #[path = "../../src/search.rs"]
 mod search;
 #[allow(dead_code)]
@@ -54,6 +57,8 @@ mod edit;
 mod field;
 mod keys;
 mod parts;
+mod picker;
+mod repo_picker;
 mod stashes;
 mod theme;
 mod view;
@@ -63,16 +68,19 @@ use std::time::Instant;
 
 use gpui::{App, Bounds, Menu, MenuItem, TitlebarOptions, WindowBounds, WindowOptions, prelude::*, px, size};
 use keys::{Open, Quit, Reload, Search, ShowChanges, ShowHistory, ShowStashes, SwitchBranch};
+use repos::RepoList;
 use view::DoGit;
 
 fn main() {
     let started = Instant::now();
-    // `dogit-gpui [path]`: that repository, or the current folder if it is one.
+    // `dogit-gpui [path]`: that repository, the current folder if it is in one,
+    // or the last one opened, here or in the egui app.
     let path = std::env::args_os()
         .nth(1)
         .map(PathBuf::from)
         .or_else(|| std::env::current_dir().ok().filter(|dir| gix::discover(dir).is_ok()))
-        .map(|path| std::path::absolute(&path).unwrap_or(path));
+        .map(|path| repos::normalize(&path))
+        .or_else(|| RepoList::load().startup());
     gpui_platform::application().run(move |cx: &mut App| {
         keys::init(cx);
         cx.on_action(|_: &Quit, cx| cx.quit());
@@ -93,7 +101,7 @@ fn main() {
             titlebar: Some(TitlebarOptions { title: Some("DoGit (GPUI)".into()), ..Default::default() }),
             ..Default::default()
         };
-        cx.open_window(options, move |window, cx| cx.new(|cx| DoGit::new(path, started, window, cx)))
+        cx.open_window(options, move |window, cx| cx.new(|cx| DoGit::new(path, Box::new(RepoList::load), started, window, cx)))
             .detach_and_log_err(cx);
         cx.activate(true);
     });

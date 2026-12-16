@@ -15,6 +15,11 @@ cargo run --release --manifest-path gpui/Cargo.toml -- /path/to/some/repo
   the highlighted diff of one file.
 - Search in the history (Cmd/Ctrl+F), as in the egui app: matches marked,
   Enter and Shift+Enter to step, Esc to close.
+- The repository window (Cmd/Ctrl+O, the repository button, and by itself
+  when there is nothing to open), as in the egui app: pinned and recent
+  repositories with their branches, search, a typed path, Add… with the
+  system's dialog, pin (Cmd/Ctrl+P) and remove (Delete). It starts with the
+  path given, the current folder, or the last repository opened.
 - The branch window (Cmd/Ctrl+B, the branch button, or a row's `+N`), as in
   the egui app: branches and tags as a folding tree, fuzzy search, checkout
   (a tag asks first) and Show in history. After a checkout the history
@@ -39,17 +44,23 @@ cargo run --release --manifest-path gpui/Cargo.toml -- /path/to/some/repo
   resize; scrollbars; light and dark following the system.
 
 `gpui/` is a crate of its own, so its dependencies and lock file stay out of
-the app's. It compiles fourteen UI-free modules straight from `src/` with
+the app's. It compiles fifteen UI-free modules straight from `src/` with
 `#[path]`, all unchanged: `badges`, `branches`, `conflicts`, `diff`,
 `errlog`, `file_history`, `file_tree`, `fuzzy`, `git`, `graph`, `highlight`,
-`search`, `stash`, `worktree`.
+`repos`, `search`, `stash`, `worktree`.
+
+Both apps keep the list of repositories in the same `repos.txt`. This one
+reads it again before each change; the egui app only reads it at start, so if
+both run, what the egui app writes last wins.
 
 | File | Purpose |
 |---|---|
 | `gpui/src/main.rs` | The shared modules, window and menu |
 | `gpui/src/keys.rs` | The shortcuts |
 | `gpui/src/view.rs` | The window: toolbar, History mode, search, background jobs; UI tests |
+| `gpui/src/repo_picker.rs` | The repository window |
 | `gpui/src/branch_picker.rs` | The branch window |
+| `gpui/src/picker.rs` | What those two share: stepping, rows, footer |
 | `gpui/src/changes.rs` | The Changes mode |
 | `gpui/src/changes/resolve.rs` | Its conflicts box, Resolve menu and Abort question |
 | `gpui/src/stashes.rs` | The Stashes mode and its dialogs |
@@ -65,12 +76,12 @@ macOS 27.3, M1 Pro, **Low Power Mode on**, `gpui` 0.3.0 against the egui app
 at step 28. Same release profile, four runs each, taking turns; ranges are
 lowest to highest. "Large" is a generated repository of 249,989 commits,
 "small" is this one (55 commits). Memory, start and CPU are from before the
-Stashes mode, resolving conflicts and the branch window; the binary is with
-all three.
+Stashes mode, resolving conflicts and the branch and repository windows; the
+binary is with all of them.
 
 | | GPUI | egui |
 |---|---|---|
-| Binary | 6,712,944 bytes | 6,575,520 bytes |
+| Binary | 6,779,392 bytes | 6,575,520 bytes |
 | Binary, bare window only | 4,572,592 bytes | 4,111,504 bytes |
 | Memory, bare window (one run) | 69 MB | 74 MB |
 | Memory, small repository | 63–71 MB | 110–140 MB |
@@ -86,8 +97,9 @@ features**, so its binary, memory and CPU time will grow. The bare windows
 are the fair size comparison: GPUI itself costs about 0.46 MB more.
 
 Search, text fields, Changes and committing added 315,600 bytes to the GPUI
-build (from 6,098,928), the Stashes mode 116,144, resolving conflicts 49,712
-and the branch window 132,560; none of them a new crate. The GPUI build is
+build (from 6,098,928), the Stashes mode 116,144, resolving conflicts 49,712,
+the branch window 132,560 and the repository window 66,448; none of them a
+new crate. The GPUI build is
 now the larger one, with fewer features.
 
 "CPU time while idle" was none in six of eight GPUI runs; the first two,
@@ -145,7 +157,7 @@ right after a build, used 0.1–0.3 s in four seconds, not looked into.
 2. Tooltips of our own, as `gpui-component` is too big.
 3. Take egui's types out of the four modules above, so both front ends share
    them.
-4. The rest of the screens: the repository window, blame and file history,
+4. The rest of the screens: blame and file history,
    the right-click menus on commits, files and stashes, commit dialogs,
    fetch/pull/push with progress, settings, themes and accent.
 5. The app around the window: tray, single instance, watching `.git`, start

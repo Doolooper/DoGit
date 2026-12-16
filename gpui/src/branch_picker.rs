@@ -14,9 +14,8 @@ use crate::field::{Changed, Field};
 use crate::git::RepoData;
 use crate::keys::{Cancel, Collapse, Confirm, Down, Expand, First, Last, PageDown, PageUp, ShowInHistory, Up};
 use crate::parts;
+use crate::picker::{self, ROW};
 use crate::theme::{Theme, color};
-
-const ROW: f32 = 24.0;
 
 pub enum PickerEvent {
     /// The window closed; the keyboard is free.
@@ -73,17 +72,8 @@ fn pick_of(rows: &[Row], i: usize) -> Option<Pick> {
     }
 }
 
-/// The row `by` further from `at`, passing over headers; stays when there is none that way.
 fn step(rows: &[Row], at: Option<usize>, by: isize) -> Option<usize> {
-    let selectable = |&i: &usize| !matches!(rows[i], Row::Header { .. });
-    let last = rows.len().checked_sub(1)?;
-    let Some(at) = at else { return (0..=last).find(selectable) };
-    let to = at.saturating_add_signed(by).min(last);
-    if by < 0 {
-        (0..=to).rev().find(selectable).or_else(|| (to..=at).find(selectable))
-    } else {
-        (to..=last).find(selectable).or_else(|| (at..=to).rev().find(selectable))
-    }
+    picker::step(rows.len(), at, by, |i| !matches!(rows[i], Row::Header { .. }))
 }
 
 /// The folder that a row is in.
@@ -103,6 +93,10 @@ impl BranchPicker {
         let search = cx.new(|cx| Field::new("Search branches and tags", false, cx));
         cx.subscribe(&search, |this, _, _: &Changed, cx| this.searched(cx)).detach();
         Self { search, expanded: HashMap::new(), scroll: UniformListScrollHandle::new(), open: None }
+    }
+
+    pub fn is_open(&self) -> bool {
+        self.open.is_some()
     }
 
     /// Open the window on the branches of `repo`, at the ref `at` (its full
@@ -316,19 +310,14 @@ impl BranchPicker {
     fn row(&self, open: &Opened, i: usize, selected: Option<usize>, theme: &'static Theme, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         let row = open.rows.get(i)?;
         let on = selected == Some(i);
-        let (weak, hover) = (color(theme.weak), color(theme.hover));
-        let base = div().id(i).flex().items_center().gap_1().w_full().h(px(ROW)).pr_4();
+        let base = picker::row(i);
         let indent = |depth: usize| px(8.0 + depth as f32 * 16.0);
-        let small = |text: String| div().flex_shrink_0().text_size(px(12.0)).text_color(weak).child(text);
-        let mark = || div().w(px(14.0)).flex_shrink_0().text_center();
+        let small = |text: String| picker::small(text, theme);
         let base = match row {
-            Row::Header { section } => {
-                let title = open.catalog.sections[*section].title.to_uppercase();
-                return Some(base.items_end().pl_2().pb_1().child(small(title).text_size(px(11.0))));
-            }
+            Row::Header { section } => return Some(picker::header(base, &open.catalog.sections[*section].title, theme)),
             Row::Folder { name, depth, count, expanded, .. } => base
                 .pl(indent(*depth))
-                .child(mark().text_color(weak).child(if *expanded { "▾" } else { "▸" }))
+                .child(picker::mark().text_color(color(theme.weak)).child(if *expanded { "▾" } else { "▸" }))
                 .child(div().flex_1().min_w_0().truncate().child(format!("{name}/")))
                 .child(small(count.to_string())),
             Row::Ref { section, index, depth, label, highlight } => {
@@ -341,7 +330,7 @@ impl BranchPicker {
                     .child(parts::marked(label, highlight, theme));
                 let base = base
                     .pl(indent(*depth))
-                    .child(mark().when(branch.is_head, |el| el.text_color(color(theme.badge_current)).child("●")))
+                    .child(picker::mark().when(branch.is_head, |el| el.text_color(color(theme.badge_current)).child("●")))
                     .child(name);
                 if on {
                     let button = |id, label, enabled| parts::button(id, label, enabled && !open.busy, theme);
@@ -361,9 +350,7 @@ impl BranchPicker {
             }
         };
         Some(
-            base.rounded(px(3.0))
-                .map(|el| if on { el.bg(color(theme.selection)) } else { el.hover(move |el| el.bg(hover)) })
-                .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+            picker::selectable(base, on, theme).on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
                     let is_folder = this.open.as_ref().is_some_and(|open| matches!(open.rows.get(i), Some(Row::Folder { .. })));
                     // The second click of a double click comes after the first one selected the row.
                     if event.click_count() != 2 || is_folder {
@@ -387,7 +374,7 @@ impl BranchPicker {
         } else {
             (format!("Enter: checkout  ·  {show}: show in history  ·  ←/→: fold  ·  Esc: close"), theme.weak)
         };
-        div().id("footer").max_h(px(110.0)).overflow_y_scroll().text_size(px(12.0)).text_color(color(text_color)).child(text)
+        picker::footer(text, color(text_color))
     }
 }
 
@@ -395,8 +382,7 @@ impl Render for BranchPicker {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let Some(open) = &self.open else { return gpui::Empty.into_any_element() };
         let theme = Theme::of(window, cx);
-        // The whole window is about 70 % of the main one.
-        let height = (window.viewport_size().height * 0.7 - px(130.0)).max(px(ROW * 5.0));
+        let height = picker::list_height(window);
         let list = if open.rows.is_empty() {
             let searching = !self.search.read(cx).text().trim().is_empty();
             parts::hint(if searching { "No branch matches." } else { "This repository has no branches." }, theme).h(height).flex_none()
@@ -417,7 +403,7 @@ impl Render for BranchPicker {
         };
         let page = parts::page(&self.scroll, ROW);
         let panel = parts::dialog_panel("Switch branch", theme)
-            .w(px(620.0))
+            .w(picker::WIDTH)
             .key_context("Dialog Picker")
             .on_action(cx.listener(|this, _: &Confirm, _, cx| this.activate(cx)))
             .on_action(cx.listener(|this, _: &ShowInHistory, _, cx| this.show_in_history(cx)))
@@ -453,10 +439,6 @@ pub mod tests {
     use super::*;
 
     impl BranchPicker {
-        pub fn is_open(&self) -> bool {
-            self.open.is_some()
-        }
-
         /// What the rows say, the selected one in brackets, for the window's tests.
         pub fn shown(&self) -> Vec<String> {
             let Some(open) = &self.open else { return Vec::new() };
@@ -490,20 +472,6 @@ pub mod tests {
         let folder = |depth| Row::Folder { section: 0, key: String::new(), name: String::new(), depth, count: 1, expanded: true };
         // 0 header, 1 folder, 2 folder inside, 3 leaf in that, 4 leaf in 1, 5 leaf, 6 header, 7 leaf.
         vec![Row::Header { section: 0 }, folder(0), folder(1), leaf(2), leaf(1), leaf(0), Row::Header { section: 1 }, leaf(0)]
-    }
-
-    #[test]
-    fn steps_pass_over_headers_and_stop_at_the_ends() {
-        let rows = rows();
-        assert_eq!(step(&rows, None, 0), Some(1));
-        assert_eq!(step(&rows, Some(5), 1), Some(7));
-        assert_eq!(step(&rows, Some(7), -1), Some(5));
-        assert_eq!(step(&rows, Some(1), -1), Some(1));
-        assert_eq!(step(&rows, Some(7), 1), Some(7));
-        assert_eq!(step(&rows, Some(4), isize::MIN), Some(1));
-        assert_eq!(step(&rows, Some(4), isize::MAX), Some(7));
-        assert_eq!(step(&rows, Some(4), 2), Some(7));
-        assert_eq!(step(&[], None, 1), None);
     }
 
     #[test]

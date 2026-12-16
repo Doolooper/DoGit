@@ -9,7 +9,8 @@ actions!(
     dogit,
     [
         Open, Reload, Quit, SwitchBranch, ShowHistory, ShowChanges, ShowStashes, Search, CloseSearch, NextMatch, PreviousMatch, Up, Down,
-        PageUp, PageDown, First, Last, Expand, Collapse, ToggleStaged, StageAll, UnstageAll, Commit, Confirm, Cancel, ShowInHistory
+        PageUp, PageDown, First, Last, Expand, Collapse, ToggleStaged, StageAll, UnstageAll, Commit, Confirm, Cancel, ShowInHistory,
+        TogglePin, RemoveRepo
     ]
 );
 
@@ -50,6 +51,7 @@ pub fn init(cx: &mut App) {
         bind("pageup", PageUp, "Picker", cx),
         bind("pagedown", PageDown, "Picker", cx),
         bind("secondary-enter", ShowInHistory, "Picker", cx),
+        bind("secondary-p", TogglePin, "Repositories", cx),
         bind("enter", NextMatch, "Search", cx),
         bind("shift-enter", PreviousMatch, "Search", cx),
         bind("space", ToggleStaged, "Files", cx),
@@ -64,6 +66,7 @@ pub fn init(cx: &mut App) {
         bind("end", Last, "Picker > Empty", cx),
         bind("left", Collapse, "Picker > Empty", cx),
         bind("right", Expand, "Picker > Empty", cx),
+        bind("delete", RemoveRepo, "Repositories > Empty", cx),
     ]);
     cx.bind_keys(keys);
 }
