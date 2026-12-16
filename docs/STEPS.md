@@ -76,7 +76,7 @@ UI-free modules:
 | `src/repo_picker.rs` | The repository window (Ctrl+O), folder picker | Yes (egui only) |
 | `src/main.rs` | Window setup and icon; the repository argument and `--hidden`; handing off to a running copy; on macOS, the toolbar in the title bar and starting out of the Dock when hidden | Yes (eframe only) |
 | `build.rs` | Embeds `assets/icon/dogit.ico` in the Windows .exe | No |
-| `.github/workflows/ci.yml` | CI: tests, clippy and binary size on Windows, Linux and macOS | No |
+| `.github/workflows/ci.yml` | CI: tests, clippy and binary size on Windows, Linux and macOS, also of the GPUI experiment | No |
 | `.github/workflows/release.yml` | Windows installer and zip: signed when the certificate secrets are set, installed and uninstalled on the runner as a check, published as a GitHub Release on a `v*` tag, then submitted to winget when `WINGET_TOKEN` is set | No |
 | `packaging/windows/dogit.iss` | Inno Setup script for the Windows installer: per-user install, Start menu, "Open in DoGit" on folders, uninstaller | No |
 | `packaging/windows/winget.ps1` | Writes a release's winget manifests (version, installer, en-US locale) for `wingetcreate submit` | No |

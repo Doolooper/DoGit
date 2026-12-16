@@ -181,6 +181,8 @@ Stashes mode and everything added after it; the binary is with all of it.
 | | GPUI | egui |
 |---|---|---|
 | Binary | 7,534,080 bytes | 6,575,520 bytes |
+| Binary, Windows (CI) | 9,338,880 bytes | 7,485,952 bytes |
+| Binary, Linux (CI) | 18,271,616 bytes | 11,319,160 bytes |
 | Binary, bare window only | 4,572,592 bytes | 4,111,504 bytes |
 | Memory, bare window (one run) | 69 MB | 74 MB |
 | Memory, small repository | 63–71 MB | 110–140 MB |
@@ -345,10 +347,19 @@ right after a build, used 0.1–0.3 s in four seconds, not looked into.
   (`DoGit::follow`) takes what it waits for as arguments, so the tests bring
   their own; the real watcher was run in the app, on a throwaway repository.
 
+## CI
+
+`ci.yml` has a job for `gpui/` on Windows, Linux and macOS: the tests, clippy
+and the binary size, with warnings as errors. Linux needs
+`libxkbcommon-x11-dev`, `libxcb1-dev` and `libfontconfig-dev` on top of the
+egui app's packages. The first runs found one fault in the app, a call that
+GPUI has on macOS only (placing the window buttons), and two in the tests:
+helpers that only macOS uses, and `\\?\` paths in a list of repositories.
+
 ## Not checked
 
-- **Windows and Linux**: nothing was compiled or run there. Linux also
-  pulls in the most crates.
+- **Windows and Linux** by hand: CI builds the app there and runs its tests,
+  but nobody has seen its window, tray or fonts on either.
 - The text field by hand: typing, selecting and the clipboard pass in UI
   tests, with simulated keys. Input methods (Japanese, accents by long press)
   are written for, but were not tried.
@@ -357,7 +368,7 @@ right after a build, used 0.1–0.3 s in four seconds, not looked into.
   local repositories.
 - The tray's Open recent and Fetch by hand (Quit was used; their code has the
   same way in as a later launch, which was tried). Hiding the window, its
-  return and the tray on Windows, where nothing was compiled.
+  return and the tray on Windows, where they were only compiled.
 - A real sign-in. The entry was written, checked by `plutil` and removed from
   the settings menu, and its command was run from `/` with almost no
   environment, as the system would.
@@ -366,6 +377,7 @@ right after a build, used 0.1–0.3 s in four seconds, not looked into.
 
 ## What a full move still needs
 
-1. Compile on Windows and Linux in CI, before anything else is ported.
+1. Try it by hand on Windows and Linux, and find out what makes the Linux
+   binary so much larger.
 2. A decision on one DoGit: the two apps now have an `instance.txt` and a
    sign-in entry each.
