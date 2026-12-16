@@ -169,7 +169,11 @@ impl Changes {
         self.status.as_ref().map(|status| status.entries.len())
     }
 
-    /// A git command runs, from here or from the Stashes mode.
+    pub fn status(&self) -> Option<&WorkingStatus> {
+        self.status.as_ref()
+    }
+
+    /// A git command runs, from here, the Stashes mode, the branch window or the toolbar.
     pub fn is_busy(&self) -> bool {
         self.busy
     }

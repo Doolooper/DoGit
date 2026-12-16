@@ -37,6 +37,8 @@ mod graph;
 #[allow(dead_code)]
 #[path = "../../src/highlight.rs"]
 mod highlight;
+#[path = "../../src/remote.rs"]
+mod remote;
 #[allow(dead_code)]
 #[path = "../../src/repos.rs"]
 mod repos;
@@ -60,6 +62,7 @@ mod file_menu;
 mod keys;
 mod parts;
 mod picker;
+mod remote_view;
 mod repo_picker;
 mod stashes;
 mod theme;
@@ -69,7 +72,7 @@ use std::path::PathBuf;
 use std::time::Instant;
 
 use gpui::{App, Bounds, Menu, MenuItem, TitlebarOptions, WindowBounds, WindowOptions, prelude::*, px, size};
-use keys::{Open, Quit, Reload, Search, ShowChanges, ShowHistory, ShowStashes, SwitchBranch};
+use keys::{Fetch, Open, Pull, Push, Quit, Reload, Search, ShowChanges, ShowHistory, ShowStashes, SwitchBranch};
 use repos::RepoList;
 use view::DoGit;
 
@@ -88,7 +91,16 @@ fn main() {
         cx.on_action(|_: &Quit, cx| cx.quit());
         cx.set_menus([
             Menu::new("DoGit").items([MenuItem::action("Quit DoGit", Quit)]),
-            Menu::new("Repository").items([MenuItem::action("Open…", Open), MenuItem::action("Switch Branch…", SwitchBranch), MenuItem::action("Reload", Reload)]),
+            Menu::new("Repository").items([
+                MenuItem::action("Open…", Open),
+                MenuItem::action("Switch Branch…", SwitchBranch),
+                MenuItem::separator(),
+                MenuItem::action("Fetch", Fetch),
+                MenuItem::action("Pull", Pull),
+                MenuItem::action("Push", Push),
+                MenuItem::separator(),
+                MenuItem::action("Reload", Reload),
+            ]),
             Menu::new("View").items([
                 MenuItem::action("History", ShowHistory),
                 MenuItem::action("Changes", ShowChanges),
@@ -99,7 +111,7 @@ fn main() {
         cx.on_window_closed(|cx, _| cx.quit()).detach();
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(1280.0), px(800.0)), cx))),
-            window_min_size: Some(size(px(640.0), px(400.0))),
+            window_min_size: Some(size(px(760.0), px(400.0))),
             titlebar: Some(TitlebarOptions { title: Some("DoGit (GPUI)".into()), ..Default::default() }),
             ..Default::default()
         };

@@ -3,10 +3,11 @@
 
 use std::io::Read as _;
 use std::path::Path;
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 
@@ -82,17 +83,22 @@ pub fn run_streaming(repo: &Path, args: &[&str], progress: &Sender<String>, canc
         out
     });
 
-    // Kill git when the user cancels.
+    // Stop git when the user cancels; by force if it does not end by itself.
     let finished = Arc::new(AtomicBool::new(false));
     let watcher = {
         let child = Arc::clone(&child);
         let cancel = Arc::clone(cancel);
         let finished = Arc::clone(&finished);
         std::thread::spawn(move || {
+            let mut asked = None;
             while !finished.load(Ordering::Relaxed) {
                 if cancel.load(Ordering::Relaxed) {
-                    let _ = child.lock().expect("child lock").kill();
-                    return;
+                    let force = asked.get_or_insert_with(Instant::now).elapsed() > Duration::from_secs(2);
+                    let mut child = child.lock().expect("child lock");
+                    // Not once it has ended: its number may be another program's by then.
+                    if let Ok(None) = child.try_wait() {
+                        stop_tree(child.id(), force);
+                    }
                 }
                 std::thread::sleep(Duration::from_millis(100));
             }
@@ -139,15 +145,68 @@ pub fn run_streaming(repo: &Path, args: &[&str], progress: &Sender<String>, canc
         bail!("cancelled");
     }
     // Progress lines that also ended with `\n` (e.g. "Receiving objects: 100% ..., done.") are noise here.
-    let messages: Vec<String> = messages.into_iter().filter(|m| parse_percent(m).is_none()).collect();
+    let messages: Vec<String> = messages.into_iter().filter(|m| parse_percent(m).is_none() && !is_statistics(m)).collect();
     if !status.success() {
-        let text = if messages.is_empty() { stdout.trim().to_string() } else { messages.join("\n") };
+        // A pull says on stdout which files conflict.
+        let mut text = messages.join("\n");
+        if !text.is_empty() && !stdout.trim().is_empty() {
+            text.push('\n');
+        }
+        text.push_str(stdout.trim());
         crate::errlog::git_failed(repo, args, &text);
         bail!("git {} failed: {}", args.first().unwrap_or(&""), text);
     }
     let mut summary = messages;
     summary.extend(stdout.lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_string));
     Ok(summary.join("\n"))
+}
+
+/// What the server counted while it prepared the objects.
+fn is_statistics(line: &str) -> bool {
+    line.starts_with("remote: Enumerating objects:") || line.starts_with("remote: Total ")
+}
+
+/// Stop a process and the ones it started: `git pull` runs `git fetch`, which
+/// would go on alone and keep our end of its output open. Git removes its lock
+/// files when it is asked to end, not when it is killed (`force`).
+#[cfg(not(windows))]
+fn stop_tree(pid: u32, force: bool) {
+    let processes = Command::new("ps").args(["-A", "-o", "pid=,ppid="]).output().map(|out| out.stdout).unwrap_or_default();
+    let tree = tree_of(pid, &String::from_utf8_lossy(&processes));
+    let _ = Command::new("kill").arg(if force { "-KILL" } else { "-TERM" }).args(tree.iter().map(u32::to_string)).stderr(Stdio::null()).status();
+}
+
+/// Windows has no way to ask a program without a window to end.
+#[cfg(windows)]
+fn stop_tree(pid: u32, _force: bool) {
+    use std::os::windows::process::CommandExt as _;
+    let mut command = Command::new("taskkill");
+    // CREATE_NO_WINDOW, as in `git_command`.
+    command.args(["/T", "/F", "/PID", &pid.to_string()]).stdout(Stdio::null()).stderr(Stdio::null()).creation_flags(0x0800_0000);
+    let _ = command.status();
+}
+
+/// `root` and the processes below it, from lines of "pid parent".
+#[cfg_attr(windows, allow(dead_code))]
+fn tree_of(root: u32, processes: &str) -> Vec<u32> {
+    let pairs: Vec<(u32, u32)> = processes
+        .lines()
+        .filter_map(|line| {
+            let mut numbers = line.split_whitespace().map(str::parse);
+            Some((numbers.next()?.ok()?, numbers.next()?.ok()?))
+        })
+        .collect();
+    let mut tree = vec![root];
+    let mut at = 0;
+    while let Some(&parent) = tree.get(at) {
+        for &(pid, _) in pairs.iter().filter(|&&(_, p)| p == parent) {
+            if !tree.contains(&pid) {
+                tree.push(pid);
+            }
+        }
+        at += 1;
+    }
+    tree
 }
 
 /// The percentage in a git progress line such as
@@ -231,9 +290,51 @@ mod tests {
         let err = run(&a, &RemoteOp::Push, &tx, &cancel).unwrap_err().to_string();
         assert!(err.contains("rejected"), "{err}");
 
+        // A pull that conflicts names the file.
+        std::fs::write(a.join("file.txt"), "a side\n").unwrap();
+        worktree::stage_all(&a).unwrap();
+        worktree::commit(&a, "A again").unwrap();
+        let err = run(&a, &RemoteOp::Pull, &tx, &cancel).unwrap_err().to_string();
+        assert!(err.contains("CONFLICT") && err.contains("file.txt") && !err.contains("Enumerating"), "{err}");
+
         drop(tx);
         assert!(rx.iter().count() > 0, "git printed no progress lines");
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn finds_the_processes_below_one() {
+        let processes = "    1     0\n   10     1\n   11    10\n   12    11\n   13     1\n   14    10\n";
+        assert_eq!(tree_of(10, processes), [10, 11, 14, 12]);
+        assert_eq!(tree_of(99, ""), [99]);
+    }
+
+    /// `git pull` runs `git fetch`, which must not go on alone.
+    #[test]
+    fn cancel_stops_what_git_started_too() {
+        let (_tmp, repo) = worktree::tests_support::temp_repo();
+        let git = |args: &[&str]| run_git(&repo, args, None).unwrap();
+        // A server that takes the connection and never answers.
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("git://{}/r.git", server.local_addr().unwrap());
+        git(&["checkout", "-q", "-B", "main"]);
+        git(&["remote", "add", "origin", &url]);
+        git(&["config", "branch.main.remote", "origin"]);
+        git(&["config", "branch.main.merge", "refs/heads/main"]);
+        let cancel = Arc::new(AtomicBool::new(false));
+        let presses = Arc::clone(&cancel);
+        let started = std::time::Instant::now();
+        let server = std::thread::spawn(move || {
+            let connection = server.accept().unwrap();
+            presses.store(true, Ordering::Relaxed);
+            // Hang up in the end, or a failure of this test would never end.
+            std::thread::sleep(Duration::from_secs(8));
+            drop(connection);
+        });
+        let result = run(&repo, &RemoteOp::Pull, &channel().0, &cancel);
+        assert_eq!(result.unwrap_err().to_string(), "cancelled");
+        assert!(started.elapsed() < Duration::from_secs(5), "still waited {:?}", started.elapsed());
+        drop(server);
     }
 
     #[test]

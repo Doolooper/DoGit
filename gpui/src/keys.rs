@@ -10,7 +10,7 @@ actions!(
     [
         Open, Reload, Quit, SwitchBranch, ShowHistory, ShowChanges, ShowStashes, Search, CloseSearch, NextMatch, PreviousMatch, Up, Down,
         PageUp, PageDown, First, Last, Expand, Collapse, ToggleStaged, StageAll, UnstageAll, Commit, Confirm, Cancel, ShowInHistory,
-        TogglePin, RemoveRepo
+        TogglePin, RemoveRepo, Fetch, Pull, Push
     ]
 );
 
@@ -44,6 +44,9 @@ pub fn init(cx: &mut App) {
         bind("secondary-shift-s", StageAll, MAIN, cx),
         bind("secondary-shift-u", UnstageAll, MAIN, cx),
         bind("secondary-enter", Commit, MAIN, cx),
+        bind("secondary-shift-f", Fetch, MAIN, cx),
+        bind("secondary-shift-l", Pull, MAIN, cx),
+        bind("secondary-shift-p", Push, MAIN, cx),
         bind("enter", Confirm, "Dialog", cx),
         bind("escape", Cancel, "Dialog", cx),
         bind("up", Up, "Dialog", cx),

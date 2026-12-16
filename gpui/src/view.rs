@@ -27,6 +27,7 @@ use crate::git::{self, CommitText, RepoData};
 use crate::graph::{self, Graph};
 use crate::keys::*;
 use crate::parts::{self, EdgeAt, LANE_WIDTH, MAX_GRAPH_LANES};
+use crate::remote_view::{Remote, Synced};
 use crate::repo_picker::{RepoEvent, RepoPicker, Source};
 use crate::search::{self, Query};
 use crate::stashes::Stashes;
@@ -173,6 +174,8 @@ pub struct DoGit {
     changes: Option<Entity<Changes>>,
     /// There when `changes` is.
     stashes: Option<Entity<Stashes>>,
+    /// There when `changes` is.
+    remote: Option<Entity<Remote>>,
     branch_picker: Entity<BranchPicker>,
     repo_picker: Entity<RepoPicker>,
     file_menu: Entity<FileMenu>,
@@ -256,6 +259,7 @@ impl DoGit {
             mode: Mode::History,
             changes: None,
             stashes: None,
+            remote: None,
             branch_picker,
             repo_picker,
             file_menu,
@@ -305,6 +309,7 @@ impl DoGit {
             self.selected = None;
             self.changes = None;
             self.stashes = None;
+            self.remote = None;
             self.search_open = false;
             self.following = None;
             self.tracing = Task::ready(());
@@ -338,6 +343,7 @@ impl DoGit {
                 self.selected = None;
                 self.changes = None;
                 self.stashes = None;
+                self.remote = None;
                 return;
             }
         };
@@ -356,6 +362,16 @@ impl DoGit {
                 this.window.update(cx, |_, window, cx| menu.update(cx, |menu, cx| menu.open(target, position, window, cx))).ok();
             })
             .detach();
+            let remote = cx.new(|cx| Remote::new(path.clone(), changes.clone(), cx));
+            cx.subscribe(&remote, |this, _, _: &Synced, cx| {
+                this.reload_history(cx);
+                // A pull may have stashed changes (`pull.autostash`) and kept them.
+                this.with_stashes(cx, |stashes, cx| stashes.refresh(cx));
+            })
+            .detach();
+            // Why it failed is shown here, and no other repository opens while it runs.
+            cx.observe(&remote, |_, _, cx| cx.notify()).detach();
+            self.remote = Some(remote);
             let stashes = cx.new(|cx| {
                 let mut stashes = Stashes::new(path, handle, changes.clone(), cx);
                 stashes.set_visible(self.mode == Mode::Stashes, cx);
@@ -759,14 +775,29 @@ impl DoGit {
         }
     }
 
+    fn with_remote(&self, cx: &mut Context<Self>, act: impl FnOnce(&mut Remote, &mut Context<Remote>)) {
+        if let Some(remote) = &self.remote {
+            remote.update(cx, act);
+        }
+    }
+
+    /// A fetch, pull or push runs.
+    fn is_syncing(&self, cx: &App) -> bool {
+        self.remote.as_ref().is_some_and(|remote| remote.read(cx).is_running())
+    }
+
     /// Read the status and the stash list again.
     fn refresh_files(&self, cx: &mut Context<Self>) {
         self.with_changes(cx, |changes, cx| changes.refresh(cx));
         self.with_stashes(cx, |stashes, cx| stashes.refresh(cx));
     }
 
-    /// The repository window.
+    /// The repository window. Not during a fetch, pull or push, which could
+    /// then not be seen or cancelled.
     fn open(&mut self, _: &Open, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_syncing(cx) {
+            return;
+        }
         let current = match &self.state {
             State::Ready(loaded) => Some(loaded.repo.path.clone()),
             State::Loading(path) => Some(path.clone()),
@@ -829,7 +860,7 @@ impl DoGit {
             .border_b_1()
             .border_color(color(theme.line))
             .child(
-                parts::button("repository", format!("{name} ▾"), true, theme)
+                parts::button("repository", format!("{name} ▾"), !self.is_syncing(cx), theme)
                     .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.open(&Open, window, cx)))
                     .flex_shrink(1.0)
                     .min_w_0()
@@ -847,6 +878,7 @@ impl DoGit {
                         .truncate(),
                 )
             })
+            .children(self.remote.clone())
             .child(div().flex_1().min_w_0().truncate().text_color(color(theme.weak)).child(detail))
             .child(tab("history-mode", "History".into(), Mode::History, cx))
             .when(self.changes.is_some(), |el| {
@@ -856,6 +888,27 @@ impl DoGit {
             })
             .child(parts::button("search", "Search", true, theme).on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.open_search(&Search, window, cx))))
             .child(parts::button("reload", "Reload", true, theme).on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.reload(&Reload, window, cx))))
+    }
+
+    /// Why the last fetch, pull or push failed, in git's words.
+    fn sync_error(&self, theme: &'static Theme, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let (name, error) = self.remote.as_ref()?.read(cx).error()?;
+        let (title, error) = (format!("{name} failed"), error.to_string());
+        let close = parts::button("dismiss", "✕", true, theme).on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.with_remote(cx, Remote::dismiss)));
+        Some(
+            div()
+                .flex()
+                .flex_shrink_0()
+                .items_start()
+                .gap_3()
+                .px_3()
+                .py_2()
+                .border_b_1()
+                .border_color(color(theme.line))
+                .child(div().flex_shrink_0().font_weight(gpui::FontWeight::SEMIBOLD).text_color(color(theme.deleted)).child(title))
+                .child(div().id("sync-error").flex_1().min_w_0().max_h(px(120.0)).overflow_y_scroll().child(error))
+                .child(close.debug_selector(|| "dismiss".into())),
+        )
     }
 
     fn no_repository(&self, why: String, theme: &'static Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -1199,6 +1252,9 @@ impl Render for DoGit {
             .on_action(cx.listener(|this, _: &ShowStashes, window, cx| this.show_mode(Mode::Stashes, window, cx)))
             .on_action(cx.listener(|this, _: &StageAll, _, cx| this.with_changes(cx, Changes::stage_all)))
             .on_action(cx.listener(|this, _: &UnstageAll, _, cx| this.with_changes(cx, Changes::unstage_all)))
+            .on_action(cx.listener(|this, _: &Fetch, _, cx| this.with_remote(cx, Remote::fetch)))
+            .on_action(cx.listener(|this, _: &Pull, _, cx| this.with_remote(cx, Remote::pull)))
+            .on_action(cx.listener(|this, _: &Push, _, cx| this.with_remote(cx, Remote::push)))
             .on_action(cx.listener(|this, _: &Commit, _, cx| {
                 // Only where the message can be seen.
                 if this.mode == Mode::Changes {
@@ -1218,6 +1274,7 @@ impl Render for DoGit {
             .text_color(color(theme.text))
             .text_size(px(13.0))
             .child(self.toolbar(theme, cx))
+            .children(self.sync_error(theme, cx))
             .child(div().flex_1().min_h_0().child(body))
             .child(self.branch_picker.clone())
             .child(self.repo_picker.clone())
@@ -1232,6 +1289,7 @@ mod tests {
 
     use super::*;
     use crate::changes::Side;
+    use crate::remote_view::Ended;
     use crate::repos::RepoList;
     use crate::stash::StashOp;
     use crate::worktree::tests_support::{TempDir, git, temp_dir, temp_repo};
@@ -2283,9 +2341,182 @@ mod tests {
         assert!(picked(&picker, cx).starts_with("[b"));
     }
 
+    /// A bare repository and two clones of it, `a` and `b`, on `main` with one
+    /// commit that adds file.txt.
+    fn cloned() -> (TempDir, PathBuf, PathBuf) {
+        let tmp = temp_dir();
+        git(&tmp.0, &["init", "-q", "--bare", "-b", "main", "remote.git"]);
+        let clone = |name: &str| {
+            git(&tmp.0, &["clone", "-q", "remote.git", name]);
+            let dir = tmp.0.join(name);
+            for (key, value) in [("user.name", "DoGit Test"), ("user.email", "test@example.invalid"), ("commit.gpgsign", "false"), ("pull.rebase", "false"), ("core.autocrlf", "false")] {
+                git(&dir, &["config", key, value]);
+            }
+            dir
+        };
+        let a = clone("a");
+        git(&a, &["symbolic-ref", "HEAD", "refs/heads/main"]);
+        commit_file(&a, "file.txt", "one\n");
+        git(&a, &["push", "-q", "-u", "origin", "main"]);
+        let b = clone("b");
+        (tmp, a, b)
+    }
+
+    /// Commit `file` with `text`, with both as the message.
+    fn commit_file(repo: &Path, file: &str, text: &str) {
+        std::fs::write(repo.join(file), text).unwrap();
+        git(repo, &["add", "."]);
+        git(repo, &["commit", "-q", "-m", &format!("{file}: {}", text.trim())]);
+    }
+
+    fn open_remote(repo: &Path, cx: &mut TestAppContext) -> (Entity<DoGit>, Entity<Remote>, VisualTestContext) {
+        let (view, cx) = open(repo, cx);
+        let remote = view.read_with(&cx, |view, _| view.remote.clone().unwrap());
+        (view, remote, cx)
+    }
+
+    /// How the last fetch, pull or push ended: its name and "done", "cancelled" or git's error.
+    fn ended(remote: &Entity<Remote>, cx: &mut VisualTestContext) -> String {
+        remote.read_with(cx, |remote, _| match remote.last() {
+            Some((name, Ended::Done(_))) => format!("{name} done"),
+            Some((name, Ended::Cancelled)) => format!("{name} cancelled"),
+            Some((name, Ended::Failed(error))) => format!("{name}: {error}"),
+            None => String::new(),
+        })
+    }
+
+    /// Commits ahead and behind, as the toolbar knows them.
+    fn apart(view: &Entity<DoGit>, cx: &mut VisualTestContext) -> (u32, u32) {
+        view.read_with(cx, |view, cx| view.changes.as_ref().unwrap().read(cx).status().map_or((9, 9), |s| (s.ahead, s.behind)))
+    }
+
+    #[gpui::test]
+    fn fetches_pulls_and_pushes_with_the_keyboard(cx: &mut TestAppContext) {
+        let (tmp, a, b) = cloned();
+        let (view, remote, cx) = &mut open_remote(&a, cx);
+        commit_file(&b, "file.txt", "two\n");
+        git(&b, &["push", "-q"]);
+        assert_eq!((rows(view, cx), apart(view, cx)), (1, (0, 0)));
+
+        // The fetched commit is in the history, the files are not changed.
+        keys(cx, &cmd("shift-f"));
+        assert_eq!(ended(remote, cx), "Fetch done");
+        assert_eq!((rows(view, cx), apart(view, cx)), (2, (0, 1)));
+        assert_eq!(std::fs::read_to_string(a.join("file.txt")).unwrap(), "one\n");
+
+        keys(cx, &cmd("shift-l"));
+        assert_eq!(ended(remote, cx), "Pull done");
+        assert_eq!(apart(view, cx), (0, 0));
+        assert_eq!(std::fs::read_to_string(a.join("file.txt")).unwrap(), "two\n");
+
+        commit_file(&a, "mine.txt", "mine\n");
+        keys(cx, "f5");
+        assert_eq!(apart(view, cx), (1, 0));
+        keys(cx, &cmd("shift-p"));
+        assert_eq!(ended(remote, cx), "Push done");
+        assert_eq!(apart(view, cx), (0, 0));
+        assert_eq!(git(&tmp.0.join("remote.git"), &["log", "-1", "--format=%s", "main"]).trim(), "mine.txt: mine");
+    }
+
+    #[gpui::test]
+    fn publishes_a_branch_without_an_upstream(cx: &mut TestAppContext) {
+        let (tmp, a, _) = cloned();
+        git(&a, &["checkout", "-q", "-b", "topic"]);
+        let (_view, remote, cx) = &mut open_remote(&a, cx);
+        let offered = |cx: &mut VisualTestContext| remote.update(cx, |remote, cx| remote.offered(cx));
+        assert_eq!(offered(cx), [None, Some("Publish")]);
+        press_on("pull", MouseButton::Left, cx);
+        assert_eq!(ended(remote, cx), "");
+
+        press_on("push", MouseButton::Left, cx);
+        assert_eq!(ended(remote, cx), "Publish done");
+        assert_eq!(offered(cx), [Some("Pull"), Some("Push")]);
+        assert_eq!(git(&a, &["rev-parse", "--abbrev-ref", "topic@{upstream}"]).trim(), "origin/topic");
+        git(&tmp.0.join("remote.git"), &["rev-parse", "--verify", "topic"]);
+
+        git(&a, &["checkout", "-q", "--detach"]);
+        keys(cx, "f5");
+        assert_eq!(offered(cx), [None, None]);
+    }
+
+    #[gpui::test]
+    fn a_rejected_push_says_why_until_it_is_dismissed(cx: &mut TestAppContext) {
+        let (_tmp, a, b) = cloned();
+        commit_file(&b, "file.txt", "theirs\n");
+        git(&b, &["push", "-q"]);
+        commit_file(&a, "other.txt", "mine\n");
+        let (_view, remote, cx) = &mut open_remote(&a, cx);
+        assert!(cx.debug_bounds("dismiss").is_none());
+        press_on("push", MouseButton::Left, cx);
+        let error = ended(remote, cx);
+        assert!(error.contains("rejected") && !error.contains("git push failed"), "{error}");
+        press_on("dismiss", MouseButton::Left, cx);
+        assert_eq!(ended(remote, cx), "");
+        assert!(cx.debug_bounds("dismiss").is_none());
+    }
+
+    #[gpui::test]
+    fn a_pull_that_conflicts_shows_in_changes(cx: &mut TestAppContext) {
+        let (_tmp, a, b) = cloned();
+        commit_file(&b, "file.txt", "theirs\n");
+        git(&b, &["push", "-q"]);
+        commit_file(&a, "file.txt", "mine\n");
+        let (view, remote, cx) = &mut open_remote(&a, cx);
+        keys(cx, &cmd("shift-l"));
+        let error = ended(remote, cx);
+        assert!(error.starts_with("Pull: ") && error.contains("CONFLICT"), "{error}");
+        let changes = view.read_with(cx, |view, _| view.changes.clone().unwrap());
+        assert!(changes.read_with(cx, |changes, _| changes.needs_attention() && !changes.is_busy()));
+        assert_eq!(lists(&changes, cx)[0], "file.txt");
+        // The fetched commit is there too.
+        assert_eq!(rows(view, cx), 3);
+    }
+
+    #[gpui::test]
+    fn a_pull_holds_other_git_commands_until_cancelled(cx: &mut TestAppContext) {
+        let (_tmp, a, b) = cloned();
+        commit_file(&b, "file.txt", "theirs\n");
+        git(&b, &["push", "-q"]);
+        let (view, remote, cx) = &mut open_remote(&a, cx);
+        let changes = view.read_with(cx, |view, _| view.changes.clone().unwrap());
+        // Nothing runs in the background of a test until it is parked.
+        cx.update(|window, cx| {
+            remote.update(cx, Remote::pull);
+            assert!(remote.read(cx).is_running() && changes.read(cx).is_busy());
+            view.update(cx, |view, cx| view.open(&Open, window, cx));
+            assert!(!view.read(cx).repo_picker.read(cx).is_open());
+            window.draw(cx).clear(cx);
+        });
+        let at = cx.debug_bounds("cancel-remote").expect("Cancel is shown").center();
+        cx.update(|window, cx| {
+            let press = |button, click_count| gpui::MouseDownEvent { button, position: at, click_count, ..Default::default() };
+            window.dispatch_event(gpui::PlatformInput::MouseDown(press(MouseButton::Left, 1)), cx);
+            let up = gpui::MouseUpEvent { button: MouseButton::Left, position: at, click_count: 1, ..Default::default() };
+            window.dispatch_event(gpui::PlatformInput::MouseUp(up), cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(ended(remote, cx), "Pull cancelled");
+        assert!(!changes.read_with(cx, |changes, _| changes.is_busy()));
+        keys(cx, &cmd("o"));
+        assert!(view.read_with(cx, |view, cx| view.repo_picker.read(cx).is_open()));
+    }
+
+    #[gpui::test]
+    fn a_fetch_leaves_the_files_free(cx: &mut TestAppContext) {
+        let (_tmp, a, _) = cloned();
+        let (view, remote, cx) = &mut open_remote(&a, cx);
+        let changes = view.read_with(cx, |view, _| view.changes.clone().unwrap());
+        cx.update(|_, cx| {
+            remote.update(cx, Remote::fetch);
+            assert!(remote.read(cx).is_running() && !changes.read(cx).is_busy());
+        });
+        cx.run_until_parked();
+        assert_eq!(ended(remote, cx), "Fetch done");
+    }
+
     /// Draw the screens of the repository at `DOGIT_TEST_REPO` into PNG files in
     /// the folder `DOGIT_SHOTS`, with the system's own text and GPU drawing.
-    /// It commits nothing and stages nothing.
+    /// It commits nothing and stages nothing, but fetches.
     #[cfg(target_os = "macos")]
     #[test]
     #[ignore]
@@ -2319,6 +2550,17 @@ mod tests {
                 let file = shots.join(format!("{name}-{}.png", if dark { "dark" } else { "light" }));
                 cx.capture_screenshot(window).unwrap().save(file).unwrap();
             };
+            let remote = cx.update(|cx| view.read(cx).remote.clone().unwrap());
+            cx.update(|cx| remote.update(cx, |remote, cx| remote.pretend(Some("Receiving objects:  45% (1230/2733), 1.20 MiB | 3.10 MiB/s"), cx)));
+            shoot(&mut cx, "fetching");
+            let error = "To github.com:someone/repo.git\n ! [rejected]        main -> main (fetch first)\nerror: failed to push some refs to 'github.com:someone/repo.git'\nhint: Updates were rejected because the remote contains work that you do not have locally.";
+            cx.update(|cx| remote.update(cx, |remote, cx| (remote.pretend(None, cx), remote.pretend_failed(error, cx))));
+            shoot(&mut cx, "push-failed");
+            cx.update(|cx| remote.update(cx, Remote::dismiss));
+            // A real fetch.
+            press(&mut cx, &cmd("shift-f"));
+            shoot(&mut cx, "fetched");
+            cx.update(|cx| remote.update(cx, Remote::dismiss));
             press(&mut cx, &cmd("f"));
             press(&mut cx, &letters("step diff"));
             shoot(&mut cx, "search");

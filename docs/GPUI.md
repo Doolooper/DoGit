@@ -2,7 +2,7 @@
 
 Branch `experiment/gpui`, 2026-12-15. A second front end in `gpui/`, beside
 the egui app, to find out what a move to GPUI costs and gives. The egui app
-is unchanged.
+is unchanged but for two faults in `src/remote.rs`, found here (below).
 
 ```sh
 cargo run --release --manifest-path gpui/Cargo.toml -- /path/to/some/repo
@@ -32,6 +32,12 @@ cargo run --release --manifest-path gpui/Cargo.toml -- /path/to/some/repo
   the egui app: branches and tags as a folding tree, fuzzy search, checkout
   (a tag asks first) and Show in history. After a checkout the history
   selects the new HEAD.
+- Fetch, pull and push (Shift+Cmd/Ctrl+F, L, P, or the toolbar), as in the
+  egui app: the commits behind and ahead on the buttons, Publish for a
+  branch without an upstream, git's progress with Cancel. Why one failed is
+  shown in full in a bar under the toolbar until it is dismissed. Staging,
+  commits and checkouts wait for a pull or a publish, not for a fetch or a
+  push; no other repository opens meanwhile.
 - Changes (Cmd/Ctrl+2): unstaged and staged files as folder trees, staging
   by button, double click or Space, stage and unstage all, the diff of the
   selected file, and committing (Cmd/Ctrl+Enter). The status is read again
@@ -52,10 +58,10 @@ cargo run --release --manifest-path gpui/Cargo.toml -- /path/to/some/repo
   resize; scrollbars; light and dark following the system.
 
 `gpui/` is a crate of its own, so its dependencies and lock file stay out of
-the app's. It compiles fifteen UI-free modules straight from `src/` with
-`#[path]`, all unchanged: `badges`, `branches`, `conflicts`, `diff`,
+the app's. It compiles sixteen UI-free modules straight from `src/` with
+`#[path]`: `badges`, `branches`, `conflicts`, `diff`,
 `errlog`, `file_history`, `file_tree`, `fuzzy`, `git`, `graph`, `highlight`,
-`repos`, `search`, `stash`, `worktree`.
+`remote`, `repos`, `search`, `stash`, `worktree`.
 
 Both apps keep the list of repositories in the same `repos.txt`. This one
 reads it again before each change; the egui app only reads it at start, so if
@@ -68,6 +74,7 @@ both run, what the egui app writes last wins.
 | `gpui/src/view.rs` | The window: toolbar, History mode, search, background jobs; UI tests |
 | `gpui/src/repo_picker.rs` | The repository window |
 | `gpui/src/branch_picker.rs` | The branch window |
+| `gpui/src/remote_view.rs` | Fetch, pull and push in the toolbar |
 | `gpui/src/picker.rs` | What those two share: stepping, rows, footer |
 | `gpui/src/changes.rs` | The Changes mode |
 | `gpui/src/changes/resolve.rs` | Its conflicts box, Resolve menu and Abort question |
@@ -90,7 +97,7 @@ Stashes mode and everything added after it; the binary is with all of it.
 
 | | GPUI | egui |
 |---|---|---|
-| Binary | 6,845,792 bytes | 6,575,520 bytes |
+| Binary | 6,912,176 bytes | 6,575,520 bytes |
 | Binary, bare window only | 4,572,592 bytes | 4,111,504 bytes |
 | Memory, bare window (one run) | 69 MB | 74 MB |
 | Memory, small repository | 63–71 MB | 110–140 MB |
@@ -107,8 +114,8 @@ are the fair size comparison: GPUI itself costs about 0.46 MB more.
 
 Search, text fields, Changes and committing added 315,600 bytes to the GPUI
 build (from 6,098,928), the Stashes mode 116,144, resolving conflicts 49,712,
-the branch window 132,560, the repository window 66,448, and file history
-and blame 66,400; none of them a new crate. The GPUI build is
+the branch window 132,560, the repository window 66,448, file history and
+blame 66,400, and fetch, pull and push 66,384; none of them a new crate. The GPUI build is
 now the larger one, with fewer features.
 
 "CPU time while idle" was none in six of eight GPUI runs; the first two,
@@ -116,7 +123,11 @@ right after a build, used 0.1–0.3 s in four seconds, not looked into.
 
 ## What was learned
 
-- **The UI-free split works.** No Git or layout code had to change. What
+- **The UI-free split works.** No Git or layout code had to change for GPUI;
+  two faults in `remote.rs` came up in tests here and are fixed for both
+  apps. Cancel stopped `git pull` but not the `git fetch` it had started, and
+  then waited for that: 8 s in a test, until the server hung up. And a pull
+  that conflicted did not name the files, which git says on stdout. What
   blocks more sharing is egui's types in four logic modules: `palette.rs`,
   `themes.rs`, `shortcuts.rs` and `nav.rs`. `theme.rs` repeats the colours
   for that reason.
@@ -162,17 +173,19 @@ right after a build, used 0.1–0.3 s in four seconds, not looked into.
   tests, with simulated keys. Input methods (Japanese, accents by long press)
   are written for, but were not tried.
 - Screen readers.
+- Fetch, pull and push with a real server and credentials: the tests use
+  local repositories.
 - `tray-icon` beside GPUI's event loop.
 
 ## What a full move still needs
 
 1. Compile on Windows and Linux in CI, before anything else is ported.
-2. Tooltips on the buttons and cut-off names (`parts::tip`; only the blame
-   has them yet).
+2. Tooltips on the other buttons and cut-off names (`parts::tip`; the blame
+   and Fetch, Pull and Push have them). Icons for the toolbar: with words it
+   needs a window 760 wide, and cuts the repository's name short there.
 3. Take egui's types out of the four modules above, so both front ends share
    them.
 4. The rest of the screens: the right-click menus on commits and stashes,
-   commit dialogs,
-   fetch/pull/push with progress, settings, themes and accent.
+   commit dialogs, settings, themes and accent.
 5. The app around the window: tray, single instance, watching `.git`, start
    at sign-in, toolbar in the title bar.

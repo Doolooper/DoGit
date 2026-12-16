@@ -145,7 +145,11 @@ UI work (steps 23–25) is closed for now.
    prompt, while credential helpers (Git Credential Manager) still show
    their own windows. Pull uses the user's own `pull.rebase`/ff settings.
    Tested against a local bare remote: publish, push, fetch, pull, a
-   rejected push, and cancel.
+   rejected push, and cancel. Cancel stops what git started too (`ps` and
+   `kill`, `taskkill /T` on Windows): before, `git pull` ended but its
+   `git fetch` went on and was waited for. A failed pull also reports git's
+   stdout, where it names the conflicts. Neither changed the macOS binary's
+   size (6,575,520 bytes).
    Still to do: force push with lease (with confirmation), choosing the
    remote/branch, fetch a single remote, auto-fetch on a timer, SSH
    passphrase prompts (needs an askpass helper). Pull conflicts show in the
@@ -1220,8 +1224,8 @@ $env:DOGIT_TEST_REPO = "D:\path\to\repo"; cargo test --release load_real_repo --
 ## Moving to GPUI: what maps to what
 
 An experiment with GPUI 0.3.0 (history, search, diffs, staging, commits,
-conflicts, stashes, file history and blame, the branch and repository
-windows) is in `gpui/`; what it measured and what is left are in [GPUI.md](GPUI.md).
+conflicts, stashes, file history and blame, fetch, pull and push, the branch
+and repository windows) is in `gpui/`; what it measured and what is left are in [GPUI.md](GPUI.md).
 
 GPUI is retained/immediate hybrid, GPU-rendered, and has few built-in widgets
 (`gpui-component` adds many). The UI-free modules move unchanged; only
