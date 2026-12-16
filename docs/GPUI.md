@@ -15,6 +15,14 @@ cargo run --release --manifest-path gpui/Cargo.toml -- /path/to/some/repo
   the highlighted diff of one file.
 - Search in the history (Cmd/Ctrl+F), as in the egui app: matches marked,
   Enter and Shift+Enter to step, Esc to close.
+- File history and blame, as in the egui app: right-click a file in a
+  commit or in Changes. The history shows only the commits that changed it,
+  across renames, with the file open in each; Esc goes back. Diff | Blame
+  switches the panel; a click on a line's commit goes there, to the same
+  file. Two things differ: the history of a file asked for in Changes
+  follows HEAD after a commit, and blame starts 120 ms after a commit is
+  selected, so that holding an arrow key does not start one `git blame` per
+  commit.
 - The repository window (Cmd/Ctrl+O, the repository button, and by itself
   when there is nothing to open), as in the egui app: pinned and recent
   repositories with their branches, search, a typed path, Add… with the
@@ -65,9 +73,11 @@ both run, what the egui app writes last wins.
 | `gpui/src/changes/resolve.rs` | Its conflicts box, Resolve menu and Abort question |
 | `gpui/src/stashes.rs` | The Stashes mode and its dialogs |
 | `gpui/src/diff_view.rs` | The diff panel, used by all modes |
+| `gpui/src/blame_view.rs` | The lines of a blame, in the same panel |
+| `gpui/src/file_menu.rs` | The right-click menu of a file |
 | `gpui/src/edit.rs` | A text field's text: cursor, selection, undo, input method offsets (UI-free) |
 | `gpui/src/field.rs` | The text field, one line or several |
-| `gpui/src/parts.rs` | A row's graph, badges, marked and highlighted text, buttons, dialogs, menus, resize strips, the scrollbar |
+| `gpui/src/parts.rs` | A row's graph, badges, marked and highlighted text, buttons, dialogs, menus, tooltips, resize strips, the scrollbar |
 | `gpui/src/theme.rs` | The Light and Dark colours |
 
 ## Measured
@@ -76,12 +86,11 @@ macOS 27.3, M1 Pro, **Low Power Mode on**, `gpui` 0.3.0 against the egui app
 at step 28. Same release profile, four runs each, taking turns; ranges are
 lowest to highest. "Large" is a generated repository of 249,989 commits,
 "small" is this one (55 commits). Memory, start and CPU are from before the
-Stashes mode, resolving conflicts and the branch and repository windows; the
-binary is with all of them.
+Stashes mode and everything added after it; the binary is with all of it.
 
 | | GPUI | egui |
 |---|---|---|
-| Binary | 6,779,392 bytes | 6,575,520 bytes |
+| Binary | 6,845,792 bytes | 6,575,520 bytes |
 | Binary, bare window only | 4,572,592 bytes | 4,111,504 bytes |
 | Memory, bare window (one run) | 69 MB | 74 MB |
 | Memory, small repository | 63–71 MB | 110–140 MB |
@@ -98,8 +107,8 @@ are the fair size comparison: GPUI itself costs about 0.46 MB more.
 
 Search, text fields, Changes and committing added 315,600 bytes to the GPUI
 build (from 6,098,928), the Stashes mode 116,144, resolving conflicts 49,712,
-the branch window 132,560 and the repository window 66,448; none of them a
-new crate. The GPUI build is
+the branch window 132,560, the repository window 66,448, and file history
+and blame 66,400; none of them a new crate. The GPUI build is
 now the larger one, with fewer features.
 
 "CPU time while idle" was none in six of eight GPUI runs; the first two,
@@ -126,6 +135,10 @@ right after a build, used 0.1–0.3 s in four seconds, not looked into.
 - Scrolling a larger repository by hand was fine.
 - **Focus can vanish.** When the focused element is no longer drawn, no
   shortcut works until a click; `cx.on_focus_lost` puts it back (tested).
+- **A press also moves the focus.** A menu opened by a mouse press takes the
+  keyboard, and then the list under the mouse takes it back, unless the
+  handler calls `window.prevent_default()`. The Resolve menu had this fault
+  when opened by a right click (fixed, and tested).
 - **Ids matter.** GPUI keeps drag state by element id: two resize strips
   with one id moved each other's panel (fixed, and tested).
 - `KeyBinding::new` panics on `secondary-…` (Cmd on macOS, Ctrl elsewhere);
@@ -154,11 +167,12 @@ right after a build, used 0.1–0.3 s in four seconds, not looked into.
 ## What a full move still needs
 
 1. Compile on Windows and Linux in CI, before anything else is ported.
-2. Tooltips of our own, as `gpui-component` is too big.
+2. Tooltips on the buttons and cut-off names (`parts::tip`; only the blame
+   has them yet).
 3. Take egui's types out of the four modules above, so both front ends share
    them.
-4. The rest of the screens: blame and file history,
-   the right-click menus on commits, files and stashes, commit dialogs,
+4. The rest of the screens: the right-click menus on commits and stashes,
+   commit dialogs,
    fetch/pull/push with progress, settings, themes and accent.
 5. The app around the window: tray, single instance, watching `.git`, start
    at sign-in, toolbar in the title bar.

@@ -1,0 +1,169 @@
+//! The right-click menu of a file, in a commit's files and in Changes: its
+//! history, its blame, and copying its path.
+
+use gpui::{ClickEvent, ClipboardItem, Context, EventEmitter, FocusHandle, MouseDownEvent, MouseMoveEvent, Pixels, Point, Window, prelude::*};
+
+use crate::keys::{Cancel, Confirm, Down, Up};
+use crate::parts;
+use crate::theme::Theme;
+
+pub enum MenuEvent {
+    /// The menu closed; the keyboard is free.
+    Closed,
+    /// Show the commits that changed the file with this path.
+    History(String),
+    Blame,
+}
+
+/// The file a menu is about.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Target {
+    pub path: String,
+    /// Its path in the history, when it has one there.
+    pub history: Option<String>,
+    pub blame: bool,
+}
+
+/// Open the menu at this point: what a list of files asks of the window.
+pub struct Ask(pub Target, pub Point<Pixels>);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Act {
+    History,
+    Blame,
+    Copy,
+}
+
+impl Act {
+    fn label(self) -> &'static str {
+        match self {
+            Act::History => "Show file history",
+            Act::Blame => "Blame",
+            Act::Copy => "Copy path",
+        }
+    }
+}
+
+fn acts(target: &Target) -> Vec<Act> {
+    let all = [(Act::History, target.history.is_some()), (Act::Blame, target.blame), (Act::Copy, true)];
+    all.into_iter().filter(|(_, can)| *can).map(|(act, _)| act).collect()
+}
+
+pub struct FileMenu {
+    focus: FocusHandle,
+    /// `None` while the menu is closed.
+    open: Option<Opened>,
+}
+
+struct Opened {
+    target: Target,
+    acts: Vec<Act>,
+    /// The choice the arrow keys are on.
+    at: usize,
+    position: Point<Pixels>,
+}
+
+impl EventEmitter<MenuEvent> for FileMenu {}
+
+impl FileMenu {
+    pub fn new(cx: &mut Context<Self>) -> Self {
+        Self { focus: cx.focus_handle(), open: None }
+    }
+
+    pub fn is_open(&self) -> bool {
+        self.open.is_some()
+    }
+
+    pub fn open(&mut self, target: Target, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        self.open = Some(Opened { acts: acts(&target), target, at: 0, position });
+        self.focus.focus(window, cx);
+        // Or the press that opens it gives the keyboard to the list below.
+        window.prevent_default();
+        cx.notify();
+    }
+
+    pub fn close(&mut self, cx: &mut Context<Self>) {
+        if self.open.take().is_some() {
+            cx.emit(MenuEvent::Closed);
+            cx.notify();
+        }
+    }
+
+    fn step(&mut self, by: isize, cx: &mut Context<Self>) {
+        if let Some(open) = &mut self.open {
+            open.at = open.at.saturating_add_signed(by).min(open.acts.len() - 1);
+            cx.notify();
+        }
+    }
+
+    fn confirm(&mut self, cx: &mut Context<Self>) {
+        let Some(Opened { target, acts, at, .. }) = self.open.take() else { return };
+        cx.emit(MenuEvent::Closed);
+        match acts[at] {
+            Act::History => cx.emit(MenuEvent::History(target.history.unwrap_or(target.path))),
+            Act::Blame => cx.emit(MenuEvent::Blame),
+            Act::Copy => cx.write_to_clipboard(ClipboardItem::new_string(target.path)),
+        }
+        cx.notify();
+    }
+}
+
+impl Render for FileMenu {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let Some(open) = &self.open else { return gpui::Empty.into_any_element() };
+        let theme = Theme::of(window, cx);
+        let rows = open.acts.iter().enumerate().map(|(i, act)| {
+            let hint = match act {
+                Act::History => "The commits that changed it, across renames",
+                Act::Blame => "Who last changed each line",
+                Act::Copy => &open.target.path,
+            };
+            parts::menu_row(i, act.label(), hint, i == open.at, theme)
+                .on_mouse_move(cx.listener(move |this, _: &MouseMoveEvent, _, cx| {
+                    if let Some(open) = &mut this.open
+                        && open.at != i
+                    {
+                        open.at = i;
+                        cx.notify();
+                    }
+                }))
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    if let Some(open) = &mut this.open {
+                        open.at = i;
+                    }
+                    this.confirm(cx);
+                }))
+        });
+        let panel = parts::menu_panel(theme)
+            .max_w(gpui::px(480.0))
+            .children(rows.collect::<Vec<_>>())
+            .key_context("Dialog")
+            .track_focus(&self.focus)
+            .on_action(cx.listener(|this, _: &Confirm, _, cx| this.confirm(cx)))
+            .on_action(cx.listener(|this, _: &Cancel, _, cx| this.close(cx)))
+            .on_action(cx.listener(|this, _: &Up, _, cx| this.step(-1, cx)))
+            .on_action(cx.listener(|this, _: &Down, _, cx| this.step(1, cx)));
+        let outside = cx.listener(|this, _: &MouseDownEvent, _, cx| this.close(cx));
+        parts::menu_over_window(panel, open.position, outside, window).into_any_element()
+    }
+}
+
+#[cfg(test)]
+pub mod tests {
+    use super::*;
+
+    impl FileMenu {
+        /// The choices of the open menu, for the window's tests.
+        pub fn shown(&self) -> Vec<&'static str> {
+            self.open.iter().flat_map(|open| open.acts.iter().map(|act| act.label())).collect()
+        }
+    }
+
+    #[test]
+    fn offers_what_the_file_has() {
+        let target = |history: Option<&str>, blame| Target { path: "a".into(), history: history.map(String::from), blame };
+        assert_eq!(acts(&target(Some("a"), true)), [Act::History, Act::Blame, Act::Copy]);
+        assert_eq!(acts(&target(Some("old"), false)), [Act::History, Act::Copy]);
+        assert_eq!(acts(&target(None, false)), [Act::Copy]);
+    }
+}

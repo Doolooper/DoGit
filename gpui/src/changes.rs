@@ -10,12 +10,14 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{
-    App, ClickEvent, Context, DragMoveEvent, Entity, EventEmitter, FocusHandle, Focusable, Hsla, Pixels, ScrollStrategy, Task,
-    UniformListScrollHandle, Window, div, prelude::*, px, uniform_list,
+    App, ClickEvent, Context, DragMoveEvent, Entity, EventEmitter, FocusHandle, Focusable, Hsla, MouseButton, MouseDownEvent, Pixels,
+    ScrollStrategy, Task, UniformListScrollHandle, Window, div, prelude::*, px, uniform_list,
 };
 
+use crate::diff::ChangeKind;
 use crate::diff_view;
 use crate::field::{Changed, Field};
+use crate::file_menu::{Ask, Target};
 use crate::file_tree::{self, TreeRow};
 use crate::keys::{Collapse, Expand, ToggleStaged};
 use crate::parts;
@@ -121,6 +123,7 @@ pub struct Changes {
 }
 
 impl EventEmitter<Committed> for Changes {}
+impl EventEmitter<Ask> for Changes {}
 
 impl Focusable for Changes {
     fn focus_handle(&self, _: &App) -> FocusHandle {
@@ -513,9 +516,21 @@ impl Changes {
                 cx.stop_propagation();
                 this.stage_row(side, row, cx);
             }));
+        let menu = match &list.rows[row] {
+            TreeRow::File { index, .. } => Some((menu_target(&list.entries[*index]), place.clone())),
+            TreeRow::Folder { .. } => None,
+        };
         Some(
             div()
                 .id(row)
+                .debug_selector(|| format!("{side:?}-{row}"))
+                .when_some(menu, |el, (target, place)| {
+                    let open = cx.listener(move |this: &mut Self, event: &MouseDownEvent, _, cx| {
+                        this.put_cursor(side, place.clone(), cx);
+                        cx.emit(Ask(target.clone(), event.position));
+                    });
+                    el.on_mouse_down(MouseButton::Right, open)
+                })
                 .flex()
                 .items_center()
                 .gap_1()
@@ -573,6 +588,13 @@ impl Changes {
 /// Unstaging a rename must also restore its source path.
 fn unstage_paths<'a>(entries: impl Iterator<Item = &'a StatusEntry>) -> Vec<String> {
     entries.flat_map(|e| std::iter::once(e.path.clone()).chain(e.orig_path.clone())).collect()
+}
+
+/// A file that HEAD does not have has no history; a renamed one has its old name's.
+fn menu_target(entry: &StatusEntry) -> Target {
+    let tracked = !entry.untracked && entry.staged != Some(ChangeKind::Added);
+    let history = tracked.then(|| entry.orig_path.clone().unwrap_or_else(|| entry.path.clone()));
+    Target { path: entry.path.clone(), history, blame: false }
 }
 
 fn letter(entry: &StatusEntry, side: Side, theme: &Theme) -> (&'static str, Hsla) {

@@ -50,11 +50,13 @@ mod stash;
 #[path = "../../src/worktree.rs"]
 mod worktree;
 
+mod blame_view;
 mod branch_picker;
 mod changes;
 mod diff_view;
 mod edit;
 mod field;
+mod file_menu;
 mod keys;
 mod parts;
 mod picker;

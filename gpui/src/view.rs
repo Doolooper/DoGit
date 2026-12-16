@@ -1,24 +1,28 @@
-//! The window: toolbar, the History mode (history with search, commit
-//! details and the diff of one file), and the Changes (`changes.rs`) and
+//! The window: toolbar, the History mode (history with search, one file's
+//! history, commit details and the diff or blame of one file), and the Changes (`changes.rs`) and
 //! Stashes (`stashes.rs`) modes. Git work runs on GPUI's background threads.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use gix::ObjectId;
 use gpui::{
-    App, ClickEvent, Context, DragMoveEvent, Entity, FocusHandle, Focusable, Pixels, ScrollHandle, ScrollStrategy,
+    AnyWindowHandle, App, ClickEvent, Context, DragMoveEvent, Entity, FocusHandle, Focusable, MouseButton, MouseDownEvent, Pixels, ScrollHandle, ScrollStrategy,
     SharedString, Task, UniformListScrollHandle, Window, div, prelude::*, px, uniform_list,
 };
 
 use crate::badges::{BadgeRules, RowBadges};
+use crate::blame_view;
 use crate::branch_picker::{BranchPicker, PickerEvent};
 use crate::changes::{Changes, Committed};
 use crate::diff::{self, FileChange};
 use crate::diff_view;
 use crate::field::{Changed, Field};
+use crate::file_history;
+use crate::file_menu::{Ask, FileMenu, MenuEvent, Target};
 use crate::git::{self, CommitText, RepoData};
 use crate::graph::{self, Graph};
 use crate::keys::*;
@@ -34,47 +38,83 @@ struct Loaded {
     repo: Arc<RepoData>,
     graph: Graph,
     badges: HashMap<ObjectId, RowBadges>,
-    /// The matches shown instead of the whole history.
+    /// One file's commits, shown instead of the whole history.
+    file: Option<FileView>,
+    /// The matches of a search, shown instead of what it searched.
     found: Option<Found>,
+}
+
+/// Part of the history.
+struct View {
+    /// Indices of the commits, ascending.
+    commits: Vec<usize>,
+    graph: Graph,
+}
+
+struct FileView {
+    view: View,
+    /// The commits that changed the file, with its path in each.
+    paths: HashMap<ObjectId, String>,
+}
+
+impl FileView {
+    /// Of those commits, the ones in the history that was read.
+    fn new(repo: &RepoData, paths: HashMap<ObjectId, String>) -> Self {
+        let mut commits: Vec<usize> = paths.keys().filter_map(|id| repo.index_of.get(id).copied()).collect();
+        commits.sort_unstable();
+        let graph = graph::layout_subset(&repo.commits, &commits);
+        Self { view: View { commits, graph }, paths }
+    }
 }
 
 struct Found {
     query: Query,
-    /// Indices of the matching commits, ascending.
-    commits: Vec<usize>,
-    graph: Graph,
+    view: View,
+}
+
+/// The file whose history is shown, or being read.
+struct Following {
+    path: String,
+    /// Back from this commit, or from HEAD wherever it goes.
+    from: Option<ObjectId>,
+    error: Option<String>,
 }
 
 impl Loaded {
     fn new(repo: RepoData) -> Self {
         let graph = graph::layout(&repo.commits);
         let badges = BadgeRules::new(&repo).all(&repo.labels);
-        Self { repo: Arc::new(repo), graph, badges, found: None }
+        Self { repo: Arc::new(repo), graph, badges, file: None, found: None }
     }
 
     /// How many rows the history shows.
     fn rows(&self) -> usize {
-        self.found.as_ref().map_or(self.repo.commits.len(), |found| found.commits.len())
+        self.view().map_or(self.repo.commits.len(), |view| view.commits.len())
+    }
+
+    /// What is shown, if not the whole history.
+    fn view(&self) -> Option<&View> {
+        self.found.as_ref().map(|found| &found.view).or(self.file.as_ref().map(|file| &file.view))
     }
 
     /// The commit on a row.
     fn commit_at(&self, row: usize) -> Option<usize> {
-        match &self.found {
-            Some(found) => found.commits.get(row).copied(),
+        match self.view() {
+            Some(view) => view.commits.get(row).copied(),
             None => (row < self.repo.commits.len()).then_some(row),
         }
     }
 
     /// The row a commit is on, if it is shown.
     fn row_of(&self, commit: usize) -> Option<usize> {
-        match &self.found {
-            Some(found) => found.commits.binary_search(&commit).ok(),
+        match self.view() {
+            Some(view) => view.commits.binary_search(&commit).ok(),
             None => Some(commit),
         }
     }
 
     fn graph(&self) -> &Graph {
-        self.found.as_ref().map_or(&self.graph, |found| &found.graph)
+        self.view().map_or(&self.graph, |view| &view.graph)
     }
 }
 
@@ -93,6 +133,21 @@ struct Selected {
     files: Result<Vec<FileChange>, String>,
     file: Option<usize>,
     diff: Option<diff_view::Read>,
+    /// Read only while the blame is shown.
+    blame: Option<blame_view::Read>,
+}
+
+impl Selected {
+    fn change(&self) -> Option<&FileChange> {
+        self.files.as_ref().ok()?.get(self.file?)
+    }
+}
+
+/// Selecting one commit after another blames only the one that is stayed on.
+const BLAME_DELAY: Duration = Duration::from_millis(120);
+
+fn can_blame(file: &FileChange) -> bool {
+    file.new_id.is_some() && !file.is_submodule
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -110,6 +165,7 @@ enum Split {
 }
 
 pub struct DoGit {
+    window: AnyWindowHandle,
     focus: FocusHandle,
     state: State,
     mode: Mode,
@@ -119,6 +175,7 @@ pub struct DoGit {
     stashes: Option<Entity<Stashes>>,
     branch_picker: Entity<BranchPicker>,
     repo_picker: Entity<RepoPicker>,
+    file_menu: Entity<FileMenu>,
     /// Select the commit HEAD is at when the history is read: a checkout moved it.
     to_head: bool,
     selected: Option<Selected>,
@@ -126,13 +183,21 @@ pub struct DoGit {
     search_field: Entity<Field>,
     history: UniformListScrollHandle,
     diff_scroll: UniformListScrollHandle,
+    following: Option<Following>,
+    /// The diff panel shows the file's blame instead.
+    blame: bool,
+    /// The file blamed last, whose place in the list is kept.
+    blamed: Option<String>,
+    blame_scroll: UniformListScrollHandle,
     details_scroll: ScrollHandle,
     details_width: Pixels,
     diff_height: Pixels,
-    /// The job that reads a repository, the one for the selection and the
-    /// search. Replacing one drops its answer.
+    /// The jobs that read a repository, the selection, a file's history, a
+    /// blame, and that search. Replacing one drops its answer.
     loading: Task<()>,
     reading: Task<()>,
+    tracing: Task<()>,
+    blaming: Task<()>,
     searching: Option<Task<()>>,
     started: Instant,
     timings: bool,
@@ -159,6 +224,7 @@ impl DoGit {
             PickerEvent::Closed => this.picker_closed(window, cx),
             PickerEvent::CheckedOut => {
                 this.to_head = true;
+                this.close_file_history(cx);
                 this.reload_history(cx);
             }
             PickerEvent::Show(id) => this.show_commit(*id, window, cx),
@@ -170,6 +236,18 @@ impl DoGit {
             RepoEvent::Open(path) => this.load(path.clone(), cx),
         })
         .detach();
+        let file_menu = cx.new(FileMenu::new);
+        cx.subscribe_in(&file_menu, window, |this, _, event: &MenuEvent, window, cx| match event {
+            MenuEvent::Closed => this.picker_closed(window, cx),
+            MenuEvent::Blame => this.show_blame(true, cx),
+            MenuEvent::History(path) => {
+                // From the commit it was asked in, or from HEAD in Changes.
+                let from = if this.mode == Mode::History { this.selected_id() } else { None };
+                this.show_file_history(path.clone(), from, window, cx);
+            }
+        })
+        .detach();
+        let window_handle = window.window_handle();
         let focus = cx.focus_handle();
         focus.focus(window, cx);
         let mut this = Self {
@@ -180,17 +258,25 @@ impl DoGit {
             stashes: None,
             branch_picker,
             repo_picker,
+            file_menu,
+            window: window_handle,
             to_head: false,
             selected: None,
             search_open: false,
             search_field,
             history: UniformListScrollHandle::new(),
             diff_scroll: UniformListScrollHandle::new(),
+            following: None,
+            blame: false,
+            blamed: None,
+            blame_scroll: UniformListScrollHandle::new(),
             details_scroll: ScrollHandle::new(),
             details_width: px(380.0),
             diff_height: px(300.0),
             loading: Task::ready(()),
             reading: Task::ready(()),
+            tracing: Task::ready(()),
+            blaming: Task::ready(()),
             searching: None,
             started,
             timings: std::env::var_os("DOGIT_TIMINGS").is_some(),
@@ -220,6 +306,8 @@ impl DoGit {
             self.changes = None;
             self.stashes = None;
             self.search_open = false;
+            self.following = None;
+            self.tracing = Task::ready(());
             self.to_head = false;
             self.close_pickers(cx);
         }
@@ -243,7 +331,7 @@ impl DoGit {
 
     fn loaded(&mut self, result: anyhow::Result<Loaded>, cx: &mut Context<Self>) {
         let previous = self.selected_id();
-        let loaded = match result {
+        let mut loaded = match result {
             Ok(loaded) => loaded,
             Err(error) => {
                 self.state = State::Failed(format!("{error:#}"));
@@ -262,6 +350,12 @@ impl DoGit {
             let (path, handle) = (loaded.repo.path.clone(), loaded.repo.handle.clone());
             let changes = cx.new(|cx| Changes::new(path.clone(), handle.clone(), cx));
             cx.subscribe(&changes, |this, _, _: &Committed, cx| this.reload_history(cx)).detach();
+            // Opening the menu takes the keyboard, which needs the window.
+            cx.subscribe(&changes, |this, _, Ask(target, position): &Ask, cx| {
+                let (menu, target, position) = (this.file_menu.clone(), target.clone(), *position);
+                this.window.update(cx, |_, window, cx| menu.update(cx, |menu, cx| menu.open(target, position, window, cx))).ok();
+            })
+            .detach();
             let stashes = cx.new(|cx| {
                 let mut stashes = Stashes::new(path, handle, changes.clone(), cx);
                 stashes.set_visible(self.mode == Mode::Stashes, cx);
@@ -272,6 +366,10 @@ impl DoGit {
             cx.observe(&stashes, |_, _, cx| cx.notify()).detach();
             self.changes = Some(changes);
             self.stashes = Some(stashes);
+        }
+        // Show what is known of the file's history until it is read again.
+        if let (State::Ready(old), Some(_)) = (&mut self.state, &self.following) {
+            loaded.file = old.file.take().map(|file| FileView::new(&loaded.repo, file.paths));
         }
         self.state = State::Ready(Box::new(loaded));
         match (&mut self.selected, commit) {
@@ -285,6 +383,7 @@ impl DoGit {
             self.select(head, cx);
         }
         self.search(cx);
+        self.read_file_history(false, cx);
     }
 
     fn head_commit(&self) -> Option<usize> {
@@ -296,13 +395,127 @@ impl DoGit {
     fn show_commit(&mut self, id: ObjectId, window: &mut Window, cx: &mut Context<Self>) {
         let State::Ready(loaded) = &self.state else { return };
         let Some(&commit) = loaded.repo.index_of.get(&id) else { return };
-        let hidden = loaded.row_of(commit).is_none();
         self.show_mode(Mode::History, window, cx);
-        if hidden {
-            self.close_search(&CloseSearch, window, cx);
-        }
-        self.select(commit, cx);
+        self.go_to(commit, None, cx);
         self.scroll_to_selected();
+    }
+
+    /// Select a commit, out of a search or a file's history that leaves it
+    /// out, with the file at `path` open.
+    fn go_to(&mut self, commit: usize, path: Option<String>, cx: &mut Context<Self>) {
+        let hidden = |this: &Self| matches!(&this.state, State::Ready(loaded) if loaded.row_of(commit).is_none());
+        let was_hidden = hidden(self);
+        if was_hidden && self.search_open {
+            self.search_open = false;
+            self.search(cx);
+        }
+        if hidden(self) {
+            self.close_file_history(cx);
+        }
+        self.select_at(commit, path, cx);
+        if was_hidden {
+            self.scroll_to_selected();
+        }
+    }
+
+    /// Show only the commits that changed the file at `path`, across renames.
+    fn show_file_history(&mut self, path: String, from: Option<ObjectId>, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_mode(Mode::History, window, cx);
+        if self.search_open {
+            self.search_open = false;
+            self.search(cx);
+        }
+        self.focus_mode(window, cx);
+        self.following = Some(Following { path, from, error: None });
+        self.read_file_history(true, cx);
+        cx.notify();
+    }
+
+    /// `opened` when it was just asked for, not read again after a reload.
+    fn read_file_history(&mut self, opened: bool, cx: &mut Context<Self>) {
+        let (State::Ready(loaded), Some(following)) = (&self.state, &self.following) else { return };
+        let Some(from) = following.from.or(loaded.repo.head_id) else { return };
+        let (repo, path) = (loaded.repo.path.clone(), following.path.clone());
+        let job = cx.background_spawn(async move { file_history::log(&repo, from, &path) });
+        self.tracing = cx.spawn(async move |this, cx| {
+            let result = job.await;
+            this.update(cx, |this, cx| this.file_history_read(result, opened, cx)).ok();
+        });
+    }
+
+    fn file_history_read(&mut self, result: anyhow::Result<Vec<(ObjectId, String)>>, opened: bool, cx: &mut Context<Self>) {
+        let (State::Ready(loaded), Some(following)) = (&mut self.state, &mut self.following) else { return };
+        cx.notify();
+        let paths = match result {
+            Ok(commits) => commits.into_iter().collect(),
+            Err(error) => {
+                following.error = Some(format!("{error:#}"));
+                return;
+            }
+        };
+        following.error = None;
+        let file = loaded.file.insert(FileView::new(&loaded.repo, paths));
+        if self.search_open {
+            return self.search(cx);
+        }
+        // Keep the selected commit if it changed the file, else take the first that did.
+        let kept = self.selected.as_ref().map(|s| s.commit).filter(|commit| file.view.commits.binary_search(commit).is_ok());
+        let first = file.view.commits.first().copied();
+        // Selecting opens the file in the commit.
+        if let Some(commit) = kept.filter(|_| opened).or(first.filter(|_| kept.is_none())) {
+            self.select(commit, cx);
+        }
+        if opened {
+            self.scroll_to_selected();
+        }
+    }
+
+    /// Back to the whole history, with the same commit selected.
+    fn close_file_history(&mut self, cx: &mut Context<Self>) {
+        if self.following.take().is_none() {
+            return;
+        }
+        self.tracing = Task::ready(());
+        if let State::Ready(loaded) = &mut self.state {
+            loaded.file = None;
+        }
+        if self.search_open {
+            self.search(cx);
+        }
+        self.scroll_to_selected();
+        cx.notify();
+    }
+
+    fn show_blame(&mut self, blame: bool, cx: &mut Context<Self>) {
+        self.blame = blame;
+        if blame && self.selected.as_ref().is_some_and(|s| s.blame.is_none()) {
+            self.read_blame(Duration::ZERO, cx);
+        }
+        cx.notify();
+    }
+
+    /// Read the blame of the selected file, as it is in the selected commit.
+    fn read_blame(&mut self, delay: Duration, cx: &mut Context<Self>) {
+        let (State::Ready(loaded), Some(selected)) = (&self.state, &self.selected) else { return };
+        let Some(file) = selected.change().filter(|file| can_blame(file)) else { return };
+        let (repo, at, path) = (loaded.repo.path.clone(), loaded.repo.commits[selected.commit].id, file.path.clone());
+        if self.blamed.as_ref() != Some(&path) {
+            self.blame_scroll.scroll_to_item_strict(0, ScrollStrategy::Top);
+            self.blamed = Some(path.clone());
+        }
+        self.blaming = cx.spawn(async move |this, cx| {
+            if !delay.is_zero() {
+                cx.background_executor().timer(delay).await;
+            }
+            let result = cx.background_spawn(async move { file_history::blame(&repo, at, &path) }).await;
+            this.update(cx, |this, cx| {
+                if let Some(selected) = &mut this.selected {
+                    selected.blame = Some(result.map(Arc::new).map_err(|e| format!("{e:#}")));
+                }
+                cx.notify();
+            })
+            .ok();
+        });
     }
 
     /// The branch window, at the ref `at` or the current branch.
@@ -323,11 +536,12 @@ impl DoGit {
     fn close_pickers(&self, cx: &mut Context<Self>) {
         self.branch_picker.update(cx, |picker, cx| picker.close(cx));
         self.repo_picker.update(cx, |picker, cx| picker.close(cx));
+        self.file_menu.update(cx, |menu, cx| menu.close(cx));
     }
 
     /// Take the keyboard back, unless the other window opened in its place.
     fn picker_closed(&self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.branch_picker.read(cx).is_open() && !self.repo_picker.read(cx).is_open() {
+        if !self.branch_picker.read(cx).is_open() && !self.repo_picker.read(cx).is_open() && !self.file_menu.read(cx).is_open() {
             self.focus_mode(window, cx);
         }
     }
@@ -338,13 +552,20 @@ impl DoGit {
     }
 
     fn select(&mut self, commit: usize, cx: &mut Context<Self>) {
+        self.select_at(commit, None, cx);
+    }
+
+    /// Select a commit and open its file at `path`, or the one whose history
+    /// is shown, or its first.
+    fn select_at(&mut self, commit: usize, path: Option<String>, cx: &mut Context<Self>) {
         let State::Ready(loaded) = &self.state else { return };
         let Some(info) = loaded.repo.commits.get(commit) else { return };
         let (id, handle) = (info.id, loaded.repo.handle.clone());
         if let Some(row) = loaded.row_of(commit) {
             self.history.scroll_to_item(row, ScrollStrategy::Nearest);
         }
-        self.selected = Some(Selected { commit, text: None, files: Ok(Vec::new()), file: None, diff: None });
+        self.selected = Some(Selected { commit, text: None, files: Ok(Vec::new()), file: None, diff: None, blame: None });
+        self.blaming = Task::ready(());
         let job = cx.background_spawn(async move {
             let repo = handle.to_thread_local();
             (git::commit_text(&repo, id), diff::commit_changes(&repo, id))
@@ -352,11 +573,16 @@ impl DoGit {
         self.reading = cx.spawn(async move |this, cx| {
             let (text, files) = job.await;
             this.update(cx, |this, cx| {
-                let Some(selected) = &mut this.selected else { return };
+                let (State::Ready(loaded), Some(selected)) = (&this.state, &mut this.selected) else { return };
                 selected.text = text.ok();
                 selected.files = files.map_err(|e| format!("{e:#}"));
-                if selected.files.as_ref().is_ok_and(|files| !files.is_empty()) {
-                    this.select_file(0, cx);
+                let path = path.as_ref().or_else(|| loaded.file.as_ref()?.paths.get(&id));
+                let is_it = |file: &FileChange| path == Some(&file.path) || path.is_some() && path == file.old_path.as_ref();
+                if let Ok(files) = &selected.files
+                    && !files.is_empty()
+                {
+                    let at = files.iter().position(is_it).unwrap_or(0);
+                    this.select_file(at, cx);
                 }
                 cx.notify();
             })
@@ -371,6 +597,8 @@ impl DoGit {
         let Some(change) = selected.files.as_ref().ok().and_then(|files| files.get(index)).cloned() else { return };
         selected.file = Some(index);
         selected.diff = None;
+        selected.blame = None;
+        self.blaming = Task::ready(());
         self.diff_scroll.scroll_to_item_strict(0, ScrollStrategy::Top);
         let handle = loaded.repo.handle.clone();
         let job = cx.background_spawn(async move { diff::file_diff(&handle.to_thread_local(), &change) });
@@ -384,6 +612,9 @@ impl DoGit {
             })
             .ok();
         });
+        if self.blame {
+            self.read_blame(BLAME_DELAY, cx);
+        }
         cx.notify();
     }
 
@@ -434,12 +665,13 @@ impl DoGit {
             return;
         };
         if loaded.repo.commits.len() <= search::INLINE_ROWS {
-            let commits = query.run(&loaded.repo, None);
+            let commits = query.run(&loaded.repo, loaded.file.as_ref().map(|file| &file.view.commits[..]));
             self.show_found(query, commits, cx);
             return;
         }
         let (repo, wanted) = (Arc::clone(&loaded.repo), query.clone());
-        let job = cx.background_spawn(async move { wanted.run(&repo, None) });
+        let rows = loaded.file.as_ref().map(|file| file.view.commits.clone());
+        let job = cx.background_spawn(async move { wanted.run(&repo, rows.as_deref()) });
         self.searching = Some(cx.spawn(async move |this, cx| {
             let commits = job.await;
             this.update(cx, |this, cx| {
@@ -454,7 +686,7 @@ impl DoGit {
     fn show_found(&mut self, query: Query, commits: Vec<usize>, cx: &mut Context<Self>) {
         let State::Ready(loaded) = &mut self.state else { return };
         let first = commits.first().copied();
-        loaded.found = Some(Found { query, graph: Graph::dots(commits.len()), commits });
+        loaded.found = Some(Found { query, view: View { graph: Graph::dots(commits.len()), commits } });
         // Keep the selected commit if it matches, else take the first that does.
         let kept = self.selected.as_ref().is_some_and(|s| loaded.row_of(s.commit).is_some());
         match first {
@@ -476,6 +708,8 @@ impl DoGit {
             self.search_open = false;
             self.focus.focus(window, cx);
             self.search(cx);
+        } else if self.mode == Mode::History {
+            self.close_file_history(cx);
         }
     }
 
@@ -484,8 +718,8 @@ impl DoGit {
         let State::Ready(loaded) = &self.state else { return };
         let Some(found) = &loaded.found else { return };
         let at = self.selected.as_ref().and_then(|s| loaded.row_of(s.commit));
-        if let Some(row) = search::step(at, found.commits.len(), back) {
-            self.select(found.commits[row], cx);
+        if let Some(row) = search::step(at, found.view.commits.len(), back) {
+            self.select(found.view.commits[row], cx);
         }
     }
 
@@ -564,7 +798,8 @@ impl DoGit {
                     (None, Some(id)) => format!("detached at {}", id.to_hex_with_len(8)),
                     (None, None) => "no branch".into(),
                 });
-                (name_of(&loaded.repo.path), format!("{} commits", loaded.repo.commits.len()))
+                let shown = loaded.file.as_ref().map_or(String::new(), |file| format!("{} of ", file.view.commits.len()));
+                (name_of(&loaded.repo.path), format!("{shown}{} commits", loaded.repo.commits.len()))
             }
             State::Loading(path) => (name_of(path), "Loading…".into()),
             State::Empty | State::Failed(_) => ("Repositories".into(), String::new()),
@@ -642,7 +877,7 @@ impl DoGit {
         let found = match (&self.searching, &loaded.found) {
             (Some(_), _) => "Searching…".into(),
             (None, None) => String::new(),
-            (None, Some(found)) => match (found.commits.len(), at) {
+            (None, Some(found)) => match (found.view.commits.len(), at) {
                 (0, _) => "No matches".into(),
                 (n, Some(at)) => format!("{} of {n}", at + 1),
                 (1, None) => "1 match".into(),
@@ -664,6 +899,30 @@ impl DoGit {
             .child(div().flex_1().max_w(px(420.0)).child(self.search_field.clone()))
             .child(div().flex_1().text_color(color(theme.weak)).child(found))
             .child(parts::button("close-search", "✕", true, theme).on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.close_search(&CloseSearch, window, cx))))
+    }
+
+    /// The bar above the history while it is one file's.
+    fn file_history_bar(&self, following: &Following, loaded: &Loaded, theme: &'static Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let weak = color(theme.weak);
+        let (state, state_color) = match (&following.error, &loaded.file) {
+            (Some(error), _) => (error.clone(), color(theme.deleted)),
+            (None, None) => ("Reading…".into(), weak),
+            (None, Some(file)) if file.view.commits.len() == 1 => ("1 commit".into(), weak),
+            (None, Some(file)) => (format!("{} commits", file.view.commits.len()), weak),
+        };
+        div()
+            .flex()
+            .flex_shrink_0()
+            .items_center()
+            .gap_2()
+            .px_3()
+            .py_1()
+            .border_b_1()
+            .border_color(color(theme.line))
+            .child(div().flex_shrink_0().child("History of"))
+            .child(div().min_w_0().truncate().font_weight(gpui::FontWeight::SEMIBOLD).child(following.path.clone()))
+            .child(div().flex_1().min_w_0().truncate().text_color(state_color).child(format!("·  {state}")))
+            .child(parts::button("all-commits", "✕ All commits", true, theme).on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.close_file_history(cx))))
     }
 
     fn history(&self, loaded: &Loaded, theme: &'static Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -700,7 +959,7 @@ impl DoGit {
                 .child(parent.to_hex_with_len(8).to_string())
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                     if let Some(target) = target {
-                        this.select(target, cx);
+                        this.go_to(target, None, cx);
                     }
                 }))
         });
@@ -708,8 +967,17 @@ impl DoGit {
             Err(error) => div().px_3().text_color(color(theme.deleted)).child(error.clone()),
             Ok(files) => div().flex().flex_col().children(files.iter().enumerate().map(|(i, file)| {
                 let hover = color(theme.hover);
+                let target = Target { path: file.path.clone(), history: Some(file.path.clone()), blame: can_blame(file) };
                 div()
                     .id(("file", i))
+                    .debug_selector(|| format!("file-{i}"))
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                            this.select_file(i, cx);
+                            this.file_menu.update(cx, |menu, cx| menu.open(target.clone(), event.position, window, cx));
+                        }),
+                    )
                     .flex()
                     .gap_2()
                     .px_3()
@@ -756,10 +1024,56 @@ impl DoGit {
             .child(parts::splitter("details-edge", EdgeAt::Left, || Split::Details))
     }
 
-    fn diff(&self, selected: &Selected, theme: &'static Theme) -> impl IntoElement + use<> {
-        let file = selected.files.as_ref().ok().and_then(|files| files.get(selected.file?));
-        let file = file.map(|file| (file.kind.letter(), theme.change(file.kind), file.path.as_str()));
-        diff_view::panel(file, selected.diff.as_ref(), &self.diff_scroll, theme)
+    /// The diff of the selected file, or its blame.
+    fn diff(&self, loaded: &Loaded, selected: &Selected, theme: &'static Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let file = selected.change();
+        let name = file.map(|file| match &file.old_path {
+            Some(old) => format!("{old} → {}", file.path),
+            None => file.path.clone(),
+        });
+        let label = file.zip(name.as_deref()).map(|(file, name)| (file.kind.letter(), theme.change(file.kind), name));
+        let side = |id: &'static str, label, blame: bool, cx: &mut Context<Self>| {
+            let hover = color(theme.hover);
+            div()
+                .id(id)
+                .debug_selector(|| id.into())
+                .px_2()
+                .rounded(px(4.0))
+                .map(|el| if self.blame == blame { el.bg(color(theme.selection)) } else { el.hover(move |el| el.bg(hover)) })
+                .child(label)
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.show_blame(blame, cx)))
+        };
+        let switch = div().flex().flex_1().flex_shrink_0().justify_end().gap_1();
+        let switch = switch
+            .child(side("show-diff", "Diff", false, cx).tooltip(parts::tip("What this commit changed".into())))
+            .child(side("show-blame", "Blame", true, cx).tooltip(parts::tip("Who last changed each line".into())));
+        let weak = color(theme.weak);
+        let body = match (self.blame, file, &selected.blame) {
+            (false, ..) => diff_view::body(selected.diff.as_ref(), &self.diff_scroll, theme),
+            (true, None, _) => gpui::Empty.into_any_element(),
+            (true, Some(file), _) if file.is_submodule => diff_view::note("A submodule has no blame.", weak),
+            (true, Some(file), _) if !can_blame(file) => diff_view::note("The file was deleted in this commit.", weak),
+            (true, _, None) => diff_view::note("Running git blame…", weak),
+            (true, _, Some(Err(error))) => diff_view::note(error, color(theme.deleted)),
+            (true, Some(file), Some(Ok(blame))) => {
+                let (this, path) = (cx.weak_entity(), file.path.clone());
+                let pick = move |id: ObjectId, _: &mut Window, cx: &mut App| {
+                    this.update(cx, |this, cx| {
+                        let State::Ready(loaded) = &this.state else { return };
+                        if let Some(&commit) = loaded.repo.index_of.get(&id) {
+                            this.go_to(commit, Some(path.clone()), cx);
+                        }
+                    })
+                    .ok();
+                };
+                blame_view::body(blame, loaded.repo.commits[selected.commit].id, &self.blame_scroll, theme, Rc::new(pick))
+            }
+        };
+        div()
+            .flex()
+            .flex_col()
+            .child(diff_view::header(label, selected.diff.as_ref(), theme).child(switch))
+            .child(div().flex_1().min_h_0().child(body))
             .relative()
             .flex_shrink_0()
             .h(self.diff_height)
@@ -786,9 +1100,10 @@ impl DoGit {
                     .flex_col()
                     .flex_1()
                     .min_w_0()
+                    .when_some(self.following.as_ref(), |el, following| el.child(self.file_history_bar(following, loaded, theme, cx)))
                     .when(self.search_open, |el| el.child(self.search_bar(loaded, theme, cx)))
                     .child(self.history(loaded, theme, cx))
-                    .when_some(self.selected.as_ref(), |el, selected| el.child(self.diff(selected, theme))),
+                    .when_some(self.selected.as_ref(), |el, selected| el.child(self.diff(loaded, selected, theme, cx))),
             )
             .when_some(self.selected.as_ref(), |el, selected| el.child(self.details(loaded, selected, theme, cx)))
     }
@@ -828,7 +1143,7 @@ fn history_row(
                     .items_center()
                     .when_some(loaded.badges.get(&commit.id), |el, badges| {
                         el.child(parts::badges(badges, theme)).when_some(badges.folded.first().cloned(), |el, first| {
-                            let more = div().id("folded").flex_shrink_0().px_1().rounded(px(3.0)).text_color(weak).cursor_pointer();
+                            let more = div().id("folded").debug_selector(|| "folded".into()).flex_shrink_0().px_1().rounded(px(3.0)).text_color(weak).cursor_pointer();
                             el.child(more.hover(move |el| el.bg(color(theme.line))).child(format!("+{}", badges.folded.len())).on_click(cx.listener(
                                 move |this, _: &ClickEvent, window, cx| {
                                     cx.stop_propagation();
@@ -906,6 +1221,7 @@ impl Render for DoGit {
             .child(div().flex_1().min_h_0().child(body))
             .child(self.branch_picker.clone())
             .child(self.repo_picker.clone())
+            .child(self.file_menu.clone())
     }
 }
 
@@ -1413,7 +1729,10 @@ mod tests {
         assert_eq!(menu(changes, cx), None);
         let at = point(px(60.0), y);
         press(MouseButton::Right, at, cx); // on the name
-        assert!(menu(changes, cx).is_some());
+        assert_eq!(menu(changes, cx).unwrap().1, 0);
+        // The keyboard is the menu's, not the list's under the mouse.
+        keys(cx, "down");
+        assert_eq!(menu(changes, cx).unwrap().1, 1);
         // "Use ours", the second choice, from the menu's corner.
         press(MouseButton::Left, at + point(px(30.0), px(65.0)), cx);
         assert_eq!(lists(changes, cx)[0], "b.txt");
@@ -1801,6 +2120,169 @@ mod tests {
         assert_eq!(repos.read_with(cx, |p, _| p.shown()), ["# Recent", "[three]"]);
     }
 
+    /// Newest first: "last" adds
+    /// z.txt, "edit" changes line 2 of new.txt, and a-other.txt, "rename" moves
+    /// old.txt to new.txt, "other" adds a-other.txt, "first" adds old.txt.
+    fn renamed() -> (TempDir, PathBuf) {
+        let (tmp, repo) = temp_repo();
+        let commit = |files: &[(&str, &str)], message: &str| {
+            for (file, text) in files {
+                std::fs::write(repo.join(file), text).unwrap();
+            }
+            git(&repo, &["add", "."]);
+            git(&repo, &["commit", "-q", "-m", message]);
+        };
+        commit(&[("old.txt", "one\ntwo\nthree\nfour\nfive\n")], "first");
+        commit(&[("a-other.txt", "x\n")], "other");
+        git(&repo, &["mv", "old.txt", "new.txt"]);
+        commit(&[], "rename");
+        commit(&[("new.txt", "one\nTWO\nthree\nfour\nfive\n"), ("a-other.txt", "y\n")], "edit");
+        commit(&[("z.txt", "z\n")], "last");
+        (tmp, repo)
+    }
+
+    /// Press a mouse button on the element with this `debug_selector`.
+    fn press_on(selector: &'static str, button: MouseButton, cx: &mut VisualTestContext) {
+        let at = cx.debug_bounds(selector).unwrap_or_else(|| panic!("no {selector} on the screen")).center();
+        cx.simulate_mouse_move(at, None, Modifiers::none());
+        cx.simulate_mouse_down(at, button, Modifiers::none());
+        cx.simulate_mouse_up(at, button, Modifiers::none());
+        cx.run_until_parked();
+    }
+
+    /// Let the blame of a newly selected commit start, and finish.
+    fn wait_for_blame(cx: &mut VisualTestContext) {
+        cx.executor().advance_clock(BLAME_DELAY * 2);
+        cx.run_until_parked();
+    }
+
+    /// The path of the file in the diff panel.
+    fn shown_file(view: &Entity<DoGit>, cx: &mut VisualTestContext) -> String {
+        view.read_with(cx, |view, _| view.selected.as_ref().and_then(|s| s.change()).map_or(String::new(), |file| file.path.clone()))
+    }
+
+    /// Each line of the blame: the message of its commit and the text.
+    fn blamed(view: &Entity<DoGit>, cx: &mut VisualTestContext) -> Vec<String> {
+        view.read_with(cx, |view, _| {
+            let Some(Ok(blame)) = view.selected.as_ref().and_then(|s| s.blame.as_ref()) else { return Vec::new() };
+            blame.lines.iter().map(|line| format!("{}: {}", blame.commits[line.commit].summary, line.text)).collect()
+        })
+    }
+
+    #[gpui::test]
+    fn a_files_history_follows_its_rename(cx: &mut TestAppContext) {
+        let (_tmp, repo) = renamed();
+        let (view, cx) = &mut open(&repo, cx);
+        keys(cx, "home down");
+        assert_eq!((selected_message(view, cx), shown_file(view, cx)), ("edit".into(), "a-other.txt".into()));
+        press_on("file-1", MouseButton::Right, cx);
+        let menu = view.read_with(cx, |view, _| view.file_menu.clone());
+        assert_eq!(menu.read_with(cx, |menu, _| menu.shown()), ["Show file history", "Blame", "Copy path"]);
+        keys(cx, "enter");
+        assert!(!menu.read_with(cx, |menu, _| menu.is_open()));
+        assert_eq!(rows(view, cx), 3);
+        // The commit stays, with the file itself open, under its old name further back.
+        let mut seen = Vec::new();
+        for key in ["home", "down", "down", "down"] {
+            keys(cx, key);
+            seen.push(format!("{} {}", selected_message(view, cx), shown_file(view, cx)));
+        }
+        assert_eq!(seen, ["edit new.txt", "rename new.txt", "first old.txt", "first old.txt"]);
+
+        // A search looks in these commits only. Esc closes it, then the file's history.
+        keys(cx, &cmd("f"));
+        cx.simulate_input("r");
+        cx.run_until_parked();
+        assert_eq!(rows(view, cx), 2); // "rename" and "first", not "other"
+        keys(cx, "escape");
+        assert_eq!(rows(view, cx), 3);
+        let before = selected_message(view, cx);
+        keys(cx, "escape");
+        assert_eq!((rows(view, cx), selected_message(view, cx)), (5, before));
+    }
+
+    #[gpui::test]
+    fn a_files_history_is_read_again_after_a_commit(cx: &mut TestAppContext) {
+        let (_tmp, repo) = renamed();
+        std::fs::write(repo.join("new.txt"), "one\nTWO\nTHREE\nfour\nfive\n").unwrap();
+        std::fs::write(repo.join("untracked.txt"), "new\n").unwrap();
+        let (view, cx) = &mut open(&repo, cx);
+        keys(cx, &cmd("2"));
+        // A file that was never committed has no history to show.
+        let menu = view.read_with(cx, |view, _| view.file_menu.clone());
+        press_on("Unstaged-1", MouseButton::Right, cx);
+        assert_eq!(menu.read_with(cx, |menu, _| menu.shown()), ["Copy path"]);
+        keys(cx, "enter");
+        assert_eq!(cx.read_from_clipboard().and_then(|item| item.text()).as_deref(), Some("untracked.txt"));
+        press_on("Unstaged-0", MouseButton::Right, cx);
+        assert_eq!(menu.read_with(cx, |menu, _| menu.shown()), ["Show file history", "Copy path"]);
+        keys(cx, "enter");
+        assert_eq!(view.read_with(cx, |view, _| view.mode), Mode::History);
+        assert_eq!((rows(view, cx), selected_message(view, cx)), (3, "edit".into()));
+        git(&repo, &["commit", "-q", "-am", "newer"]);
+        keys(cx, &cmd("r"));
+        assert_eq!((rows(view, cx), selected_message(view, cx)), (4, "edit".into()));
+
+        // A commit that it leaves out brings the whole history back.
+        let last = ObjectId::from_hex(git(&repo, &["rev-parse", "HEAD~1"]).trim().as_bytes()).unwrap();
+        cx.update(|window, cx| view.update(cx, |view, cx| view.show_commit(last, window, cx)));
+        cx.run_until_parked();
+        assert_eq!((rows(view, cx), selected_message(view, cx)), (6, "last".into()));
+    }
+
+    #[gpui::test]
+    fn blame_names_the_commit_of_each_line_and_goes_to_it(cx: &mut TestAppContext) {
+        let (_tmp, repo) = renamed();
+        let (view, cx) = &mut open(&repo, cx);
+        keys(cx, "home down");
+        press_on("file-1", MouseButton::Left, cx);
+        assert_eq!(shown_file(view, cx), "new.txt");
+        press_on("show-blame", MouseButton::Left, cx);
+        assert_eq!(blamed(view, cx), ["first: one", "edit: TWO", "first: three", "first: four", "first: five"]);
+        // The commit column of line 1: the file has its old name there, and the blame stays on.
+        press_on("blame-0", MouseButton::Left, cx);
+        assert_eq!((selected_message(view, cx), shown_file(view, cx)), ("first".into(), "old.txt".into()));
+        assert!(blamed(view, cx).is_empty());
+        wait_for_blame(cx);
+        assert_eq!(blamed(view, cx)[1], "first: two");
+        press_on("show-diff", MouseButton::Left, cx);
+        assert!(!view.read_with(cx, |view, _| view.blame));
+        assert!(view.read_with(cx, |view, _| view.selected.as_ref().unwrap().diff.is_some()));
+    }
+
+    #[gpui::test]
+    fn a_deleted_file_has_a_history_but_no_blame(cx: &mut TestAppContext) {
+        let (_tmp, repo) = renamed();
+        git(&repo, &["rm", "-q", "new.txt"]);
+        git(&repo, &["commit", "-q", "-m", "gone"]);
+        let (view, cx) = &mut open(&repo, cx);
+        keys(cx, "home");
+        let menu = view.read_with(cx, |view, _| view.file_menu.clone());
+        press_on("file-0", MouseButton::Right, cx);
+        assert_eq!(menu.read_with(cx, |menu, _| menu.shown()), ["Show file history", "Copy path"]);
+        keys(cx, "enter");
+        assert_eq!(rows(view, cx), 4);
+        view.update(cx, |view, cx| view.show_blame(true, cx));
+        wait_for_blame(cx);
+        assert!(view.read_with(cx, |view, _| view.selected.as_ref().unwrap().blame.is_none()));
+        keys(cx, "down");
+        wait_for_blame(cx);
+        assert_eq!(blamed(view, cx).len(), 5);
+    }
+
+    #[gpui::test]
+    fn the_folded_badges_open_the_branch_window(cx: &mut TestAppContext) {
+        let (_tmp, repo) = renamed();
+        for name in ["b1", "b2", "b3", "b4", "b5"] {
+            git(&repo, &["branch", name]);
+        }
+        let (view, cx) = &mut open(&repo, cx);
+        press_on("folded", MouseButton::Left, cx);
+        let picker = view.read_with(cx, |view, _| view.branch_picker.clone());
+        assert!(picker.read_with(cx, |p, _| p.is_open()));
+        assert!(picked(&picker, cx).starts_with("[b"));
+    }
+
     /// Draw the screens of the repository at `DOGIT_TEST_REPO` into PNG files in
     /// the folder `DOGIT_SHOTS`, with the system's own text and GPU drawing.
     /// It commits nothing and stages nothing.
@@ -1841,6 +2323,20 @@ mod tests {
             press(&mut cx, &letters("step diff"));
             shoot(&mut cx, "search");
             press(&mut cx, "escape");
+            // The history of the file whose diff is open, its blame, and the menu.
+            let file = cx.update(|cx| view.read(cx).selected.as_ref().and_then(|s| s.change()).unwrap().path.clone());
+            let target = Target { path: file.clone(), history: Some(file.clone()), blame: true };
+            cx.update_window(window, |_, window, cx| view.update(cx, |view, cx| view.show_file_history(file, None, window, cx))).unwrap();
+            cx.run_until_parked();
+            cx.update(|cx| view.update(cx, |view, cx| view.show_blame(true, cx)));
+            cx.run_until_parked();
+            shoot(&mut cx, "blame");
+            let menu = cx.update(|cx| view.read(cx).file_menu.clone());
+            let at = gpui::point(px(930.0), px(560.0));
+            cx.update_window(window, |_, window, cx| menu.update(cx, |menu, cx| menu.open(target, at, window, cx))).unwrap();
+            shoot(&mut cx, "file-menu");
+            press(&mut cx, "escape escape");
+            cx.update(|cx| view.update(cx, |view, cx| view.show_blame(false, cx)));
             press(&mut cx, &cmd("b"));
             shoot(&mut cx, "branches");
             press(&mut cx, &letters("main"));

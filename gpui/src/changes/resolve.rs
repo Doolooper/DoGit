@@ -124,6 +124,8 @@ impl Changes {
         });
         self.popup = Some(Popup::Resolve { path: entry.path.clone(), choices: choices(entry, self.operation(), tool), at: 0, position });
         self.popup_focus.focus(window, cx);
+        // Or the press that opens it gives the keyboard to the list below.
+        window.prevent_default();
         cx.notify();
     }
 

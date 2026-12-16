@@ -3,51 +3,54 @@
 
 use std::sync::Arc;
 
-use gpui::{AnyElement, Hsla, ListHorizontalSizingBehavior, Pixels, UniformListScrollHandle, div, prelude::*, px, uniform_list};
+use gpui::{AnyElement, Div, Hsla, ListHorizontalSizingBehavior, Pixels, UniformListScrollHandle, div, prelude::*, px, uniform_list};
 
 use crate::diff::{FileDiff, LineKind};
 use crate::parts;
 use crate::theme::{Theme, alpha, color};
 
-const ROW: f32 = 18.0;
+pub const ROW: f32 = 18.0;
 
 /// A diff that was read, or why it could not be.
 pub type Read = Result<Arc<FileDiff>, String>;
 
 /// `file` is its change letter, the letter's colour and its path.
-pub fn panel(file: Option<(&str, Hsla, &str)>, diff: Option<&Read>, scroll: &UniformListScrollHandle, theme: &'static Theme) -> gpui::Div {
-    let note = |text: &str, color: Hsla| div().p_3().text_color(color).child(text.to_string()).into_any_element();
-    let mut counts = None;
-    let body = match diff {
+pub fn panel(file: Option<(&str, Hsla, &str)>, diff: Option<&Read>, scroll: &UniformListScrollHandle, theme: &'static Theme) -> Div {
+    div().flex().flex_col().child(header(file, diff, theme)).child(div().flex_1().min_h_0().child(body(diff, scroll, theme)))
+}
+
+/// The line above a diff: the file, and how many lines were added and deleted.
+pub fn header(file: Option<(&str, Hsla, &str)>, diff: Option<&Read>, theme: &Theme) -> Div {
+    let counts = diff.and_then(|diff| diff.as_ref().ok()).filter(|diff| diff.note.is_none()).map(|diff| (diff.additions, diff.deletions));
+    div()
+        .flex()
+        .flex_shrink_0()
+        .gap_2()
+        .px_3()
+        .py_1()
+        .when_some(file, |el, (letter, color, path)| {
+            el.child(div().text_color(color).child(letter.to_string())).child(div().min_w_0().truncate().child(path.to_string()))
+        })
+        .when_some(counts, |el, (added, deleted)| {
+            el.child(div().text_color(color(theme.added)).child(format!("+{added}")))
+                .child(div().text_color(color(theme.deleted)).child(format!("−{deleted}")))
+        })
+}
+
+/// Words where the lines would be.
+pub fn note(text: &str, color: Hsla) -> AnyElement {
+    div().p_3().text_color(color).child(text.to_string()).into_any_element()
+}
+
+pub fn body(diff: Option<&Read>, scroll: &UniformListScrollHandle, theme: &'static Theme) -> AnyElement {
+    match diff {
         None => gpui::Empty.into_any_element(),
         Some(Err(error)) => note(error, color(theme.deleted)),
         Some(Ok(diff)) => match &diff.note {
             Some(text) => note(text, color(theme.weak)),
-            None => {
-                counts = Some((diff.additions, diff.deletions));
-                lines(diff, scroll, theme)
-            }
+            None => lines(diff, scroll, theme),
         },
-    };
-    div()
-        .flex()
-        .flex_col()
-        .child(
-            div()
-                .flex()
-                .flex_shrink_0()
-                .gap_2()
-                .px_3()
-                .py_1()
-                .when_some(file, |el, (letter, color, path)| {
-                    el.child(div().text_color(color).child(letter.to_string())).child(div().min_w_0().truncate().child(path.to_string()))
-                })
-                .when_some(counts, |el, (added, deleted)| {
-                    el.child(div().text_color(color(theme.added)).child(format!("+{added}")))
-                        .child(div().text_color(color(theme.deleted)).child(format!("−{deleted}")))
-                }),
-        )
-        .child(div().flex_1().min_h_0().child(body))
+    }
 }
 
 fn lines(diff: &Arc<FileDiff>, scroll: &UniformListScrollHandle, theme: &'static Theme) -> AnyElement {
@@ -63,7 +66,7 @@ fn lines(diff: &Arc<FileDiff>, scroll: &UniformListScrollHandle, theme: &'static
     div().relative().size_full().child(list).child(parts::scrollbar("diff-bar", &handle, theme)).into_any_element()
 }
 
-fn row(diff: &FileDiff, i: usize, theme: &'static Theme) -> gpui::Div {
+fn row(diff: &FileDiff, i: usize, theme: &'static Theme) -> Div {
     let line = &diff.lines[i];
     let (bg, sign) = match line.kind {
         LineKind::Hunk => (Some(theme.diff_hunk_bg), ""),

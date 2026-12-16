@@ -1,0 +1,80 @@
+//! A file's blame: its lines, each run of them with the commit that last
+//! changed it. The data comes from `file_history::blame`.
+
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use gix::ObjectId;
+use gpui::{AnyElement, App, ClickEvent, ListHorizontalSizingBehavior, UniformListScrollHandle, Window, div, prelude::*, px, uniform_list};
+
+use crate::diff_view::{self, ROW};
+use crate::file_history::Blame;
+use crate::theme::{Theme, alpha, color};
+use crate::{branches, git, parts};
+
+/// A blame that was read, or why it could not be.
+pub type Read = Result<Arc<Blame>, String>;
+
+/// Called with the commit whose column was clicked.
+pub type OnPick = Rc<dyn Fn(ObjectId, &mut Window, &mut App)>;
+
+/// The lines; those that `current` (the commit shown) wrote are tinted.
+pub fn body(blame: &Arc<Blame>, current: ObjectId, scroll: &UniformListScrollHandle, theme: &'static Theme, pick: OnPick) -> AnyElement {
+    if blame.lines.is_empty() {
+        return diff_view::note("The file is empty.", color(theme.weak));
+    }
+    let widest = (0..blame.lines.len()).max_by_key(|&i| blame.lines[i].text.len());
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+    let shown = Arc::clone(blame);
+    let list = uniform_list("blame", blame.lines.len(), move |range, _, _| range.map(|i| row(&shown, i, current, now, theme, &pick)).collect())
+        .with_width_from_item(widest)
+        .with_horizontal_sizing_behavior(ListHorizontalSizingBehavior::Unconstrained)
+        .size_full()
+        .track_scroll(scroll);
+    let handle = scroll.0.borrow().base_handle.clone();
+    div().relative().size_full().child(list).child(parts::scrollbar("blame-bar", &handle, theme)).into_any_element()
+}
+
+fn row(blame: &Blame, i: usize, current: ObjectId, now: i64, theme: &'static Theme, pick: &OnPick) -> gpui::Div {
+    let line = &blame.lines[i];
+    let commit = &blame.commits[line.commit];
+    let (weak, hover) = (color(theme.weak), color(theme.hover));
+    // The commit is written once per run of its lines, below a rule.
+    let first = i == 0 || blame.lines[i - 1].commit != line.commit;
+    let hash = commit.id.to_hex_with_len(8).to_string();
+    let when = git::format_time(commit.time, commit.offset);
+    let tip = format!("{hash} {}\n{} · {when}\nClick to show this commit", commit.summary, commit.author);
+    let (id, pick) = (commit.id, Rc::clone(pick));
+    let gutter = div()
+        .id(i)
+        .debug_selector(|| format!("blame-{i}"))
+        .flex()
+        .flex_shrink_0()
+        .items_center()
+        .w(px(248.0))
+        .h_full()
+        .pl_2()
+        .cursor_pointer()
+        .hover(move |el| el.bg(hover))
+        .tooltip(parts::tip(tip))
+        .on_click(move |_: &ClickEvent, window, cx| pick(id, window, cx))
+        .when(first, |el| {
+            el.child(div().w(px(70.0)).flex_shrink_0().text_color(weak).child(hash))
+                .child(div().w(px(112.0)).flex_shrink_0().pr_2().truncate().child(commit.author.clone()))
+                .child(div().text_color(weak).child(branches::relative_age(now, commit.time)))
+        });
+    div()
+        .flex()
+        .items_center()
+        .min_w_full()
+        .h(px(ROW))
+        .whitespace_nowrap()
+        .font(parts::mono())
+        .text_size(px(12.0))
+        .when(commit.id == current, |el| el.bg(alpha(theme.diff_added_bg)))
+        .when(first && i > 0, |el| el.border_t_1().border_color(color(theme.line)))
+        .child(gutter)
+        .child(div().w(px(48.0)).flex_shrink_0().text_right().text_color(weak).child((i + 1).to_string()))
+        .child(div().pl_4().pr_4().child(parts::code_line(&line.text, blame.lang, line.state, theme)))
+}

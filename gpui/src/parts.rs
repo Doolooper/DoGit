@@ -5,7 +5,7 @@
 use std::ops::Range;
 
 use gpui::{
-    AnyElement, App, Bounds, ClickEvent, Deferred, Div, DragMoveEvent, Empty, FontWeight, HighlightStyle, Hsla, IntoElement,
+    AnyElement, AnyView, App, Bounds, ClickEvent, Context, Deferred, Div, DragMoveEvent, Empty, FontWeight, HighlightStyle, Hsla, IntoElement,
     MouseDownEvent, PathBuilder, Pixels, Point, ScrollHandle, SharedString, Stateful, StyledText, UniformListScrollHandle, Window, anchored, canvas,
     deferred, div, fill, font, point, prelude::*, px, quad, size,
 };
@@ -239,6 +239,32 @@ pub fn menu_row(id: usize, label: &str, hint: &str, on: bool, theme: &Theme) -> 
         .when(on, |el| el.bg(color(theme.selection)))
         .child(label.to_string())
         .child(div().text_size(px(12.0)).text_color(color(theme.weak)).child(hint.to_string()))
+}
+
+/// What an element says when the mouse rests on it, for its `tooltip`.
+pub fn tip(text: String) -> impl Fn(&mut Window, &mut App) -> AnyView {
+    let text = SharedString::from(text);
+    move |_, cx| cx.new(|_| Tip(text.clone())).into()
+}
+
+struct Tip(SharedString);
+
+impl Render for Tip {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = Theme::of(window, cx);
+        div()
+            .max_w(px(480.0))
+            .px_2()
+            .py_1()
+            .rounded(px(4.0))
+            .border_1()
+            .border_color(color(theme.line))
+            .bg(color(theme.panel))
+            .shadow_md()
+            .text_color(color(theme.text))
+            .text_size(px(12.0))
+            .child(self.0.clone())
+    }
 }
 
 /// A line of weak text where a list would be.
