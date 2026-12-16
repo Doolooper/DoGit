@@ -1,9 +1,8 @@
 //! Moving around lists with the keyboard: the fixed keys (arrows, Page
 //! Up/Down, Home/End, Tab) and what they do in the history and in the file
 //! trees. These keys are not configurable; actions are, in `shortcuts.rs`.
-//! UI-free apart from reading key presses in `NavKeys::take`.
-
-use eframe::egui::{Event, Key};
+//! UI-free and shared with `gpui/`; reading egui's key presses is in
+//! `key_input.rs`.
 
 use crate::file_tree::TreeRow;
 
@@ -49,37 +48,19 @@ pub struct NavKeys {
 }
 
 impl NavKeys {
-    /// Take the navigation keys (without Cmd, Ctrl or Alt) out of `events`, one per press.
-    pub fn take(events: &mut Vec<Event>) -> Vec<NavKeys> {
-        let mut presses = Vec::new();
-        events.retain(|event| {
-            let Event::Key { key, pressed: true, modifiers, .. } = event else {
-                return true;
-            };
-            if modifiers.command || modifiers.ctrl || modifiers.alt || modifiers.mac_cmd {
-                return true;
-            }
-            let mut keys = NavKeys::default();
-            match (key, modifiers.shift) {
-                (Key::ArrowUp, false) => keys.rows -= 1,
-                (Key::ArrowDown, false) => keys.rows += 1,
-                (Key::PageUp, false) => keys.pages -= 1,
-                (Key::PageDown, false) => keys.pages += 1,
-                (Key::Home, false) => keys.home = true,
-                (Key::End, false) => keys.end = true,
-                (Key::ArrowLeft, false) => keys.left = true,
-                (Key::ArrowRight, false) => keys.right = true,
-                (Key::Tab, shift) => keys.tab += if shift { -1 } else { 1 },
-                _ => return true,
-            }
-            presses.push(keys);
-            false
-        });
-        presses
-    }
-
     pub fn is_empty(&self) -> bool {
         *self == NavKeys::default()
+    }
+
+    /// How far to go, for `step`.
+    fn by(&self, page: usize) -> isize {
+        if self.home {
+            isize::MIN
+        } else if self.end {
+            isize::MAX
+        } else {
+            self.rows as isize + self.pages as isize * page.max(1) as isize
+        }
     }
 
     /// Moves up or down (not Left/Right or Tab).
@@ -90,20 +71,30 @@ impl NavKeys {
 
 /// Where a list of `len` rows goes from `at`; `page` is the rows that fit on screen.
 pub fn list_target(at: Option<usize>, len: usize, keys: &NavKeys, page: usize) -> Option<usize> {
-    if len == 0 {
-        return None;
+    step(at, len, keys.by(page))
+}
+
+/// The row `by` further from `at` in a list of `len`, stopping at its ends
+/// (`isize::MIN` and `MAX` go there). From nowhere to the first, or the last.
+pub fn step(at: Option<usize>, len: usize, by: isize) -> Option<usize> {
+    let last = len.checked_sub(1)?;
+    Some(match at {
+        Some(at) => at.saturating_add_signed(by).min(last),
+        None if by == isize::MAX => last,
+        None => 0,
+    })
+}
+
+/// `step` in a list where not every row can be selected: on to the next that
+/// can, or else back to the nearest.
+pub fn step_over(at: Option<usize>, len: usize, by: isize, selectable: impl Fn(usize) -> bool) -> Option<usize> {
+    let selectable = |&i: &usize| selectable(i);
+    let to = step(at, len, by)?;
+    if by < 0 {
+        (0..=to).rev().find(selectable).or_else(|| (to..len).find(selectable))
+    } else {
+        (to..len).find(selectable).or_else(|| (0..to).rev().find(selectable))
     }
-    if keys.home {
-        return Some(0);
-    }
-    if keys.end {
-        return Some(len - 1);
-    }
-    let Some(at) = at else {
-        return Some(0);
-    };
-    let step = i64::from(keys.rows) + i64::from(keys.pages) * page.max(1) as i64;
-    Some((at as i64 + step).clamp(0, len as i64 - 1) as usize)
 }
 
 /// A position in a folder tree: a folder by its key, or a file by its index.
@@ -152,25 +143,24 @@ pub fn tree_move(rows: &[TreeRow], cursor: Option<&TreeCursor>, keys: &NavKeys, 
             _ => TreeMove::None,
         };
     }
-    let Some(at) = at else {
-        return if (keys.left || keys.right) && !rows.is_empty() { TreeMove::Select(TreeCursor::of(&rows[0])) } else { TreeMove::None };
-    };
-    match &rows[at] {
-        TreeRow::Folder { key, expanded: true, .. } if keys.left => TreeMove::Toggle(key.clone()),
-        TreeRow::Folder { key, expanded: false, .. } if keys.right => TreeMove::Toggle(key.clone()),
-        TreeRow::Folder { expanded: true, .. } if keys.right => match rows.get(at + 1) {
-            Some(child) => TreeMove::Select(TreeCursor::of(child)),
-            None => TreeMove::None,
-        },
-        row if keys.left => {
-            let depth = depth(row);
-            match rows[..at].iter().rev().find(|r| matches!(r, TreeRow::Folder { .. }) && self::depth(r) < depth) {
-                Some(parent) => TreeMove::Select(TreeCursor::of(parent)),
-                None => TreeMove::None,
-            }
-        }
-        _ => TreeMove::None,
+    if !keys.left && !keys.right {
+        return TreeMove::None;
     }
+    match at {
+        Some(at) => fold_move(rows, at, keys.right),
+        None => rows.first().map_or(TreeMove::None, |first| TreeMove::Select(TreeCursor::of(first))),
+    }
+}
+
+/// Right (`open`) or Left on the row `at`, as in `tree_move`.
+pub fn fold_move(rows: &[TreeRow], at: usize, open: bool) -> TreeMove {
+    let to = match &rows[at] {
+        TreeRow::Folder { key, expanded, .. } if *expanded != open => return TreeMove::Toggle(key.clone()),
+        TreeRow::Folder { .. } if open => rows.get(at + 1),
+        TreeRow::File { .. } if open => None,
+        row => rows[..at].iter().rev().find(|r| matches!(r, TreeRow::Folder { .. }) && depth(r) < depth(row)),
+    };
+    to.map_or(TreeMove::None, |row| TreeMove::Select(TreeCursor::of(row)))
 }
 
 fn depth(row: &TreeRow) -> usize {
@@ -225,30 +215,7 @@ pub fn page_rows(view_height: f32, row_height: f32) -> usize {
 mod tests {
     use super::*;
     use crate::file_tree;
-    use eframe::egui::Modifiers;
     use std::collections::HashSet;
-
-    fn press(key: Key, modifiers: Modifiers) -> Event {
-        Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers }
-    }
-
-    #[test]
-    fn takes_only_plain_navigation_keys() {
-        let mut events = vec![
-            press(Key::ArrowDown, Modifiers::NONE),
-            press(Key::ArrowDown, Modifiers::NONE),
-            press(Key::ArrowUp, Modifiers::COMMAND),
-            press(Key::Tab, Modifiers::SHIFT),
-            press(Key::Space, Modifiers::NONE),
-            press(Key::PageDown, Modifiers::NONE),
-        ];
-        let presses = NavKeys::take(&mut events);
-        let down = NavKeys { rows: 1, ..Default::default() };
-        let expected =
-            [down, down, NavKeys { tab: -1, ..Default::default() }, NavKeys { pages: 1, ..Default::default() }];
-        assert_eq!(presses, expected);
-        assert_eq!(events.len(), 2, "Cmd+Up and Space are left for others");
-    }
 
     #[test]
     fn list_moves_clamp() {
@@ -260,6 +227,24 @@ mod tests {
         assert_eq!(list_target(None, 10, &down, 5), Some(0));
         assert_eq!(list_target(Some(3), 10, &NavKeys { end: true, ..Default::default() }, 5), Some(9));
         assert_eq!(list_target(Some(3), 0, &down, 5), None);
+    }
+
+    #[test]
+    fn steps_pass_over_headers_and_stop_at_the_ends() {
+        // Rows 0 and 6 are headers.
+        let step = |at, by| step_over(at, 8, by, |i| i != 0 && i != 6);
+        assert_eq!(step(None, 0), Some(1));
+        assert_eq!(step(None, -1), Some(1));
+        assert_eq!(step(Some(5), 1), Some(7));
+        assert_eq!(step(Some(7), -1), Some(5));
+        assert_eq!(step(Some(1), -1), Some(1));
+        assert_eq!(step(Some(7), 1), Some(7));
+        assert_eq!(step(Some(4), isize::MIN), Some(1));
+        assert_eq!(step(Some(4), isize::MAX), Some(7));
+        assert_eq!(step(None, isize::MAX), Some(7));
+        assert_eq!(step(Some(4), 2), Some(7));
+        assert_eq!(step_over(None, 0, 1, |_| true), None);
+        assert_eq!(step_over(None, 2, 0, |_| false), None);
     }
 
     #[test]

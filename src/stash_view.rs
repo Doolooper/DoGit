@@ -12,8 +12,8 @@ use crate::diff::{FileChange, FileDiff};
 use crate::file_tree::{self, TreeRow};
 use crate::icons;
 use crate::nav::{self, ListView, NavKeys};
-use crate::palette::Palette;
 use crate::stash::{self, Include, Stash, StashOp};
+use crate::themes::Palette;
 use crate::{branches, git};
 
 

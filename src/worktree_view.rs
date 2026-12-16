@@ -8,11 +8,11 @@ use eframe::egui::{self, Color32, ScrollArea, Sense, Vec2};
 
 use crate::app::{Job, JobState, WorktreeKeys, focus_outline, show_diff};
 use crate::conflicts::{self, ConflictKind, OpKind};
-use crate::palette::Palette;
 use crate::diff::{ChangeKind, FileDiff};
 use crate::file_tree::{self, TreeRow};
 use crate::nav::{self, ListView, NavKeys, TreeCursor, TreeMove};
 use crate::shortcuts::{Action, Keymap};
+use crate::themes::Palette;
 use crate::worktree::{self, StatusEntry, WorkingStatus};
 
 /// What a finished git action means for the rest of the app.

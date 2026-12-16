@@ -19,6 +19,7 @@ use crate::file_tree::{self, TreeRow};
 use crate::keys::{Cancel, Confirm, Down, Up};
 use crate::icons;
 use crate::look::{self, pt};
+use crate::nav;
 use crate::parts::{self, EdgeAt};
 use crate::stash::{self, Include, Stash, StashOp};
 use crate::theme::{Theme, color};
@@ -217,8 +218,9 @@ impl Stashes {
     }
 
     pub fn step(&mut self, by: isize, cx: &mut Context<Self>) {
-        let last = self.count().saturating_sub(1);
-        self.select(self.position().map_or(0, |at| at.saturating_add_signed(by).min(last)), cx);
+        if let Some(to) = nav::step(self.position(), self.count(), by) {
+            self.select(to, cx);
+        }
     }
 
     /// Rows that fit in the list, less one to keep the place.
@@ -409,7 +411,7 @@ impl Stashes {
         let result = match (&self.running, &self.result) {
             (Some(doing), _) => Some((doing.clone(), theme.weak, false)),
             (None, Some(Ok(done))) => Some((format!("✓ {done}"), theme.weak, true)),
-            (None, Some(Err(error))) => Some((error.clone(), theme.deleted, true)),
+            (None, Some(Err(error))) => Some((error.clone(), theme.palette.deleted, true)),
             (None, None) => None,
         };
         div()
@@ -441,7 +443,7 @@ impl Stashes {
         let column = || div().flex().flex_col().flex_1().min_h_0();
         match &self.stashes {
             None => return column(),
-            Some(Err(error)) => return column().p_3().text_color(color(theme.deleted)).child(error.clone()),
+            Some(Err(error)) => return column().p_3().text_color(color(theme.palette.deleted)).child(error.clone()),
             Some(Ok(list)) if list.is_empty() => {
                 return column()
                     .items_center()
@@ -517,7 +519,7 @@ impl Stashes {
         let id = stash.id.to_string();
         let files = match &self.files {
             None => parts::hint("Reading the stash…", theme),
-            Some(Err(error)) => div().px_3().text_color(color(theme.deleted)).child(error.clone()),
+            Some(Err(error)) => div().px_3().text_color(color(theme.palette.deleted)).child(error.clone()),
             Some(Ok(shown)) => {
                 let rows = uniform_list(
                     "stash-files",

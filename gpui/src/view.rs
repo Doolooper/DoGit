@@ -33,6 +33,7 @@ use crate::icons::{self, Icon};
 use crate::instance::Request;
 use crate::keys::{self, *};
 use crate::look::{self, pt};
+use crate::nav;
 use crate::parts::{self, EdgeAt, LANE_WIDTH, MAX_GRAPH_LANES};
 use crate::remote_view::{Remote, Synced};
 use crate::repos;
@@ -1049,11 +1050,8 @@ impl DoGit {
             Mode::Stashes => return self.with_stashes(cx, |stashes, cx| stashes.step(by, cx)),
         }
         let State::Ready(loaded) = &self.state else { return };
-        let last = loaded.rows().saturating_sub(1);
-        // From nothing selected, to the first row.
         let at = self.selected.as_ref().and_then(|s| loaded.row_of(s.commit));
-        let row = at.map_or(0, |row| row.saturating_add_signed(by).min(last));
-        if let Some(commit) = loaded.commit_at(row) {
+        if let Some(commit) = nav::step(at, loaded.rows(), by).and_then(|row| loaded.commit_at(row)) {
             self.select(commit, cx);
         }
     }
@@ -1280,7 +1278,7 @@ impl DoGit {
                 .child(parts::icon(icon, hue))
         };
         let tab = |id: &'static str, icon: Icon, count: Option<usize>, tip: String, mode: Mode, cx: &mut Context<Self>| {
-            let hue = if attention && mode == Mode::Changes { theme.modified } else { theme.text };
+            let hue = if attention && mode == Mode::Changes { theme.palette.modified } else { theme.text };
             switch(id, icon, hue, self.mode == mode)
                 .children(count.map(|n| n.to_string()))
                 .tooltip(parts::tip(tip))
@@ -1376,7 +1374,7 @@ impl DoGit {
             .child(
                 parts::button("settings", settings::label(problems), true, theme)
                     .icon(icons::SETTINGS)
-                    .hue(if problems > 0 { theme.modified } else { theme.text })
+                    .hue(if problems > 0 { theme.palette.modified } else { theme.text })
                     .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.open_settings(&OpenSettings, window, cx)))
                     .block_mouse_except_scroll()
                     .debug_selector(|| "settings".into())
@@ -1403,7 +1401,7 @@ impl DoGit {
                 .py_2()
                 .border_b_1()
                 .border_color(color(theme.line))
-                .child(div().flex_shrink_0().font_weight(gpui::FontWeight::SEMIBOLD).text_color(color(theme.deleted)).child(title))
+                .child(div().flex_shrink_0().font_weight(gpui::FontWeight::SEMIBOLD).text_color(color(theme.palette.deleted)).child(title))
                 .child(div().id("error").flex_1().min_w_0().max_h(pt(120.0)).overflow_y_scroll().child(error))
                 .child(close.debug_selector(|| "dismiss".into()).tooltip(parts::tip("Dismiss")))
         };
@@ -1471,7 +1469,7 @@ impl DoGit {
     fn file_history_bar(&self, following: &Following, loaded: &Loaded, theme: &'static Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let weak = color(theme.weak);
         let (state, state_color) = match (&following.error, &loaded.file) {
-            (Some(error), _) => (error.clone(), color(theme.deleted)),
+            (Some(error), _) => (error.clone(), color(theme.palette.deleted)),
             (None, None) => ("Reading…".into(), weak),
             (None, Some(file)) if file.view.commits.len() == 1 => ("1 commit".into(), weak),
             (None, Some(file)) => (format!("{} commits", file.view.commits.len()), weak),
@@ -1527,7 +1525,7 @@ impl DoGit {
                 .id(("parent", n))
                 .font(look::code_font(cx))
                 .text_size(look::code_size(cx))
-                .text_color(color(theme.renamed))
+                .text_color(color(theme.palette.renamed))
                 .cursor_pointer()
                 .child(parent.to_hex_with_len(8).to_string())
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
@@ -1537,7 +1535,7 @@ impl DoGit {
                 }))
         });
         let files = match &selected.files {
-            Err(error) => div().px_3().text_color(color(theme.deleted)).child(error.clone()),
+            Err(error) => div().px_3().text_color(color(theme.palette.deleted)).child(error.clone()),
             Ok(files) => div().flex().flex_col().children(files.iter().enumerate().map(|(i, file)| {
                 let hover = color(theme.hover);
                 let target = Target { path: file.path.clone(), history: Some(file.path.clone()), blame: can_blame(file) };
@@ -1628,7 +1626,7 @@ impl DoGit {
             (true, Some(file), _) if file.is_submodule => diff_view::note("A submodule has no blame.", weak),
             (true, Some(file), _) if !can_blame(file) => diff_view::note("The file was deleted in this commit.", weak),
             (true, _, None) => diff_view::note("Running git blame…", weak),
-            (true, _, Some(Err(error))) => diff_view::note(error, color(theme.deleted)),
+            (true, _, Some(Err(error))) => diff_view::note(error, color(theme.palette.deleted)),
             (true, Some(file), Some(Ok(blame))) => {
                 let (this, path) = (cx.weak_entity(), file.path.clone());
                 let pick = move |id: ObjectId, _: &mut Window, cx: &mut App| {
@@ -2032,6 +2030,33 @@ mod tests {
         assert_eq!(message.read_with(cx, |m, _| m.text().to_string()), "");
         // The history has the new commit.
         assert_eq!(rows(view, cx), 2);
+    }
+
+    #[gpui::test]
+    fn arrows_go_through_the_folders_of_the_changes(cx: &mut TestAppContext) {
+        let (_tmp, repo) = temp_repo();
+        std::fs::create_dir_all(repo.join("src/ui")).unwrap();
+        for file in ["src/ui/list.rs", "src/app.rs", "top.rs"] {
+            std::fs::write(repo.join(file), "x\n").unwrap();
+        }
+        let (_view, changes, cx) = &mut open_changes(&repo, cx);
+        let mut go = |to: &str| {
+            keys(cx, to);
+            changes.read_with(cx, |c, _| c.cursor_name())
+        };
+        // src, ui, list.rs, app.rs, top.rs
+        assert_eq!(go("home"), "src");
+        assert_eq!(go("right"), "src/ui");
+        assert_eq!(go("right"), "src/ui/list.rs");
+        assert_eq!(go("right"), "src/ui/list.rs");
+        // Left goes to the folder around a file or a closed folder, and closes an open one.
+        assert_eq!(go("left"), "src/ui");
+        assert_eq!(go("left"), "src/ui");
+        assert_eq!(go("down"), "src/app.rs", "the folder is closed");
+        assert_eq!(go("up left"), "src");
+        assert_eq!(go("left down"), "top.rs");
+        assert_eq!(go("left"), "top.rs");
+        assert_eq!(go("home right right"), "src/ui");
     }
 
     #[gpui::test]

@@ -116,11 +116,11 @@ impl Render for ShortcutList {
             .children(fixed().into_iter().map(|(what, keys)| line(what, vec![keys], theme)))
             .when(!problems.is_empty(), |el| {
                 let problems = problems.into_iter().map(|problem| div().py(pt(2.0)).child(SharedString::from(problem)));
-                el.child(heading("Problems in the config file").text_color(color(theme.modified))).children(problems)
+                el.child(heading("Problems in the config file").text_color(color(theme.palette.modified))).children(problems)
             });
         let edit = path.is_some().then(|| parts::button("edit-config", "Edit config file", true, theme).on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.edit(cx))));
         let about = match (error, path) {
-            (Some(error), _) => div().text_color(color(theme.deleted)).child(error),
+            (Some(error), _) => div().text_color(color(theme.palette.deleted)).child(error),
             (None, Some(path)) => div().text_color(weak).child(format!("Change keys in {path}")),
             (None, None) => div(),
         };

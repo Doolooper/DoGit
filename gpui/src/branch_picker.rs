@@ -14,6 +14,7 @@ use crate::field::{Changed, Field};
 use crate::git::RepoData;
 use crate::keys::{Cancel, Collapse, Confirm, Down, Expand, First, Last, PageDown, PageUp, ShowInHistory, Up};
 use crate::look::pt;
+use crate::nav;
 use crate::parts;
 use crate::picker::{self, ROW};
 use crate::shortcuts;
@@ -75,17 +76,7 @@ fn pick_of(rows: &[Row], i: usize) -> Option<Pick> {
 }
 
 fn step(rows: &[Row], at: Option<usize>, by: isize) -> Option<usize> {
-    picker::step(rows.len(), at, by, |i| !matches!(rows[i], Row::Header { .. }))
-}
-
-/// The folder that a row is in.
-fn parent(rows: &[Row], i: usize) -> Option<usize> {
-    let depth = |row: &Row| match row {
-        Row::Folder { depth, .. } | Row::Ref { depth, .. } => *depth,
-        Row::Header { .. } => 0,
-    };
-    let above = depth(&rows[i]).checked_sub(1)?;
-    (0..i).rev().find(|&j| matches!(&rows[j], Row::Folder { depth, .. } if *depth == above))
+    nav::step_over(at, rows.len(), by, |i| !matches!(rows[i], Row::Header { .. }))
 }
 
 impl EventEmitter<PickerEvent> for BranchPicker {}
@@ -218,7 +209,7 @@ impl BranchPicker {
                 self.set_expanded(&key, expand, cx);
             }
             _ if !expand => {
-                if let Some(parent) = parent(&open.rows, row) {
+                if let Some(parent) = branches::parent(&open.rows, row) {
                     self.select(parent, cx);
                 }
             }
@@ -329,7 +320,7 @@ impl BranchPicker {
                     .when(branch.is_head, |el| el.font_weight(gpui::FontWeight::SEMIBOLD));
                 let base = base
                     .pl(indent(*depth))
-                    .child(picker::mark().when(branch.is_head, |el| el.text_color(color(theme.badge_current)).child("●")))
+                    .child(picker::mark().when(branch.is_head, |el| el.text_color(color(theme.palette.badge_current)).child("●")))
                     .child(name);
                 if on {
                     let button = |id, label, enabled| parts::button(id, label, enabled && !open.busy, theme);
@@ -367,9 +358,9 @@ impl BranchPicker {
         let (text, text_color) = if open.busy {
             ("Checking out…".into(), theme.weak)
         } else if let Some(error) = &open.error {
-            (error.clone(), theme.deleted)
+            (error.clone(), theme.palette.deleted)
         } else if open.confirm.is_some() {
-            ("This checks out a detached HEAD (no branch). Press Enter again to confirm.".into(), theme.modified)
+            ("This checks out a detached HEAD (no branch). Press Enter again to confirm.".into(), theme.palette.modified)
         } else {
             (format!("Enter: checkout  ·  {show}: show in history  ·  ←/→: fold  ·  Esc: close"), theme.weak)
         };
@@ -464,21 +455,5 @@ pub mod tests {
         pub fn asks_to_confirm(&self) -> bool {
             self.open.as_ref().is_some_and(|open| open.confirm.is_some())
         }
-    }
-
-    fn rows() -> Vec<Row> {
-        let leaf = |depth| Row::Ref { section: 0, index: 0, depth, label: String::new(), highlight: Vec::new() };
-        let folder = |depth| Row::Folder { section: 0, key: String::new(), name: String::new(), depth, count: 1, expanded: true };
-        // 0 header, 1 folder, 2 folder inside, 3 leaf in that, 4 leaf in 1, 5 leaf, 6 header, 7 leaf.
-        vec![Row::Header { section: 0 }, folder(0), folder(1), leaf(2), leaf(1), leaf(0), Row::Header { section: 1 }, leaf(0)]
-    }
-
-    #[test]
-    fn finds_the_folder_a_row_is_in() {
-        let rows = rows();
-        assert_eq!(parent(&rows, 3), Some(2));
-        assert_eq!(parent(&rows, 4), Some(1));
-        assert_eq!(parent(&rows, 2), Some(1));
-        assert_eq!(parent(&rows, 5), None);
     }
 }

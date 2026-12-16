@@ -1,6 +1,6 @@
 //! What the settings offer for colours: the names of the theme presets and
 //! the accents, and the arithmetic that keeps any accent readable. The
-//! colours of the presets are in `themes.rs` and `palette.rs`. UI-free.
+//! colours of the presets are in `palette.rs`. UI-free.
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Preset {
@@ -67,8 +67,19 @@ pub const ACCENTS: [(&str, [u8; 3]); 8] = [
     ("Graphite", [0x8c, 0x8c, 0x8c]),
 ];
 
-/// WCAG relative luminance of an opaque colour.
-pub fn luminance([r, g, b]: [u8; 3]) -> f64 {
+/// As `0xrrggbb`.
+pub fn hex([r, g, b]: [u8; 3]) -> u32 {
+    u32::from_be_bytes([0, r, g, b])
+}
+
+fn rgb(hex: u32) -> [u8; 3] {
+    let [_, r, g, b] = hex.to_be_bytes();
+    [r, g, b]
+}
+
+/// WCAG relative luminance of an opaque colour, `0xrrggbb`.
+pub fn luminance(color: u32) -> f64 {
+    let [r, g, b] = rgb(color);
     let channel = |v: u8| {
         let v = v as f64 / 255.0;
         if v <= 0.03928 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
@@ -84,12 +95,12 @@ pub fn luminance([r, g, b]: [u8; 3]) -> f64 {
 /// nearest colour on the far side of it from mid-gray (lighter for a light
 /// colour, darker for a dark one): whatever is drawn on it or around it
 /// keeps at least the contrast `target` gives.
-pub fn with_luminance(color: [u8; 3], target: f64) -> [u8; 3] {
+pub fn with_luminance(color: u32, target: f64) -> u32 {
     let darken = luminance(color) > target;
     let toward = if darken { 0.0 } else { 255.0 };
     let mix = |t: f64| {
         let channel = |v: u8| (v as f64 + (toward - v as f64) * t).round() as u8;
-        color.map(channel)
+        hex(rgb(color).map(channel))
     };
     // Luminance moves one way as `t` grows, so halve the range; 16 rounds is
     // below a channel step. `low` stays on the starting side of `target`.

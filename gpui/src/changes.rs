@@ -21,6 +21,7 @@ use crate::file_menu::{Ask, Target};
 use crate::file_tree::{self, TreeRow};
 use crate::keys::{self, Collapse, Expand, ToggleStaged};
 use crate::look::{self, pt};
+use crate::nav::{self, TreeMove};
 use crate::parts;
 use crate::shortcuts::Action;
 use crate::theme::{Theme, color};
@@ -311,8 +312,7 @@ impl Changes {
         let rows: Vec<(Side, usize)> = SIDES.into_iter().flat_map(|side| (0..self.list(side).rows.len()).map(move |row| (side, row))).collect();
         let here = self.cursor.as_ref().and_then(|(side, place)| Some((*side, self.list(*side).row_of(place)?)));
         let at = here.and_then(|here| rows.iter().position(|row| *row == here));
-        let to = at.map_or(0, |at| at.saturating_add_signed(by).min(rows.len() - 1));
-        if let Some(&(side, row)) = rows.get(to)
+        if let Some(&(side, row)) = nav::step(at, rows.len(), by).map(|to| &rows[to])
             && let Some(place) = self.list(side).place(row)
         {
             self.put_cursor(side, place, cx);
@@ -326,10 +326,20 @@ impl Changes {
         cx.notify();
     }
 
-    /// Left and Right close and open the folder under the cursor.
+    /// Right opens the folder under the cursor, or goes into it. Left closes
+    /// it, or goes to the folder around.
     fn fold_cursor(&mut self, open: bool, cx: &mut Context<Self>) {
-        if let Some((side, Place::Folder(key))) = self.cursor.clone() {
-            self.fold(side, key, open, cx);
+        let Some((side, place)) = self.cursor.clone() else { return };
+        let list = self.list(side);
+        let Some(row) = list.row_of(&place) else { return };
+        match nav::fold_move(&list.rows, row, open) {
+            TreeMove::Toggle(key) => self.fold(side, key, open, cx),
+            TreeMove::Select(to) => {
+                if let Some(place) = to.row_in(&list.rows).and_then(|row| list.place(row)) {
+                    self.put_cursor(side, place, cx);
+                }
+            }
+            TreeMove::None => {}
         }
     }
 
@@ -607,7 +617,7 @@ impl Changes {
                         keys::labels(Action::Commit, cx).into_iter().next().unwrap_or_default()
                     })),
             )
-            .when_some(self.error.as_ref(), |el, text| el.child(message(text, color(theme.deleted))))
+            .when_some(self.error.as_ref(), |el, text| el.child(message(text, color(theme.palette.deleted))))
             .when_some(self.info.as_ref(), |el, text| el.child(message(text, color(theme.weak))))
     }
 }
@@ -627,9 +637,9 @@ fn menu_target(entry: &StatusEntry) -> Target {
 fn letter(entry: &StatusEntry, side: Side, theme: &Theme) -> (&'static str, Hsla) {
     let kind = if side == Side::Staged { entry.staged } else { entry.unstaged };
     match kind {
-        _ if entry.is_conflicted() => ("!", color(theme.deleted)),
+        _ if entry.is_conflicted() => ("!", color(theme.palette.deleted)),
         Some(kind) => (kind.letter(), theme.change(kind)),
-        None => ("?", color(theme.added)),
+        None => ("?", color(theme.palette.added)),
     }
 }
 
@@ -696,6 +706,14 @@ pub mod tests {
         /// The paths in a list, for the window's tests.
         pub fn paths(&self, side: Side) -> Vec<&str> {
             self.list(side).entries.iter().map(|e| e.path.as_str()).collect()
+        }
+
+        /// The folder or file the cursor is on.
+        pub fn cursor_name(&self) -> String {
+            match &self.cursor {
+                Some((_, Place::Folder(name) | Place::File(name))) => name.clone(),
+                None => String::new(),
+            }
         }
 
         /// Where the rows of a list start in the window.

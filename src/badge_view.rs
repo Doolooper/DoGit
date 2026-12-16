@@ -5,7 +5,7 @@ use eframe::egui::{self, Color32, CornerRadius, FontId, Painter, Pos2, Rect, Sen
 
 use crate::badges::{Badge, RowBadges};
 use crate::git::RefKind;
-use crate::palette::Palette;
+use crate::themes::Palette;
 
 const MAX_WIDTH: f32 = 180.0;
 const HEIGHT: f32 = 18.0;

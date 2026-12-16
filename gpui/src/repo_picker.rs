@@ -11,6 +11,7 @@ use crate::field::{Changed, Field};
 use crate::fuzzy::fuzzy_match;
 use crate::keys::{Cancel, Confirm, Down, First, Last, PageDown, PageUp, RemoveRepo, TogglePin, Up};
 use crate::look::{self, pt};
+use crate::nav;
 use crate::parts;
 use crate::picker::{self, ROW};
 use crate::repos::{self, RepoList};
@@ -75,7 +76,7 @@ impl Opened {
     }
 
     fn step(&self, at: Option<usize>, by: isize) -> Option<usize> {
-        picker::step(self.rows.len(), at, by, |i| match &self.rows[i] {
+        nav::step_over(at, self.rows.len(), by, |i| match &self.rows[i] {
             Row::Header(_) => false,
             Row::Typed(_) => true,
             Row::Repo { path, .. } => self.exists(path),
@@ -344,7 +345,7 @@ impl RepoPicker {
                 };
                 let pin_tip = format!("{} ({})", if *pinned { "Unpin" } else { "Pin to the top" }, shortcuts::cmd("P"));
                 let star = div().id("pin").tooltip(parts::tip(pin_tip)).child(if *pinned { "★" } else { "☆" });
-                let star = if *pinned { star.flex_shrink_0().w(pt(18.0)).text_center().text_color(color(theme.modified)) } else { on_hover(star) };
+                let star = if *pinned { star.flex_shrink_0().w(pt(18.0)).text_center().text_color(color(theme.palette.modified)) } else { on_hover(star) };
                 let (pin_path, remove_path) = (path.clone(), path.clone());
                 let is_current = open.current.as_ref().is_some_and(|current| repos::same_path(current, path));
                 let state = match open.disk.get(path) {
@@ -363,7 +364,7 @@ impl RepoPicker {
                     .child(parts::cut("name", repos::display_name(path)).flex_shrink_0().max_w(pt(220.0)).when(!exists, |el| el.text_color(color(theme.weak))))
                     .child(parts::cut_styled("path", full.to_string(), parts::marked(&full, highlight, theme)).flex_1().pl_2().text_size(pt(12.0)).text_color(color(theme.weak)))
                     .child(parts::cut("state", state).flex_shrink_0().max_w(pt(160.0)).text_size(pt(12.0)).text_color(color(theme.weak)))
-                    .when(is_current, |el| el.child(picker::mark().text_color(color(theme.badge_current)).child("●")))
+                    .when(is_current, |el| el.child(picker::mark().text_color(color(theme.palette.badge_current)).child("●")))
                     // As wide as the × of the others.
                     .when(*pinned, |el| el.child(div().flex_shrink_0().w(pt(18.0))))
                     .when(!pinned, |el| {
@@ -417,7 +418,7 @@ impl Render for RepoPicker {
         };
         let pin = shortcuts::cmd("P");
         let footer = match &open.error {
-            Some(error) => picker::footer(error.clone(), color(theme.deleted)),
+            Some(error) => picker::footer(error.clone(), color(theme.palette.deleted)),
             None => picker::footer(format!("Enter: open  ·  {pin}: pin  ·  Del: remove from the list  ·  Esc: close"), color(theme.weak)),
         };
         let page = parts::page(&self.scroll, ROW, cx);

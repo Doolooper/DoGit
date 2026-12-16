@@ -317,6 +317,16 @@ pub fn relative_age(now: i64, time: i64) -> String {
     format!("{value} {unit}")
 }
 
+/// The folder that a row is in.
+pub fn parent(rows: &[Row], i: usize) -> Option<usize> {
+    let depth = |row: &Row| match row {
+        Row::Folder { depth, .. } | Row::Ref { depth, .. } => *depth,
+        Row::Header { .. } => 0,
+    };
+    let above = depth(&rows[i]).checked_sub(1)?;
+    (0..i).rev().find(|&j| matches!(&rows[j], Row::Folder { depth, .. } if *depth == above))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -465,5 +475,17 @@ mod tests {
         checkout(&repo, &Checkout::Detach("v1".into())).unwrap();
         assert_eq!(current(&repo), "HEAD");
         assert!(checkout(&repo, &Checkout::Switch("missing".into())).is_err());
+    }
+
+    #[test]
+    fn finds_the_folder_a_row_is_in() {
+        let leaf = |depth| Row::Ref { section: 0, index: 0, depth, label: String::new(), highlight: Vec::new() };
+        let folder = |depth| Row::Folder { section: 0, key: String::new(), name: String::new(), depth, count: 1, expanded: true };
+        // 0 header, 1 folder, 2 folder inside, 3 leaf in that, 4 leaf in 1, 5 leaf, 6 header, 7 leaf.
+        let rows = vec![Row::Header { section: 0 }, folder(0), folder(1), leaf(2), leaf(1), leaf(0), Row::Header { section: 1 }, leaf(0)];
+        assert_eq!(parent(&rows, 3), Some(2));
+        assert_eq!(parent(&rows, 4), Some(1));
+        assert_eq!(parent(&rows, 2), Some(1));
+        assert_eq!(parent(&rows, 5), None);
     }
 }

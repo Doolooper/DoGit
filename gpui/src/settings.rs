@@ -387,7 +387,7 @@ impl Settings {
             })),
             Row::Accent => list.gap(pt(2.0)).children(self.accents().into_iter().enumerate().map(|(i, (name, accent))| {
                 // Without an accent, what is selected has the preset's own colour.
-                let fill = accent.map_or_else(|| theme::own_selection(&self.config, theme), theme::hex);
+                let fill = accent.map_or_else(|| theme::own_selection(&self.config, theme), crate::presets::hex);
                 let text = accent.map_or(name.to_string(), |accent| format!("{name} {}", config::color_text(accent)));
                 ring(self.config.accent == accent, 10.0, theme)
                     .id(("accent", i))
@@ -474,9 +474,9 @@ impl Render for Settings {
             .child(parts::menu_line(theme))
             .children(files)
             .when(!problems.is_empty(), |el| {
-                el.child(parts::menu_line(theme)).child(message("In the config file:".into(), theme.modified)).children(problems.into_iter().map(|line| message(line, theme.modified)))
+                el.child(parts::menu_line(theme)).child(message("In the config file:".into(), theme.palette.modified)).children(problems.into_iter().map(|line| message(line, theme.palette.modified)))
             })
-            .children(self.error.clone().map(|error| message(error, theme.deleted)))
+            .children(self.error.clone().map(|error| message(error, theme.palette.deleted)))
             .key_context("Dialog Settings")
             .track_focus(&self.focus)
             .on_action(cx.listener(|this, _: &Confirm, _, cx| this.confirm(cx)))

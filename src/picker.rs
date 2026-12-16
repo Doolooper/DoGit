@@ -3,6 +3,8 @@
 
 use eframe::egui::{self, Color32, FontId, Key, Modifiers, Pos2, Shape, Stroke, Vec2, text::LayoutJob};
 
+use crate::nav;
+
 pub const WIDTH: f32 = 620.0;
 
 /// Keys the window handles itself, taken before the search box sees them.
@@ -55,33 +57,13 @@ pub fn take_keys(ctx: &egui::Context, query_empty: bool, page: i32) -> Keys {
 
 /// Move a selection by `keys`, skipping rows `selectable` rejects.
 pub fn move_selection(selected: usize, len: usize, keys: &Keys, selectable: impl Fn(usize) -> bool) -> usize {
-    if len == 0 {
-        return 0;
-    }
-    let first = (0..len).find(|&i| selectable(i));
-    let last = (0..len).rev().find(|&i| selectable(i));
-    let (Some(first), Some(last)) = (first, last) else {
-        return 0;
+    let by = match keys {
+        Keys { home: true, .. } => isize::MIN,
+        Keys { end: true, .. } => isize::MAX,
+        _ => keys.step as isize,
     };
-    if keys.home {
-        return first;
-    }
-    if keys.end {
-        return last;
-    }
-    let mut at = selected.min(len - 1);
-    if !selectable(at) {
-        at = (at..len).find(|&i| selectable(i)).unwrap_or(last);
-    }
-    if keys.step == 0 {
-        return at;
-    }
-    let target = (at as i64 + i64::from(keys.step)).clamp(0, len as i64 - 1) as usize;
-    if keys.step > 0 {
-        (target..len).find(|&i| selectable(i)).or_else(|| (0..target).rev().find(|&i| selectable(i))).unwrap_or(at)
-    } else {
-        (0..=target).rev().find(|&i| selectable(i)).or_else(|| (target..len).find(|&i| selectable(i))).unwrap_or(at)
-    }
+    let at = nav::step_over(Some(selected), len, 0, &selectable);
+    nav::step_over(at, len, by, &selectable).unwrap_or(0)
 }
 
 /// `text` with the characters at the byte offsets in `highlight` drawn in `strong`.
@@ -155,6 +137,8 @@ mod tests {
         let page_down = Keys { step: 10, ..Default::default() };
         assert_eq!(move_selection(1, 6, &page_down, selectable), 5);
         assert_eq!(move_selection(9, 0, &down, selectable), 0);
+        assert_eq!(move_selection(4, 6, &Keys { home: true, ..Default::default() }, selectable), 1);
+        assert_eq!(move_selection(1, 6, &Keys { end: true, ..Default::default() }, selectable), 5);
     }
 }
 

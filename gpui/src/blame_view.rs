@@ -74,7 +74,7 @@ fn row(blame: &Blame, i: usize, current: ObjectId, now: i64, theme: &'static The
         .whitespace_nowrap()
         .font(look::code_font(cx))
         .text_size(look::code_size(cx))
-        .when(commit.id == current, |el| el.bg(alpha(theme.diff_added_bg)))
+        .when(commit.id == current, |el| el.bg(alpha(theme.palette.diff_added_bg)))
         .when(first && i > 0, |el| el.border_t_1().border_color(color(theme.line)))
         .child(gutter)
         .child(div().w(width(48.0)).flex_shrink_0().text_right().text_color(weak).child((i + 1).to_string()))

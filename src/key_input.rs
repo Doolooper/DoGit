@@ -1,8 +1,9 @@
-//! The shortcuts of `shortcuts.rs` and egui's key events: which press is
-//! which action. Uses egui's key and event types only.
+//! The shortcuts of `shortcuts.rs`, the list keys of `nav.rs` and egui's key
+//! events: which press is which action. Uses egui's key and event types only.
 
 use eframe::egui::{self, Event, Modifiers};
 
+use crate::nav::NavKeys;
 use crate::shortcuts::{Action, Binding, Keymap};
 
 /// Symbols that need Shift on common layouts: `Cmd+Plus` also matches with Shift held.
@@ -36,6 +37,37 @@ impl Keymap {
             }
             None => false,
         }
+    }
+}
+
+impl NavKeys {
+    /// Take the navigation keys (without Cmd, Ctrl or Alt) out of `events`, one per press.
+    pub fn take(events: &mut Vec<Event>) -> Vec<NavKeys> {
+        let mut presses = Vec::new();
+        events.retain(|event| {
+            let Event::Key { key, pressed: true, modifiers, .. } = event else {
+                return true;
+            };
+            if modifiers.command || modifiers.ctrl || modifiers.alt || modifiers.mac_cmd {
+                return true;
+            }
+            let mut keys = NavKeys::default();
+            match (key, modifiers.shift) {
+                (egui::Key::ArrowUp, false) => keys.rows -= 1,
+                (egui::Key::ArrowDown, false) => keys.rows += 1,
+                (egui::Key::PageUp, false) => keys.pages -= 1,
+                (egui::Key::PageDown, false) => keys.pages += 1,
+                (egui::Key::Home, false) => keys.home = true,
+                (egui::Key::End, false) => keys.end = true,
+                (egui::Key::ArrowLeft, false) => keys.left = true,
+                (egui::Key::ArrowRight, false) => keys.right = true,
+                (egui::Key::Tab, shift) => keys.tab += if shift { -1 } else { 1 },
+                _ => return true,
+            }
+            presses.push(keys);
+            false
+        });
+        presses
     }
 }
 
@@ -87,5 +119,23 @@ mod tests {
         assert!(events.is_empty());
         let mut events = vec![press(egui::Key::F5, Modifiers::NONE)];
         assert!(map.take(&mut events, Action::Reload, true), "function keys work while typing");
+    }
+
+    #[test]
+    fn takes_only_plain_navigation_keys() {
+        let mut events = vec![
+            press(egui::Key::ArrowDown, Modifiers::NONE),
+            press(egui::Key::ArrowDown, Modifiers::NONE),
+            press(egui::Key::ArrowUp, Modifiers::COMMAND),
+            press(egui::Key::Tab, Modifiers::SHIFT),
+            press(egui::Key::Space, Modifiers::NONE),
+            press(egui::Key::PageDown, Modifiers::NONE),
+        ];
+        let presses = NavKeys::take(&mut events);
+        let down = NavKeys { rows: 1, ..Default::default() };
+        let expected =
+            [down, down, NavKeys { tab: -1, ..Default::default() }, NavKeys { pages: 1, ..Default::default() }];
+        assert_eq!(presses, expected);
+        assert_eq!(events.len(), 2, "Cmd+Up and Space are left for others");
     }
 }

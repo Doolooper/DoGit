@@ -4,7 +4,7 @@ Branch `experiment/gpui`, 2026-12-15. A second front end in `gpui/`, beside
 the egui app, to find out what a move to GPUI costs and gives. The egui app
 works as before, but for two faults in `src/remote.rs` found here (below);
 some of its code moved to new files, so that the rest can be shared
-(`actions.rs`, `presets.rs`, `dock.rs`).
+(`actions.rs`, `presets.rs`, `dock.rs`, `key_input.rs`).
 
 ```sh
 cargo run --release --manifest-path gpui/Cargo.toml -- /path/to/some/repo
@@ -124,13 +124,15 @@ cargo run --release --manifest-path gpui/Cargo.toml -- /path/to/some/repo
   the system is set to. In full screen it starts at the left edge. The
   smallest window is 74 px wider there (834), the room those buttons take.
   Windows and Linux keep the system's title bar.
-- Arrow keys, Page Up/Down, Home/End; panels that resize; scrollbars.
+- Arrow keys, Page Up/Down, Home/End, by the egui app's rules (`nav.rs`):
+  in the folder trees Right opens a folder or goes into it, and Left closes
+  it or goes to the folder around. Panels that resize; scrollbars.
 
 `gpui/` is a crate of its own, so its dependencies and lock file stay out of
-the app's. It compiles twenty-six UI-free modules straight from `src/` with
+the app's. It compiles twenty-eight UI-free modules straight from `src/` with
 `#[path]`: `actions`, `autostart`, `badges`, `branches`, `commit_ops`, `config`,
 `conflicts`, `diff`, `errlog`, `file_history`, `file_tree`, `fuzzy`, `git`, `graph`, `highlight`, `instance`,
-`key_names`, `presets`, `remote`, `repos`, `search`, `shortcuts`, `stash`, `tray`, `watch`, `worktree`.
+`key_names`, `nav`, `palette`, `presets`, `remote`, `repos`, `search`, `shortcuts`, `stash`, `tray`, `watch`, `worktree`.
 
 Both apps keep the list of repositories in the same `repos.txt`. This one
 reads it again before each change; the egui app only reads it at start, so if
@@ -147,7 +149,7 @@ both run, what the egui app writes last wins.
 | `gpui/src/repo_picker.rs` | The repository window |
 | `gpui/src/branch_picker.rs` | The branch window |
 | `gpui/src/remote_view.rs` | Fetch, pull and push in the toolbar |
-| `gpui/src/picker.rs` | What those two share: stepping, rows, footer |
+| `gpui/src/picker.rs` | What those two share: rows, list height, footer |
 | `gpui/src/changes.rs` | The Changes mode |
 | `gpui/src/changes/resolve.rs` | Its conflicts box, Resolve menu and Abort question |
 | `gpui/src/stashes.rs` | The Stashes mode and its dialogs |
@@ -162,7 +164,7 @@ both run, what the egui app writes last wins.
 | `gpui/src/title_bar.rs` | Where the macOS window buttons go in the toolbar, and the room for them (UI-free) |
 | `gpui/src/settings.rs` | The config: applying it, and the settings menu |
 | `gpui/src/shortcut_list.rs` | The Keyboard shortcuts window |
-| `gpui/src/theme.rs` | The colours of the four presets, the accent, and which are shown; contrast tests |
+| `gpui/src/theme.rs` | The presets of `palette.rs` for GPUI, the accent, and which are shown; contrast tests |
 
 ## Measured
 
@@ -234,14 +236,16 @@ right after a build, used 0.1–0.3 s in four seconds, not looked into.
   two faults in `remote.rs` came up in tests here and are fixed for both
   apps. Cancel stopped `git pull` but not the `git fetch` it had started, and
   then waited for that: 8 s in a test, until the server hung up. And a pull
-  that conflicted did not name the files, which git says on stdout. What
-  blocks more sharing is egui's types in three logic modules: `palette.rs`,
-  `themes.rs` and `nav.rs`. `theme.rs` repeats the colours
-  for that reason, and a test compares them with `palette.rs`. The names of
-  the presets and actions, and the arithmetic of the accent, are out of those
-  files and shared (the egui binary stayed at 6,575,520 bytes). So is
-  `shortcuts.rs`, since a key there is its name (`key_names.rs`) and egui's
-  key events are in `key_input.rs` (16 bytes less).
+  that conflicted did not name the files, which git says on stdout. Where
+  egui's types were in logic modules, they are out now: `palette.rs` has the
+  colours as plain numbers, which `themes.rs` (egui) and `theme.rs` (GPUI)
+  make their own; `nav.rs` has the rules for the arrow keys, and
+  `shortcuts.rs` the actions' keys, while reading egui's key events is in
+  `key_input.rs`. Both apps also share the stepping over headers and the
+  contrast rules of the tests. Neither binary changed by a byte, and the
+  colours stayed the same: compared in every egui preset with four accents,
+  and in 81 drawn GPUI screens. Only the panels and text of Light and Dark
+  are in both places, since egui brings its own.
 - **Zoom is a habit, not a switch.** GPUI scales `rems` only
   (`Window::set_rem_size`), never `px`, so every size of an element is
   written with `look::pt`. What is painted, or worked out from the mouse or a
@@ -358,7 +362,8 @@ right after a build, used 0.1–0.3 s in four seconds, not looked into.
 ## What a full move still needs
 
 1. Compile on Windows and Linux in CI, before anything else is ported.
-2. Take egui's types out of the three modules above, so both front ends share
-   them.
+2. The files of a commit as a folder tree with keys, and Tab to go there:
+   here they are a flat list for the mouse. The tree and its keys are in
+   shared modules already.
 3. A decision on one DoGit: the two apps now have an `instance.txt` and a
    sign-in entry each.

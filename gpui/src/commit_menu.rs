@@ -356,7 +356,7 @@ impl CommitMenu {
                     .gap_2()
                     .child(parts::cut("at", format!("At {} {}", target.short(), target.repo.commits[target.commit].summary)).text_color(color(theme.weak)))
                     .child(self.name.clone())
-                    .child(div().text_color(color(theme.modified)).child(shown))
+                    .child(div().text_color(color(theme.palette.modified)).child(shown))
                     .when(!tag, |el| el.child(div().child(choice(0, "Create and check it out", true, cx)).child(choice(1, "Only create it", false, cx))));
                 (if *tag { "New tag" } else { "New branch" }, "Create", body, problem.is_none())
             }
@@ -367,7 +367,7 @@ impl CommitMenu {
                     .flex_col()
                     .gap_2()
                     .child(text.clone())
-                    .when(hard, |el| el.child(div().text_color(color(theme.modified)).child("Uncommitted changes cannot be recovered.")));
+                    .when(hard, |el| el.child(div().text_color(color(theme.palette.modified)).child("Uncommitted changes cannot be recovered.")));
                 (title(op), if matches!(op, CommitOp::Reset(_)) { "Reset" } else { "Check out" }, body, true)
             }
             Open::Menu { .. } => ("", "", div(), false),

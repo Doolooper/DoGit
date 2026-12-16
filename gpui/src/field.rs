@@ -436,7 +436,7 @@ impl Element for FieldText {
 impl Render for Field {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::of(window, cx);
-        let border = if self.focus.is_focused(window) { theme.badge_current } else { theme.line };
+        let border = if self.focus.is_focused(window) { theme.palette.badge_current } else { theme.line };
         let moves = |act: fn(&mut Edit)| move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| this.act(window, cx, act);
         macro_rules! on {
             ($el:expr, $($action:ident => $act:expr),+ $(,)?) => {{

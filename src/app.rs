@@ -23,7 +23,6 @@ use crate::fonts::{self, Row};
 use crate::git::{self, RepoData};
 use crate::instance::{Listener, Request};
 use crate::graph::{self, Graph, GraphRow, Y};
-use crate::palette::Palette;
 use crate::icons;
 use crate::search::{self, Query};
 use crate::search_view::{self, Found, SearchBar, SearchEvent};
@@ -40,6 +39,7 @@ use crate::presets::{self, Preset};
 use crate::shortcuts::{Action, Keymap, Scope};
 use crate::tray::{self, Tray, TrayCommand};
 use crate::dock;
+use crate::themes::Palette;
 use crate::watch::{self, GitDirs, RepoWatcher};
 use crate::worktree_view::{Event, WorktreeView};
 
@@ -2442,10 +2442,10 @@ fn apply_config(ctx: &egui::Context, config: &Config) {
         Theme::Light => egui::ThemePreference::Light,
         Theme::Dark => egui::ThemePreference::Dark,
     });
-    crate::palette::set_accent(config.accent);
+    crate::themes::set_accent(config.accent);
     for (theme, preset) in [(egui::Theme::Dark, config.dark_theme), (egui::Theme::Light, config.light_theme)] {
         let visuals = preset.visuals();
-        ctx.set_visuals_of(theme, config.accent.map_or(visuals.clone(), |accent| crate::palette::with_accent(visuals, accent)));
+        ctx.set_visuals_of(theme, config.accent.map_or(visuals.clone(), |accent| crate::themes::with_accent(visuals, accent)));
     }
     ctx.options_mut(|o| o.zoom_with_keyboard = false);
     ctx.set_zoom_factor(config.zoom);

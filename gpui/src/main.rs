@@ -53,6 +53,12 @@ mod instance;
 #[allow(dead_code)]
 #[path = "../../src/key_names.rs"]
 mod key_names;
+#[allow(dead_code)]
+#[path = "../../src/nav.rs"]
+mod nav;
+#[allow(dead_code)]
+#[path = "../../src/palette.rs"]
+mod palette;
 #[path = "../../src/presets.rs"]
 mod presets;
 #[path = "../../src/remote.rs"]

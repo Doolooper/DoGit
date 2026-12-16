@@ -33,8 +33,8 @@ pub fn header(file: Option<(&str, Hsla, &str)>, diff: Option<&Read>, theme: &The
             el.child(div().text_color(color).child(letter.to_string())).child(parts::cut("path", path.to_string()))
         })
         .when_some(counts, |el, (added, deleted)| {
-            el.child(div().text_color(color(theme.added)).child(format!("+{added}")))
-                .child(div().text_color(color(theme.deleted)).child(format!("−{deleted}")))
+            el.child(div().text_color(color(theme.palette.added)).child(format!("+{added}")))
+                .child(div().text_color(color(theme.palette.deleted)).child(format!("−{deleted}")))
         })
 }
 
@@ -46,7 +46,7 @@ pub fn note(text: &str, color: Hsla) -> AnyElement {
 pub fn body(diff: Option<&Read>, scroll: &UniformListScrollHandle, theme: &'static Theme) -> AnyElement {
     match diff {
         None => gpui::Empty.into_any_element(),
-        Some(Err(error)) => note(error, color(theme.deleted)),
+        Some(Err(error)) => note(error, color(theme.palette.deleted)),
         Some(Ok(diff)) => match &diff.note {
             Some(text) => note(text, color(theme.weak)),
             None => lines(diff, scroll, theme),
@@ -70,9 +70,9 @@ fn lines(diff: &Arc<FileDiff>, scroll: &UniformListScrollHandle, theme: &'static
 fn row(diff: &FileDiff, i: usize, theme: &'static Theme, cx: &App) -> Div {
     let line = &diff.lines[i];
     let (bg, sign) = match line.kind {
-        LineKind::Hunk => (Some(theme.diff_hunk_bg), ""),
-        LineKind::Added => (Some(theme.diff_added_bg), "+"),
-        LineKind::Removed => (Some(theme.diff_removed_bg), "−"),
+        LineKind::Hunk => (Some(theme.palette.diff_hunk_bg), ""),
+        LineKind::Added => (Some(theme.palette.diff_added_bg), "+"),
+        LineKind::Removed => (Some(theme.palette.diff_removed_bg), "−"),
         LineKind::Context => (None, ""),
     };
     let weak = color(theme.weak);

@@ -208,7 +208,7 @@ impl Changes {
         let op = self.status.as_ref()?.operation.as_ref();
         let list = self.list(Side::Conflicts);
         let n = list.entries.len();
-        let warn = color(theme.modified);
+        let warn = color(theme.palette.modified);
         let files = if n == 1 { "1 file".to_string() } else { format!("{n} files") };
         let text = match op {
             Some(op) if n == 0 => format!("All conflicts are resolved. Continue to finish {}.", op.kind.noun()),
@@ -285,10 +285,10 @@ impl Changes {
                 .h(pt(ROW))
                 .px_2()
                 .map(|el| if on_cursor { el.bg(color(theme.selection)) } else { el.hover(move |el| el.bg(hover)) })
-                .child(div().w(pt(8.0)).flex_shrink_0().text_color(color(theme.deleted)).child("!"))
+                .child(div().w(pt(8.0)).flex_shrink_0().text_color(color(theme.palette.deleted)).child("!"))
                 .child(div().id("name").min_w_0().truncate().child(name).tooltip(parts::tip(entry.path.clone())))
                 .child(div().flex_shrink_0().text_color(color(theme.weak)).child(entry.conflict?.describe()))
-                .when(entry.markers, |el| el.child(div().id("markers").flex_shrink_0().text_color(color(theme.modified)).child("· markers").tooltip(parts::tip("The file still has <<<<<<< conflict markers"))))
+                .when(entry.markers, |el| el.child(div().id("markers").flex_shrink_0().text_color(color(theme.palette.modified)).child("· markers").tooltip(parts::tip("The file still has <<<<<<< conflict markers"))))
                 .child(div().flex_1())
                 .child(
                     div()

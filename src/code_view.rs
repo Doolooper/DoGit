@@ -5,7 +5,7 @@ use eframe::egui::text::LayoutJob;
 use eframe::egui::{Align2, Color32, FontId, Painter, Pos2, TextFormat};
 
 use crate::highlight::{self, Language, State};
-use crate::palette::Palette;
+use crate::themes::Palette;
 
 /// Paint `text` with its left edge at `left_center`, highlighted as `lang`
 /// starting in `state`; plain `color` text without a language.

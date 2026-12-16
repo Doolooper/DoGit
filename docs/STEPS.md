@@ -35,7 +35,7 @@ UI-free modules:
 | `src/worktree.rs` | Working-copy status (porcelain v2 parser), stage/unstage/commit via the `git` CLI, local-change diffs | No |
 | `src/remote.rs` | Fetch/pull/push/publish via the `git` CLI with streamed progress lines and cancellation | No |
 | `src/fuzzy.rs` | Fuzzy matcher (best alignment, segment and run bonuses, highlight positions) | No |
-| `src/branches.rs` | Branch/tag tree by `/`, flat search, checkout plans and `git switch` | No |
+| `src/branches.rs` | Branch/tag tree by `/` and the folder a row is in, flat search, checkout plans and `git switch` | No |
 | `src/repos.rs` | Pinned / recent / last repository list in `repos.txt`, settings folder, current branch from `HEAD` | No |
 | `src/badges.rs` | Which badges a history row shows: upstream merging, important remotes, order, 3-badge limit, `+N` | No |
 | `src/app.rs` | egui panels, list virtualization, painting the graph, badges and diffs, the `Job` background helper; `App::logic` (runs while hidden too) for tray clicks, later launches, `.git` changes, loads and close-to-tray | Yes (egui only) |
@@ -44,9 +44,9 @@ UI-free modules:
 | `src/remote_view.rs` | egui toolbar controls for fetch/pull/push: progress bar, Cancel, last result | Yes (egui only) |
 | `src/picker.rs` | Shared window pieces: key handling, selection movement, highlighted text, scrolling | Yes (egui only) |
 | `src/badge_view.rs` | Painting history badges, marks and the `+N` chip | Yes (egui only) |
-| `src/palette.rs` | The app's own colours per theme preset (graph lanes, change letters, diff rows, badges, code), the accent colour applied to egui's visuals, with contrast tests | No (egui colour types only) |
+| `src/palette.rs` | The app's own colours per theme preset as plain numbers (graph lanes, change letters, diff rows, badges, code; panels and controls of Paper and Dim), and the contrast rules the tests hold them to (shared with `gpui/`) | No |
 | `src/presets.rs` | Names of the theme presets, the accents offered, and the luminance arithmetic that keeps an accent readable (shared with `gpui/`) | No |
-| `src/themes.rs` | The theme presets' colours: egui visuals and palette of each, which preset some visuals are, with contrast tests | No (egui colour and style types only) |
+| `src/themes.rs` | The presets for egui: visuals and palette of each in egui's types, which preset some visuals are, the accent colour, with contrast tests | No (egui colour and style types only) |
 | `src/fonts.rs` | Fonts from the config: finding an installed font by name (fontique) or reading a file, checking it as egui will, taking the private-use area out of a UI font, egui's font definitions with the icons and the code size, row heights for taller fonts (tested) | Yes (egui fonts only) |
 | `src/title_bar.rs` | Room the toolbar leaves for the macOS window buttons when it is the title bar (tested) | No |
 | `src/config.rs` | The config file `~/.config/DoGit/config.toml`: created with defaults, a small TOML reader, theme and its presets, accent, zoom, fonts and `[keys]`, rewriting one line on change, reload when it changes | No |
@@ -54,8 +54,8 @@ UI-free modules:
 | `src/actions.rs` | The configurable actions: names in the config, descriptions, where they listen, default keys (shared with `gpui/`) | No |
 | `src/key_names.rs` | The names of keys in the config, as egui spells them (shared with `gpui/`) | No |
 | `src/shortcuts.rs` | The keys of the actions: parsing `Cmd+Shift+F`, conflicts, labels (`⇧⌘F` on macOS, `Ctrl+Shift+F` elsewhere) (shared with `gpui/`) | No |
-| `src/key_input.rs` | Which press of a key is which action, matched exactly | No (egui key and event types only) |
-| `src/nav.rs` | The fixed list keys (arrows, Page Up/Down, Home/End, Tab): list and folder-tree moves, panes, scrolling a row into view | No (egui key types only) |
+| `src/key_input.rs` | Which press of a key is which action, matched exactly, or which list key | No (egui key and event types only) |
+| `src/nav.rs` | The fixed list keys (arrows, Page Up/Down, Home/End, Tab): list and folder-tree moves, stepping over headers, panes, scrolling a row into view (shared with `gpui/`) | No |
 | `src/highlight.rs` | Syntax highlighting: languages by file name, a scanner per line with the state carried between lines (tested) | No |
 | `src/code_view.rs` | Paints one line of code in its highlighting colours | Yes (egui only) |
 | `src/errlog.rs` | The error log: failed git commands, load failures and panics appended to `dogit.log` with the time, moved aside past 1 MB (tested) | No |

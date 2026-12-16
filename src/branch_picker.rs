@@ -268,14 +268,7 @@ impl BranchPicker {
     }
 
     fn select_parent_folder(&mut self, i: usize) {
-        let depth = match &self.rows[i] {
-            Row::Folder { depth, .. } | Row::Ref { depth, .. } => *depth,
-            Row::Header { .. } => return,
-        };
-        if depth == 0 {
-            return;
-        }
-        if let Some(parent) = (0..i).rev().find(|&j| matches!(&self.rows[j], Row::Folder { depth: d, .. } if *d + 1 == depth)) {
+        if let Some(parent) = branches::parent(&self.rows, i) {
             self.select_row(parent);
         }
     }

@@ -16,6 +16,7 @@ use crate::graph::{GraphRow, Y};
 use crate::highlight::{self, Language, State};
 use crate::icons::{self, Icon, Piece};
 use crate::look::{self, pt};
+use crate::nav;
 use crate::theme::{Theme, color};
 
 pub const LANE_WIDTH: f32 = 14.0;
@@ -69,9 +70,9 @@ pub fn badges(row: &RowBadges, theme: &Theme) -> Div {
 
 fn one_badge(badge: &Badge, theme: &Theme) -> Div {
     let (border, name, prefix) = match (badge.current, badge.kind) {
-        (true, _) => (color(theme.badge_current), gpui::white(), gpui::white().opacity(0.75)),
-        (_, RefKind::Local | RefKind::Head) => (color(theme.badge_local), color(theme.text), color(theme.weak)),
-        (_, RefKind::Tag) => (color(theme.badge_tag), color(theme.text), color(theme.weak)),
+        (true, _) => (color(theme.palette.badge_current), gpui::white(), gpui::white().opacity(0.75)),
+        (_, RefKind::Local | RefKind::Head) => (color(theme.palette.badge_local), color(theme.text), color(theme.weak)),
+        (_, RefKind::Tag) => (color(theme.palette.badge_tag), color(theme.text), color(theme.weak)),
         (_, RefKind::Remote) => (color(theme.weak), color(theme.weak), color(theme.weak)),
     };
     div()
@@ -86,7 +87,7 @@ fn one_badge(badge: &Badge, theme: &Theme) -> Div {
         .when(badge.current, |el| el.bg(border))
         .text_size(pt(12.0))
         .overflow_hidden()
-        .when(badge.kind == RefKind::Tag, |el| el.child(div().mr_1().size(pt(6.0)).rounded(pt(1.0)).bg(color(theme.badge_tag))))
+        .when(badge.kind == RefKind::Tag, |el| el.child(div().mr_1().size(pt(6.0)).rounded(pt(1.0)).bg(color(theme.palette.badge_tag))))
         .when(!badge.prefix.is_empty(), |el| el.child(div().truncate().text_color(prefix).child(badge.prefix.clone())))
         .child(div().flex_shrink_0().text_color(name).child(badge.name.clone()))
         .when(badge.synced_with.is_some(), |el| el.child(div().ml_1().text_color(prefix).child("✓")))
@@ -109,7 +110,7 @@ pub fn marked(text: &str, marks: &[usize], theme: &Theme) -> StyledText {
             _ => ranges.push(at..end),
         }
     }
-    let style = HighlightStyle { font_weight: Some(FontWeight::BOLD), background_color: Some(color(theme.modified).opacity(0.35)), ..Default::default() };
+    let style = HighlightStyle { font_weight: Some(FontWeight::BOLD), background_color: Some(color(theme.palette.modified).opacity(0.35)), ..Default::default() };
     StyledText::new(SharedString::from(text.to_owned())).with_highlights(ranges.into_iter().map(|range| (range, style)))
 }
 
@@ -224,12 +225,12 @@ pub fn folder_label(depth: usize, open: bool, name: &str, files: usize, theme: &
 /// Rows of height `row` that fit in a list, less one to keep the place.
 pub fn page(list: &UniformListScrollHandle, row: f32, cx: &App) -> isize {
     let height = list.0.borrow().base_handle.bounds().size.height;
-    ((height / look::scaled(row, cx)) as isize - 1).max(1)
+    nav::page_rows(height.into(), look::scaled(row, cx).into()) as isize
 }
 
 /// The circle of one choice among several.
 fn radio(on: bool, theme: &Theme) -> Div {
-    let dot = color(if on { theme.badge_current } else { theme.weak });
+    let dot = color(if on { theme.palette.badge_current } else { theme.weak });
     div()
         .flex()
         .items_center()

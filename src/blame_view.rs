@@ -6,7 +6,7 @@ use gix::ObjectId;
 
 use crate::code_view;
 use crate::file_history::Blame;
-use crate::palette::Palette;
+use crate::themes::Palette;
 use crate::{branches, git};
 
 /// The blame of one file. Lines written by `current` (the commit shown) are
