@@ -90,6 +90,13 @@ cargo run --release --manifest-path gpui/Cargo.toml -- /path/to/some/repo
 - `ui_font` and `code_font`, by the name of an installed font (in any case)
   or a font file, and `code_size`. One that cannot be used is named among the
   problems. Rows and columns of code grow with a larger `code_size`.
+- "Current branch only", an icon beside the modes: the checked-out branch as a
+  single line, each merge as one row (`git log --first-parent`), with its
+  share of the commits in the toolbar. A search looks in that line alone; a
+  file's history does not, as in the egui app. Switching keeps the selected
+  commit, or takes HEAD when the line does not have it. Going to a commit of
+  another branch (the branch window, a parent) switches it off; the egui app
+  leaves it on, and the commit out of sight. Not kept in the config.
 - The egui app's icons in the toolbar, with the counts beside them; what a
   button does, its count in words and its shortcut are in its tooltip. Every
   other button that is not plain has a tooltip too. A name that is cut off
@@ -143,7 +150,7 @@ Stashes mode and everything added after it; the binary is with all of it.
 
 | | GPUI | egui |
 |---|---|---|
-| Binary | 7,212,800 bytes | 6,575,504 bytes |
+| Binary | 7,229,376 bytes | 6,575,504 bytes |
 | Binary, bare window only | 4,572,592 bytes | 4,111,504 bytes |
 | Memory, bare window (one run) | 69 MB | 74 MB |
 | Memory, small repository | 63–71 MB | 110–140 MB |
@@ -166,7 +173,8 @@ stashes 49,888; none of them a new crate. Watching the repository added
 51,712, with `notify` (the version and features of the egui app; four new
 crates on macOS). Settings, themes and the accent added 66,480; shortcuts, zoom and
 fonts 82,976, with no new crate. Icons and tooltips added 49,568 (they cost
-the egui app 2,688, which had an icon font already). The GPUI build is now the larger one, with
+the egui app 2,688, which had an icon font already), and the current branch
+alone 16,576. The GPUI build is now the larger one, with
 fewer features.
 
 Fonts from the config, on this repository, five runs each: the window is on
@@ -174,6 +182,9 @@ screen after 314–365 ms with two of them and 327–355 ms with a name that is
 not installed (all fonts are then listed), against 304–315 ms without. They
 are looked up beside the UI thread, so the first frames can still be in the
 built-in font.
+
+The current branch alone takes 37–39 ms to work out in a generated repository
+of 249,995 commits, 166,747 of them on it, beside the UI thread.
 
 Watching, with the release build: nothing is read or drawn while nothing
 changes (0.01 s of CPU in 15 s). 30 commits made at once are one reload. In
@@ -285,6 +296,5 @@ right after a build, used 0.1–0.3 s in four seconds, not looked into.
 1. Compile on Windows and Linux in CI, before anything else is ported.
 2. Take egui's types out of the three modules above, so both front ends share
    them.
-3. The history of HEAD only.
-4. The app around the window: tray, single instance, start at sign-in,
+3. The app around the window: tray, single instance, start at sign-in,
    toolbar in the title bar.

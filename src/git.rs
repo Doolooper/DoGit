@@ -460,6 +460,12 @@ mod tests {
             start.elapsed() - loaded,
             max_lanes
         );
+        if let Some(head) = repo.head_id {
+            let start = std::time::Instant::now();
+            let line = crate::graph::first_parent_line(&repo.commits, &repo.index_of, head);
+            let graph = crate::graph::layout_subset(&repo.commits, &line);
+            println!("  current branch only: {} commits, {:?}, graph {:.1} MB", line.len(), start.elapsed(), graph.heap_bytes() as f64 / 1_048_576.0);
+        }
         // Rough heap use of the loaded data, to see where memory goes.
         let mb = |bytes: usize| bytes as f64 / 1_048_576.0;
         let text: usize = repo

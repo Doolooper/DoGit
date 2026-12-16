@@ -47,6 +47,8 @@ struct Loaded {
     repo: Arc<RepoData>,
     graph: Graph,
     badges: HashMap<ObjectId, RowBadges>,
+    /// The checked-out branch alone, shown instead of the whole history.
+    line: Option<View>,
     /// One file's commits, shown instead of the whole history.
     file: Option<FileView>,
     /// The matches of a search, shown instead of what it searched.
@@ -58,6 +60,14 @@ struct View {
     /// Indices of the commits, ascending.
     commits: Vec<usize>,
     graph: Graph,
+}
+
+impl View {
+    /// HEAD, its first parent, that one's, and so on: a single lane.
+    fn line(repo: &RepoData) -> Option<Self> {
+        let commits = graph::first_parent_line(&repo.commits, &repo.index_of, repo.head_id?);
+        Some(Self { graph: graph::layout_subset(&repo.commits, &commits), commits })
+    }
 }
 
 struct FileView {
@@ -106,10 +116,11 @@ struct Following {
 }
 
 impl Loaded {
-    fn new(repo: RepoData) -> Self {
+    fn new(repo: RepoData, head_only: bool) -> Self {
         let graph = graph::layout(&repo.commits);
         let badges = BadgeRules::new(&repo).all(&repo.labels);
-        Self { repo: Arc::new(repo), graph, badges, file: None, found: None }
+        let line = head_only.then(|| View::line(&repo)).flatten();
+        Self { repo: Arc::new(repo), graph, badges, line, file: None, found: None }
     }
 
     /// How many rows the history shows.
@@ -119,7 +130,12 @@ impl Loaded {
 
     /// What is shown, if not the whole history.
     fn view(&self) -> Option<&View> {
-        self.found.as_ref().map(|found| &found.view).or(self.file.as_ref().map(|file| &file.view))
+        self.found.as_ref().map(|found| &found.view).or(self.unsearched())
+    }
+
+    /// What a search looks in, if not the whole history.
+    fn unsearched(&self) -> Option<&View> {
+        self.file.as_ref().map(|file| &file.view).or(self.line.as_ref())
     }
 
     /// The commit on a row.
@@ -208,6 +224,8 @@ pub struct DoGit {
     shortcuts: Entity<ShortcutList>,
     /// Select the commit HEAD is at when the history is read: a checkout moved it.
     to_head: bool,
+    /// "Current branch only"; `Loaded::line` follows when it is worked out.
+    head_only: bool,
     selected: Option<Selected>,
     search_open: bool,
     search_field: Entity<Field>,
@@ -224,7 +242,7 @@ pub struct DoGit {
     details_width: f32,
     diff_height: f32,
     places: look::Places,
-    /// The jobs that read a repository, the selection, a file's history, a
+    /// The jobs that read a repository, the line of its HEAD, the selection, a file's history, a
     /// blame, and that search. Replacing one drops its answer.
     loading: Task<()>,
     is_loading: bool,
@@ -232,6 +250,7 @@ pub struct DoGit {
     by_itself: bool,
     /// The git folders that are watched, and the job that waits for changes there.
     watching: Option<(GitDirs, Task<()>)>,
+    lining: Task<()>,
     reading: Task<()>,
     tracing: Task<()>,
     blaming: Task<()>,
@@ -327,6 +346,7 @@ impl DoGit {
             shortcuts,
             window: window_handle,
             to_head: false,
+            head_only: false,
             selected: None,
             search_open: false,
             search_field,
@@ -344,6 +364,7 @@ impl DoGit {
             is_loading: false,
             by_itself: false,
             watching: None,
+            lining: Task::ready(()),
             reading: Task::ready(()),
             tracing: Task::ready(()),
             blaming: Task::ready(()),
@@ -386,12 +407,13 @@ impl DoGit {
         }
         self.is_loading = true;
         self.by_itself = false;
+        let head_only = self.head_only;
         let job = cx.background_spawn(async move {
             let repo = match previous {
                 Some(previous) => git::reload(&previous),
                 None => git::load(&path),
             };
-            repo.map(Loaded::new)
+            repo.map(|repo| Loaded::new(repo, head_only))
         });
         self.loading = cx.spawn(async move |this, cx| {
             let result = job.await;
@@ -466,7 +488,13 @@ impl DoGit {
             }
             loaded.found = old.found.take().map(|found| found.moved(&old.repo, &loaded.repo));
         }
+        // It may have been switched while the history was read.
+        if !self.head_only {
+            loaded.line = None;
+        }
+        let no_line = loaded.line.is_none();
         self.state = State::Ready(Box::new(loaded));
+        self.lining = Task::ready(());
         self.keep_place(place, cx);
         match (&mut self.selected, commit) {
             // The same commit, perhaps further down: what was read of it still holds.
@@ -481,6 +509,69 @@ impl DoGit {
         self.search_again(cx);
         self.read_file_history(false, cx);
         self.watch(cx);
+        if self.head_only && no_line {
+            self.read_line(cx);
+        }
+    }
+
+    /// Show the checked-out branch alone, or the whole history again.
+    fn set_head_only(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.head_only = on;
+        if on {
+            self.read_line(cx);
+        } else {
+            self.lining = Task::ready(());
+            self.show_line(None, cx);
+        }
+        cx.notify();
+    }
+
+    fn read_line(&mut self, cx: &mut Context<Self>) {
+        // Else it comes with the history.
+        let State::Ready(loaded) = &self.state else { return };
+        let repo = Arc::clone(&loaded.repo);
+        let job = cx.background_spawn(async move { View::line(&repo) });
+        self.lining = cx.spawn(async move |this, cx| {
+            let line = job.await;
+            this.update(cx, |this, cx| this.show_line(line, cx)).ok();
+        });
+    }
+
+    fn show_line(&mut self, line: Option<View>, cx: &mut Context<Self>) {
+        let place = self.place(cx);
+        let State::Ready(loaded) = &mut self.state else { return };
+        loaded.line = line;
+        self.other_commits(place, cx);
+    }
+
+    /// The history shows other commits than before: search in those, and keep
+    /// the selected one in view, or what was at the top. Takes HEAD when the
+    /// selected commit is not among them.
+    fn other_commits(&mut self, place: Option<Place>, cx: &mut Context<Self>) {
+        cx.notify();
+        self.search(cx);
+        let State::Ready(loaded) = &self.state else { return };
+        if self.searching.is_some() || loaded.found.is_some() {
+            return;
+        }
+        let was_at = place.and_then(|(id, _)| loaded.repo.index_of.get(&id).copied());
+        if self.selected.is_some() {
+            self.show_selected(cx);
+        } else if was_at.is_some_and(|commit| loaded.row_of(commit).is_some()) {
+            self.keep_place(place, cx);
+        } else {
+            self.history.scroll_to_item(0, ScrollStrategy::Top);
+        }
+    }
+
+    /// Scroll to the selected commit, or select HEAD when the history does not show that commit.
+    fn show_selected(&mut self, cx: &mut Context<Self>) {
+        let (State::Ready(loaded), Some(selected)) = (&self.state, &self.selected) else { return };
+        if loaded.row_of(selected.commit).is_some() {
+            self.scroll_to_selected();
+        } else if let Some(head) = self.head_commit() {
+            self.select(head, cx);
+        }
     }
 
     /// What is at the top of the history, unless that is its start: new commits show there.
@@ -572,8 +663,8 @@ impl DoGit {
         self.scroll_to_selected();
     }
 
-    /// Select a commit, out of a search or a file's history that leaves it
-    /// out, with the file at `path` open.
+    /// Select a commit, out of a search, a file's history or the checked-out
+    /// branch when that leaves it out, with the file at `path` open.
     fn go_to(&mut self, commit: usize, path: Option<String>, cx: &mut Context<Self>) {
         let hidden = |this: &Self| matches!(&this.state, State::Ready(loaded) if loaded.row_of(commit).is_none());
         let was_hidden = hidden(self);
@@ -583,6 +674,9 @@ impl DoGit {
         }
         if hidden(self) {
             self.close_file_history(cx);
+        }
+        if hidden(self) {
+            self.set_head_only(false, cx);
         }
         self.select_at(commit, path, cx);
         if was_hidden {
@@ -647,20 +741,17 @@ impl DoGit {
         }
     }
 
-    /// Back to the whole history, with the same commit selected.
+    /// Back to the history it was opened from, with the same commit selected.
     fn close_file_history(&mut self, cx: &mut Context<Self>) {
         if self.following.take().is_none() {
             return;
         }
         self.tracing = Task::ready(());
+        let place = self.place(cx);
         if let State::Ready(loaded) = &mut self.state {
             loaded.file = None;
         }
-        if self.search_open {
-            self.search(cx);
-        }
-        self.scroll_to_selected();
-        cx.notify();
+        self.other_commits(place, cx);
     }
 
     fn show_blame(&mut self, blame: bool, cx: &mut Context<Self>) {
@@ -873,18 +964,18 @@ impl DoGit {
         let State::Ready(loaded) = &mut self.state else { return };
         let Some(query) = query else {
             if loaded.found.take().is_some() {
-                self.scroll_to_selected();
+                self.show_selected(cx);
             }
             cx.notify();
             return;
         };
-        if loaded.repo.commits.len() <= search::INLINE_ROWS {
-            let commits = query.run(&loaded.repo, loaded.file.as_ref().map(|file| &file.view.commits[..]));
+        let rows = loaded.unsearched().map(|view| &view.commits[..]);
+        if rows.map_or(loaded.repo.commits.len(), <[usize]>::len) <= search::INLINE_ROWS {
+            let commits = query.run(&loaded.repo, rows);
             self.show_found(query, commits, again, cx);
             return;
         }
-        let (repo, wanted) = (Arc::clone(&loaded.repo), query.clone());
-        let rows = loaded.file.as_ref().map(|file| file.view.commits.clone());
+        let (repo, wanted, rows) = (Arc::clone(&loaded.repo), query.clone(), rows.map(<[usize]>::to_vec));
         let job = cx.background_spawn(async move { wanted.run(&repo, rows.as_deref()) });
         self.searching = Some(cx.spawn(async move |this, cx| {
             let commits = job.await;
@@ -1036,7 +1127,7 @@ impl DoGit {
                     (None, Some(id)) => format!("detached at {}", id.to_hex_with_len(8)),
                     (None, None) => "no branch".into(),
                 });
-                let shown = loaded.file.as_ref().map_or(String::new(), |file| format!("{} of ", file.view.commits.len()));
+                let shown = loaded.unsearched().map_or(String::new(), |view| format!("{} of ", view.commits.len()));
                 (name_of(&loaded.repo.path), format!("{shown}{} commits", loaded.repo.commits.len()))
             }
             State::Loading(path) => (name_of(path), "Loading…".into()),
@@ -1046,9 +1137,9 @@ impl DoGit {
         let stashed = self.stashes.as_ref().map(|stashes| stashes.read(cx).count()).filter(|&n| n > 0);
         let problems = self.settings.read(cx).problems().len();
         let attention = self.changes.as_ref().is_some_and(|changes| changes.read(cx).needs_attention());
-        let tab = |id: &'static str, icon: Icon, count: Option<usize>, tip: String, mode: Mode, cx: &mut Context<Self>| {
-            let (on, hover) = (self.mode == mode, color(theme.hover));
-            let hue = if attention && mode == Mode::Changes { theme.modified } else { theme.text };
+        // An icon that shows whether it is on.
+        let switch = |id: &'static str, icon: Icon, hue: u32, on: bool| {
+            let hover = color(theme.hover);
             div()
                 .id(id)
                 .debug_selector(|| id.into())
@@ -1062,6 +1153,10 @@ impl DoGit {
                 .map(|el| if on { el.bg(color(theme.selection)) } else { el.hover(move |el| el.bg(hover)) })
                 .text_color(color(hue))
                 .child(parts::icon(icon, hue))
+        };
+        let tab = |id: &'static str, icon: Icon, count: Option<usize>, tip: String, mode: Mode, cx: &mut Context<Self>| {
+            let hue = if attention && mode == Mode::Changes { theme.modified } else { theme.text };
+            switch(id, icon, hue, self.mode == mode)
                 .children(count.map(|n| n.to_string()))
                 .tooltip(parts::tip(tip))
                 .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.show_mode(mode, window, cx)))
@@ -1108,6 +1203,16 @@ impl DoGit {
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.commit_menu.update(cx, CommitMenu::dismiss)))
                     .into_any_element(),
                 None => parts::cut("detail", detail).flex_1().text_color(color(theme.weak)).into_any_element(),
+            })
+            // Before the modes, which stay where they are when it goes. A file's history is not limited to it.
+            .when(self.mode == Mode::History && self.following.is_none() && matches!(self.state, State::Ready(_)), |el| {
+                let tip = "Current branch only: its own commits as a single line, each merge as one row (git log --first-parent)";
+                el.child(
+                    switch("head-only", icons::LINE, theme.text, self.head_only)
+                        .mr_2()
+                        .tooltip(parts::tip(tip))
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.set_head_only(!this.head_only, cx))),
+                )
             })
             .child(tab("history-mode", icons::HISTORY, None, keys::tip("History", Action::History, cx), Mode::History, cx))
             .when(self.changes.is_some(), |el| {
@@ -1220,7 +1325,8 @@ impl DoGit {
                 parts::button("close-search", "", true, theme)
                     .icon(icons::CLOSE)
                     .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.close_search(&CloseSearch, window, cx)))
-                    .tooltip(parts::tip("Show the whole history again (Esc)")),
+                    .debug_selector(|| "close-search".into())
+                    .tooltip(parts::tip("Back to the history (Esc)")),
             )
     }
 
@@ -1249,7 +1355,8 @@ impl DoGit {
                 parts::button("all-commits", "All commits", true, theme)
                     .icon(icons::CLOSE)
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.close_file_history(cx)))
-                    .tooltip(parts::tip("Show the whole history again (Esc)")),
+                    .debug_selector(|| "all-commits".into())
+                    .tooltip(parts::tip("Back to the history (Esc)")),
             )
     }
 
@@ -3024,6 +3131,161 @@ mod tests {
         cx.run_until_parked();
     }
 
+    /// `branched`, with topic/a merged into main and topic/b one commit ahead.
+    fn merged() -> (TempDir, PathBuf) {
+        let (tmp, repo) = branched();
+        git(&repo, &["merge", "-q", "-s", "ours", "-m", "merge", "topic/a"]);
+        git(&repo, &["checkout", "-q", "topic/b"]);
+        git(&repo, &["commit", "-q", "--allow-empty", "-m", "aside"]);
+        git(&repo, &["checkout", "-q", "main"]);
+        (tmp, repo)
+    }
+
+    /// The commits shown, from the top.
+    fn shown(view: &Entity<DoGit>, cx: &mut VisualTestContext) -> Vec<String> {
+        view.read_with(cx, |view, _| {
+            let State::Ready(loaded) = &view.state else { panic!("no history") };
+            (0..loaded.rows()).map(|row| loaded.repo.commits[loaded.commit_at(row).unwrap()].summary.to_string()).collect()
+        })
+    }
+
+    const LINE: [&str; 4] = ["merge", "third", "second", "first"];
+
+    fn click_row(message: &str, view: &Entity<DoGit>, cx: &mut VisualTestContext) {
+        let row = shown(view, cx).iter().position(|summary| summary == message).expect("the commit is shown");
+        press_on(format!("row-{row}").leak(), MouseButton::Left, cx);
+        assert_eq!(selected_message(view, cx), message);
+    }
+
+    #[gpui::test]
+    fn shows_the_current_branch_only(cx: &mut TestAppContext) {
+        let (_tmp, repo) = merged();
+        let (view, cx) = &mut open(&repo, cx);
+        assert_eq!(rows(view, cx), 6);
+        click_row("second", view, cx);
+        press_on("head-only", MouseButton::Left, cx);
+        assert_eq!(shown(view, cx), LINE);
+        assert_eq!(selected_message(view, cx), "second");
+        view.read_with(cx, |view, _| {
+            let State::Ready(loaded) = &view.state else { panic!() };
+            assert_eq!(loaded.graph().max_width(), 1);
+        });
+        // The arrow keys go along the line.
+        keys(cx, "up up");
+        assert_eq!(selected_message(view, cx), "merge");
+
+        // Back, and from a commit that is not on it: HEAD is selected.
+        press_on("head-only", MouseButton::Left, cx);
+        assert_eq!(rows(view, cx), 6);
+        assert_eq!(selected_message(view, cx), "merge");
+        click_row("aside", view, cx);
+        press_on("head-only", MouseButton::Left, cx);
+        assert_eq!(selected_message(view, cx), "merge");
+
+        // It is of the history only.
+        view.update_in(cx, |view, window, cx| view.show_mode(Mode::Changes, window, cx));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("head-only").is_none());
+    }
+
+    #[gpui::test]
+    fn the_current_branch_is_searched_alone(cx: &mut TestAppContext) {
+        let (_tmp, repo) = merged();
+        let (view, cx) = &mut open(&repo, cx);
+        press_on("head-only", MouseButton::Left, cx);
+        keys(cx, &cmd("f"));
+        cx.simulate_input("ir");
+        cx.run_until_parked();
+        assert_eq!(shown(view, cx), ["third", "first"]);
+        // Of the other branch.
+        view.read_with(cx, |view, _| view.search_field.clone()).update(cx, |field, cx| field.clear(cx));
+        cx.simulate_input("aside");
+        cx.run_until_parked();
+        assert!(shown(view, cx).is_empty());
+        // Switching searches again.
+        press_on("head-only", MouseButton::Left, cx);
+        assert_eq!(shown(view, cx), ["aside"]);
+        press_on("head-only", MouseButton::Left, cx);
+        assert!(shown(view, cx).is_empty());
+        press_on("close-search", MouseButton::Left, cx);
+        assert_eq!(shown(view, cx), LINE);
+        assert_eq!(selected_message(view, cx), "merge", "the line does not have the commit that was found");
+
+        // With the search open and empty.
+        press_on("head-only", MouseButton::Left, cx);
+        click_row("aside", view, cx);
+        keys(cx, &cmd("f"));
+        view.read_with(cx, |view, _| view.search_field.clone()).update(cx, |field, cx| field.clear(cx));
+        cx.run_until_parked();
+        press_on("head-only", MouseButton::Left, cx);
+        assert_eq!(shown(view, cx), LINE);
+        assert_eq!(selected_message(view, cx), "merge");
+    }
+
+    #[gpui::test]
+    fn the_current_branch_follows_head(cx: &mut TestAppContext) {
+        let (_tmp, repo) = merged();
+        let (view, cx) = &mut open(&repo, cx);
+        press_on("head-only", MouseButton::Left, cx);
+        git(&repo, &["commit", "-q", "--allow-empty", "-m", "fourth"]);
+        changed(view, HISTORY, cx);
+        assert_eq!(shown(view, cx), ["fourth", "merge", "third", "second", "first"]);
+        git(&repo, &["checkout", "-q", "topic/a"]);
+        changed(view, HISTORY, cx);
+        assert_eq!(shown(view, cx), ["on topic", "first"]);
+
+        // Switched while the history is read.
+        for on in [false, true] {
+            view.update(cx, |view, cx| {
+                view.reload_history(cx);
+                view.set_head_only(on, cx);
+            });
+            cx.run_until_parked();
+            assert_eq!(rows(view, cx), if on { 2 } else { 7 });
+        }
+    }
+
+    #[gpui::test]
+    fn a_commit_of_another_branch_brings_the_whole_history_back(cx: &mut TestAppContext) {
+        let (_tmp, repo) = merged();
+        let (view, cx) = &mut open(&repo, cx);
+        press_on("head-only", MouseButton::Left, cx);
+        let show = |message: &str, cx: &mut VisualTestContext| {
+            view.update_in(cx, |view, window, cx| {
+                let State::Ready(loaded) = &view.state else { panic!() };
+                let id = loaded.repo.commits.iter().find(|commit| commit.summary == message).unwrap().id;
+                view.show_commit(id, window, cx);
+            });
+            cx.run_until_parked();
+            assert_eq!(selected_message(view, cx), message);
+        };
+        show("second", cx);
+        assert_eq!(shown(view, cx), LINE);
+        show("aside", cx);
+        assert_eq!(rows(view, cx), 6);
+        assert!(view.read_with(cx, |view, _| !view.head_only));
+    }
+
+    #[gpui::test]
+    fn a_files_history_is_not_limited_to_the_current_branch(cx: &mut TestAppContext) {
+        let (_tmp, repo) = merged();
+        let (view, cx) = &mut open(&repo, cx);
+        press_on("head-only", MouseButton::Left, cx);
+        let from = git_id(&repo, "topic/a");
+        view.update_in(cx, |view, window, cx| view.show_file_history("a.txt".into(), Some(from), window, cx));
+        cx.run_until_parked();
+        assert_eq!(shown(view, cx), ["on topic", "first"]);
+        assert!(cx.debug_bounds("head-only").is_none());
+        // It opened on a commit that the line does not have.
+        press_on("all-commits", MouseButton::Left, cx);
+        assert_eq!(shown(view, cx), LINE);
+        assert_eq!(selected_message(view, cx), "merge");
+    }
+
+    fn git_id(repo: &Path, name: &str) -> ObjectId {
+        gix::open(repo).unwrap().rev_parse_single(name).unwrap().detach()
+    }
+
     /// Rest the mouse on an element; whether the tooltip that says `text` came.
     fn says(element: &'static str, text: &str, cx: &mut VisualTestContext) -> bool {
         // Away from the element first, so that it is entered.
@@ -3062,7 +3324,7 @@ mod tests {
             cx.simulate_resize(size(px(760.0), px(400.0)));
             cx.run_until_parked();
             let mut right = px(0.0);
-            for id in ["repository", "branch", "fetch", "pull", "push", "history-mode", "changes-mode", "stashes-mode", "search", "reload", "settings"] {
+            for id in ["repository", "branch", "fetch", "pull", "push", "head-only", "history-mode", "changes-mode", "stashes-mode", "search", "reload", "settings"] {
                 let bounds = cx.debug_bounds(id).unwrap();
                 assert!(bounds.left() >= right && bounds.size.width > px(20.0), "zoom {zoom}, {id}: {bounds:?} after {right:?}");
                 right = bounds.right();
@@ -3594,6 +3856,17 @@ mod tests {
                 press(&mut cx, &cmd(key));
                 shoot(&mut cx, name);
             }
+        }
+        // The checked-out branch alone.
+        cx.update(|cx| {
+            settings.update(cx, |settings, cx| settings.configure(|config| (config.zoom, config.code_size, config.ui_font) = (1.0, 12.5, String::new()), cx));
+            view.update(cx, |view, cx| view.set_head_only(true, cx));
+        });
+        for name in ["line", "whole"] {
+            press(&mut cx, &cmd("1"));
+            cx.run_until_parked();
+            cx.capture_screenshot(window).unwrap().save(shots.join(format!("{name}.png"))).unwrap();
+            cx.update(|cx| view.update(cx, |view, cx| view.set_head_only(false, cx)));
         }
         // Tooltips, of a button and of a name that is cut off.
         cx.update(|cx| settings.update(cx, |settings, cx| settings.configure(|config| (config.code_size, config.ui_font) = (12.5, String::new()), cx)));

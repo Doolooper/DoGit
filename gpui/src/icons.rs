@@ -16,6 +16,8 @@ pub const PULL: Icon = include_str!("../assets/icons/pull.svg");
 pub const PUSH: Icon = include_str!("../assets/icons/push.svg");
 pub const RELOAD: Icon = include_str!("../assets/icons/reload.svg");
 pub const HISTORY: Icon = include_str!("../assets/icons/history.svg");
+/// The checked-out branch alone.
+pub const LINE: Icon = include_str!("../assets/icons/line.svg");
 pub const CHANGES: Icon = include_str!("../assets/icons/changes.svg");
 pub const STASHES: Icon = include_str!("../assets/icons/stashes.svg");
 pub const SEARCH: Icon = include_str!("../assets/icons/search.svg");
@@ -68,7 +70,7 @@ mod tests {
 
     #[test]
     fn every_icon_is_read_whole() {
-        for icon in [FOLDER, BRANCH, FETCH, PUBLISH, PULL, PUSH, RELOAD, HISTORY, CHANGES, STASHES, SEARCH, SETTINGS, CLOSE] {
+        for icon in [FOLDER, BRANCH, FETCH, PUBLISH, PULL, PUSH, RELOAD, HISTORY, LINE, CHANGES, STASHES, SEARCH, SETTINGS, CLOSE] {
             let path = icon.split('"').find(|part| part.starts_with('M')).unwrap();
             let pieces: Vec<Piece> = outline(icon).collect();
             assert_eq!(pieces.len(), path.chars().filter(char::is_ascii_alphabetic).count(), "{path}");
