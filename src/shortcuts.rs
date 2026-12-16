@@ -213,6 +213,16 @@ mod tests {
         assert_eq!(Action::Fetch.default_keys(true), vec!["Cmd+Shift+F"]);
     }
 
+    /// "Current branch only" got its key later than the others: config files
+    /// from before may use that key for something else.
+    #[test]
+    fn a_key_chosen_before_it_was_a_default_still_works() {
+        let (map, problems) = Keymap::new(&[("stage_all".into(), vec!["Cmd+Shift+B".into()])], true);
+        assert_eq!(map.bindings(Action::StageAll), [Binding::parse("Cmd+Shift+B").unwrap()]);
+        assert!(map.bindings(Action::CurrentBranch).is_empty());
+        assert_eq!(problems.len(), 1, "{problems:?}");
+    }
+
     #[test]
     fn the_default_config_has_no_problems() {
         for mac in [true, false] {

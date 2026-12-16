@@ -942,7 +942,7 @@ impl DoGitApp {
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 self.settings_menu(ui);
-                if self.mode == Mode::History && matches!(self.state, State::Ready(_)) && self.file_history.is_none() {
+                if self.can_limit() {
                     self.head_only_toggle(ui);
                 }
                 if self.mode == Mode::History && matches!(self.state, State::Ready(_)) {
@@ -1021,6 +1021,7 @@ impl DoGitApp {
                     self.set_mode(Mode::History);
                     self.search.open();
                 }
+                Action::CurrentBranch if self.can_limit() => self.set_head_only(!self.head_only),
                 Action::Reload if self.can_reload() => self.reload(),
                 Action::Fetch | Action::Pull | Action::Push if matches!(self.state, State::Ready(_)) => {
                     if let Some(path) = self.worktree.repo_path().map(Path::to_path_buf) {
@@ -1384,6 +1385,11 @@ impl DoGitApp {
             };
             self.start_commit_op(op, dialog.id, dialog.is_merge, dialog.short);
         }
+    }
+
+    /// "Current branch only" is for the history, but not for one file's.
+    fn can_limit(&self) -> bool {
+        self.mode == Mode::History && matches!(self.state, State::Ready(_)) && self.file_history.is_none()
     }
 
     /// Switch between the whole history and the first-parent line of HEAD.
@@ -1885,9 +1891,8 @@ impl DoGitApp {
     fn head_only_toggle(&mut self, ui: &mut egui::Ui) {
         let building = self.head_only && self.head_view_job.is_some();
         let label = if building { "Current branch only…" } else { "Current branch only" };
-        let toggle = ui
-            .add(egui::Button::selectable(self.head_only, label))
-            .on_hover_text("Show only the checked-out branch as a single line: its own commits, each merge as one row (git log --first-parent)");
+        let tip = "Show only the checked-out branch as a single line: its own commits, each merge as one row (git log --first-parent)";
+        let toggle = ui.add(egui::Button::selectable(self.head_only, label)).on_hover_text(self.keymap.tip(tip, Action::CurrentBranch));
         if toggle.clicked() {
             self.set_head_only(!self.head_only);
         }

@@ -17,7 +17,7 @@ as they do on the command line.
 
 - **History**: commit graph with branch and tag badges, virtualized so
   repositories with hundreds of thousands of commits scroll smoothly;
-  "Current branch only" view; commit details with the changed files as a
+  "Current branch only" view (⇧⌘B / Ctrl+Shift+B); commit details with the changed files as a
   folder tree, and a diff for each file. Right-click a commit to copy its
   hash or message, check it out, put a branch or tag on it, cherry-pick or
   revert it, or reset the current branch to it.
@@ -178,6 +178,7 @@ Control key.
 | Stage all / Unstage all | ⇧⌘S / ⇧⌘U | Ctrl+Shift+S / U |
 | Commit | ⌘Enter | Ctrl+Enter |
 | Search the history | ⌘F | Ctrl+F |
+| Show the current branch only, or everything again | ⇧⌘B | Ctrl+Shift+B |
 | Zoom in / out / actual size | ⌘= / ⌘- / ⌘0 | Ctrl+= / Ctrl+- / Ctrl+0 |
 | Keyboard shortcuts | F1 | F1 |
 | Quit | ⌘Q | Ctrl+Q |

@@ -1217,6 +1217,11 @@ UI work (steps 23–25) is closed for now.
     Left for later: the rest of search (full messages, code changes, in a
     diff or blame) is in LATER.md; highlighting the branch or tag badge
     that matched.
+    Since then: "Current branch only" has a shortcut, Cmd+Shift+B
+    (`current_branch` in `[keys]`). In a config file from before, a key of
+    the user's own that is the same keeps its action, and F1 says so
+    (not for zoom, F1 and quit, which come later in the list).
+    Binary on macOS 6,575,504 → 6,575,520 bytes; tests 140.
 
 Check timings on any repo with (`DOGIT_TEST_FILE` adds one file's
 history, blame and highlighting):

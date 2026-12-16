@@ -532,7 +532,7 @@ mod tests {
         }
         let pc = default_text(Theme::System, false);
         assert!(pc.contains("\"Ctrl+Shift+F\"") && !pc.contains("Cmd+B\""));
-        assert!(default_text(Theme::System, true).contains("reload        = [\"F5\", \"Cmd+R\"]"));
+        assert!(default_text(Theme::System, true).contains("reload         = [\"F5\", \"Cmd+R\"]"));
     }
 
     #[test]

@@ -514,6 +514,17 @@ impl DoGit {
         }
     }
 
+    /// "Current branch only" is for the history, but not for one file's.
+    fn can_limit(&self) -> bool {
+        self.mode == Mode::History && self.following.is_none() && matches!(self.state, State::Ready(_))
+    }
+
+    fn toggle_head_only(&mut self, cx: &mut Context<Self>) {
+        if self.can_limit() {
+            self.set_head_only(!self.head_only, cx);
+        }
+    }
+
     /// Show the checked-out branch alone, or the whole history again.
     fn set_head_only(&mut self, on: bool, cx: &mut Context<Self>) {
         self.head_only = on;
@@ -1204,14 +1215,15 @@ impl DoGit {
                     .into_any_element(),
                 None => parts::cut("detail", detail).flex_1().text_color(color(theme.weak)).into_any_element(),
             })
-            // Before the modes, which stay where they are when it goes. A file's history is not limited to it.
-            .when(self.mode == Mode::History && self.following.is_none() && matches!(self.state, State::Ready(_)), |el| {
+            // Before the modes, which stay where they are when it goes.
+            .when(self.can_limit(), |el| {
                 let tip = "Current branch only: its own commits as a single line, each merge as one row (git log --first-parent)";
+                let tip = keys::tip(tip, Action::CurrentBranch, cx);
                 el.child(
                     switch("head-only", icons::LINE, theme.text, self.head_only)
                         .mr_2()
                         .tooltip(parts::tip(tip))
-                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.set_head_only(!this.head_only, cx))),
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_head_only(cx))),
                 )
             })
             .child(tab("history-mode", icons::HISTORY, None, keys::tip("History", Action::History, cx), Mode::History, cx))
@@ -1638,6 +1650,7 @@ impl Render for DoGit {
             .on_action(cx.listener(Self::open))
             .on_action(cx.listener(Self::reload))
             .on_action(cx.listener(Self::open_search))
+            .on_action(cx.listener(|this, _: &CurrentBranch, _, cx| this.toggle_head_only(cx)))
             .on_action(cx.listener(Self::open_settings))
             .on_action(cx.listener(Self::show_shortcuts))
             .on_action(cx.listener(|this, _: &ZoomIn, _, cx| this.zoom(Some(1.0), cx)))
@@ -3182,10 +3195,19 @@ mod tests {
         press_on("head-only", MouseButton::Left, cx);
         assert_eq!(selected_message(view, cx), "merge");
 
-        // It is of the history only.
-        view.update_in(cx, |view, window, cx| view.show_mode(Mode::Changes, window, cx));
-        cx.run_until_parked();
+        // By keyboard, also while typing in the search.
+        let on = |cx: &mut VisualTestContext| view.read_with(cx, |view, _| view.head_only);
+        keys(cx, &cmd("shift-b"));
+        assert_eq!((rows(view, cx), on(cx)), (6, false));
+        keys(cx, &cmd("f"));
+        keys(cx, &cmd("shift-b"));
+        assert_eq!((rows(view, cx), on(cx)), (4, true));
+
+        // It is of the history only: the button goes, and the key does nothing.
+        keys(cx, &cmd("2"));
         assert!(cx.debug_bounds("head-only").is_none());
+        keys(cx, &cmd("shift-b"));
+        assert!(on(cx));
     }
 
     #[gpui::test]
@@ -3276,6 +3298,8 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(shown(view, cx), ["on topic", "first"]);
         assert!(cx.debug_bounds("head-only").is_none());
+        keys(cx, &cmd("shift-b"));
+        assert_eq!(shown(view, cx), ["on topic", "first"]);
         // It opened on a commit that the line does not have.
         press_on("all-commits", MouseButton::Left, cx);
         assert_eq!(shown(view, cx), LINE);

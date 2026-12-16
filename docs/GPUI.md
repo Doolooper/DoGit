@@ -78,7 +78,7 @@ cargo run --release --manifest-path gpui/Cargo.toml -- /path/to/some/repo
   front and before each change; a number on the gear counts its problems.
   **Not used yet from that file:** `close_to_tray`. Failed git commands and
   crashes now go to the same `dogit.log`.
-- The egui app's 20 shortcuts with its default keys, changed by `[keys]`:
+- The egui app's 21 shortcuts with its default keys, changed by `[keys]`:
   several keys for an action or none, and different ones for staging and
   unstaging. Plain keys are text while typing. The menu bar, tooltips and the
   Commit button show the keys in use. F1 (also in the settings menu) lists
@@ -90,7 +90,7 @@ cargo run --release --manifest-path gpui/Cargo.toml -- /path/to/some/repo
 - `ui_font` and `code_font`, by the name of an installed font (in any case)
   or a font file, and `code_size`. One that cannot be used is named among the
   problems. Rows and columns of code grow with a larger `code_size`.
-- "Current branch only", an icon beside the modes: the checked-out branch as a
+- "Current branch only" (Shift+Cmd/Ctrl+B, or an icon beside the modes): the checked-out branch as a
   single line, each merge as one row (`git log --first-parent`), with its
   share of the commits in the toolbar. A search looks in that line alone; a
   file's history does not, as in the egui app. Switching keeps the selected
@@ -150,7 +150,7 @@ Stashes mode and everything added after it; the binary is with all of it.
 
 | | GPUI | egui |
 |---|---|---|
-| Binary | 7,229,376 bytes | 6,575,504 bytes |
+| Binary | 7,229,392 bytes | 6,575,520 bytes |
 | Binary, bare window only | 4,572,592 bytes | 4,111,504 bytes |
 | Memory, bare window (one run) | 69 MB | 74 MB |
 | Memory, small repository | 63–71 MB | 110–140 MB |

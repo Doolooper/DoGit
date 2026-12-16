@@ -12,7 +12,7 @@ use crate::shortcuts::{Binding, Keymap};
 actions!(
     dogit,
     [
-        Open, Reload, Quit, SwitchBranch, ShowHistory, ShowChanges, ShowStashes, Search, CloseSearch, NextMatch, PreviousMatch, Up, Down,
+        Open, Reload, Quit, SwitchBranch, ShowHistory, ShowChanges, ShowStashes, Search, CurrentBranch, CloseSearch, NextMatch, PreviousMatch, Up, Down,
         PageUp, PageDown, First, Last, Expand, Collapse, ToggleStaged, StageAll, UnstageAll, Commit, Confirm, Cancel, ShowInHistory,
         TogglePin, RemoveRepo, Fetch, Pull, Push, OpenSettings, ShowShortcuts, ZoomIn, ZoomOut, ZoomReset
     ]
@@ -51,6 +51,7 @@ fn meaning(action: Action) -> (Box<dyn gpui::Action>, &'static str) {
         Action::UnstageAll => (Box::new(UnstageAll), MAIN),
         Action::Commit => (Box::new(Commit), MAIN),
         Action::Search => (Box::new(Search), MAIN),
+        Action::CurrentBranch => (Box::new(CurrentBranch), MAIN),
         Action::ZoomIn => (Box::new(ZoomIn), "DoGit"),
         Action::ZoomOut => (Box::new(ZoomOut), "DoGit"),
         Action::ZoomReset => (Box::new(ZoomReset), "DoGit"),
@@ -202,6 +203,7 @@ fn menus() -> [Menu; 3] {
             MenuItem::action("Changes", ShowChanges),
             MenuItem::action("Stashes", ShowStashes),
             MenuItem::action("Search the History", Search),
+            MenuItem::action("Current Branch Only", CurrentBranch),
             MenuItem::separator(),
             MenuItem::action("Zoom In", ZoomIn),
             MenuItem::action("Zoom Out", ZoomOut),

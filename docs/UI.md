@@ -22,7 +22,7 @@ decision changes.
 | Fetch / Pull / Push | Icons (cloud with a down arrow, download, upload; a cloud with an up arrow for Publish; step 25), with commits behind / ahead beside Pull and Push. The name, the git command, the upstream and the counts are in the tooltip | As in step 5. **Ctrl+Shift+F** / **L** / **P** |
 | Status text | Load time and commit count, or the error | — |
 | 🔍 | Right end, History mode only; "Search the history (Ctrl+F)" on hover | Opens or closes the search bar (section 7). **Ctrl+F** |
-| Current branch only | Right end, History mode only | Toggles the single-line history (section 7) |
+| Current branch only | Right end, History mode only | Toggles the single-line history (section 7). **Ctrl+Shift+B** |
 | ⚙ Settings | Far right; shows a count when `config.toml` has problems | Theme, the light and dark presets as swatches (Light, Paper; Dark, Dim; step 24) and accent colour (step 23; the menu stays open while trying them); keep running in the tray / menu bar when closed and start at sign-in (Windows, macOS, section 11); Keyboard shortcuts (**F1**); Edit config file; Open log folder (step 21) |
 
 On macOS the toolbar is the title bar (step 23): the window draws under a
@@ -369,7 +369,8 @@ All marks (dot, tag shape, cloud) are painted, not font characters.
 ### Current branch only
 
 A **Current branch only** toggle at the right end of the toolbar (History
-mode only) shows the checked-out branch as a single line: HEAD, its
+mode only; **Ctrl+Shift+B**, which does nothing where the toggle is not
+shown) shows the checked-out branch as a single line: HEAD, its
 first parent, that one's first parent, and so on (like
 `git log --first-parent`). Each merge is one row; the merged branches'
 own commits and all other branches are hidden. (A first version showed
