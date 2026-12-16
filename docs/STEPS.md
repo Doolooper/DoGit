@@ -136,7 +136,7 @@ UI work (steps 23–25) is closed for now.
    three are icons with the counts beside them and the names in the
    tooltips.) While git runs, the
    toolbar shows a spinner, a progress bar with git's live progress line
-   (percent parsed from it) and Cancel, which kills git. The result shows as
+   (percent parsed from it) and Cancel, which stops git. The result shows as
    "✓ Pull done" (git's summary on hover) or the error's first line (full
    text on hover). Afterwards the working copy refreshes and, on success,
    the history reloads keeping the selected commit. Open/Reload are disabled
@@ -146,6 +146,13 @@ UI work (steps 23–25) is closed for now.
    their own windows. Pull uses the user's own `pull.rebase`/ff settings.
    Tested against a local bare remote: publish, push, fetch, pull, a
    rejected push, and cancel.
+   Fixed later: Cancel stopped only `git pull` itself, and the `git fetch` it
+   runs went on until it was done or the server hung up. It now stops git and
+   everything git started, by asking first (so that git removes its lock
+   files) and by force after two seconds; Windows can only force. And a pull
+   that conflicts now names the files in its error, which had only the
+   server's object counts. Both have a test that failed before. The macOS
+   binary stayed at 6,575,520 bytes.
    Still to do: force push with lease (with confirmation), choosing the
    remote/branch, fetch a single remote, auto-fetch on a timer, SSH
    passphrase prompts (needs an askpass helper). Pull conflicts show in the
