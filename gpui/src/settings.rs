@@ -7,6 +7,7 @@ use std::path::Path;
 
 use gpui::{ClickEvent, Context, Div, EventEmitter, FocusHandle, MouseDownEvent, Task, Window, div, point, prelude::*};
 
+use crate::autostart;
 use crate::config::{self, CloseToTray, Config};
 use crate::errlog;
 use crate::fonts;
@@ -33,6 +34,8 @@ enum Row {
     Accent,
     /// What closing the window does, where there is a tray.
     Closing,
+    /// Whether DoGit starts at sign-in.
+    SignIn,
     Shortcuts,
     ConfigFile,
     LogFolder,
@@ -46,6 +49,7 @@ impl Row {
             Row::Colours { dark: true } => "Dark colours",
             Row::Accent => "Accent",
             Row::Closing => "When closed",
+            Row::SignIn => autostart::label(),
             Row::Shortcuts => "Keyboard shortcuts",
             Row::ConfigFile => "Edit config file",
             Row::LogFolder => "Open log folder",
@@ -54,6 +58,12 @@ impl Row {
 }
 
 type Accent = Option<[u8; 3]>;
+
+/// Whether DoGit starts at sign-in, and what changes that.
+struct SignIn {
+    enabled: bool,
+    set: Box<dyn Fn(bool) -> Result<(), String>>,
+}
 
 /// What closing the window can do: its name, and more about it.
 const CLOSING: [(CloseToTray, &str, &str); 3] = [
@@ -66,6 +76,8 @@ pub struct Settings {
     focus: FocusHandle,
     config: Config,
     has_tray: bool,
+    /// Not in the config: the system has it. `None` where it is not offered.
+    sign_in: Option<SignIn>,
     /// The row the arrow keys are on, while the menu is open.
     open: Option<Row>,
     /// Why a file or folder could not be opened.
@@ -88,6 +100,7 @@ impl Settings {
             focus: cx.focus_handle(),
             config,
             has_tray: false,
+            sign_in: None,
             open: None,
             error: None,
             keys: None,
@@ -246,10 +259,29 @@ impl Settings {
         self.change(|config| config.set_close_to_tray(choice), cx);
     }
 
+    /// Show whether DoGit starts at sign-in, to be changed with `set`.
+    pub fn offer_sign_in(&mut self, enabled: bool, set: impl Fn(bool) -> Result<(), String> + 'static, cx: &mut Context<Self>) {
+        self.sign_in = Some(SignIn { enabled, set: Box::new(set) });
+        cx.notify();
+    }
+
+    fn set_sign_in(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        let Some(sign_in) = self.sign_in.as_mut().filter(|sign_in| sign_in.enabled != enabled) else { return };
+        match (sign_in.set)(enabled) {
+            Ok(()) => {
+                sign_in.enabled = enabled;
+                self.error = None;
+            }
+            Err(error) => self.error = Some(format!("Could not change \"{}\": {error}", autostart::label())),
+        }
+        cx.notify();
+    }
+
     /// The rows with choices, above the line.
     fn choice_rows(&self) -> Vec<Row> {
         let mut rows = vec![Row::Theme, Row::Colours { dark: false }, Row::Colours { dark: true }, Row::Accent];
         rows.extend(self.has_tray.then_some(Row::Closing));
+        rows.extend(self.sign_in.is_some().then_some(Row::SignIn));
         rows
     }
 
@@ -298,6 +330,7 @@ impl Settings {
                     self.set_close_to_tray(choice, cx);
                 }
             }
+            Some(Row::SignIn) => self.set_sign_in(by > 0, cx),
             Some(Row::Shortcuts | Row::ConfigFile | Row::LogFolder) | None => {}
         }
     }
@@ -369,6 +402,12 @@ impl Settings {
                     .tooltip(parts::tip(about.replace("{place}", tray::place())))
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.set_close_to_tray(choice, cx)))
             })),
+            Row::SignIn => list.gap_1().children([(false, "Off"), (true, "On")].map(|(choice, name)| {
+                option(name, self.sign_in.as_ref().is_some_and(|sign_in| sign_in.enabled == choice))
+                    .debug_selector(|| format!("sign-in-{name}"))
+                    .when(choice, |el| el.tooltip(parts::tip(format!("Start DoGit in the {} when you sign in, without opening a window", tray::place()))))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.set_sign_in(choice, cx)))
+            })),
             Row::Shortcuts | Row::ConfigFile | Row::LogFolder => list,
         }
     }
@@ -383,7 +422,7 @@ impl Settings {
             .py(pt(3.0))
             .rounded(pt(4.0))
             .when(on, |el| el.bg(color(theme.hover)))
-            .child(div().w(pt(104.0)).flex_shrink_0().text_color(color(theme.weak)).child(row.label()))
+            .child(div().w(pt(116.0)).flex_shrink_0().text_color(color(theme.weak)).child(row.label()))
             .child(self.choices(row, theme, cx))
     }
 
@@ -430,7 +469,7 @@ impl Render for Settings {
         let message = |text: String, hue: u32| div().px_2().py(pt(2.0)).text_size(pt(12.0)).text_color(color(hue)).child(text);
         let problems = self.problem_lines();
         let panel = parts::menu_panel(theme)
-            .w(pt(370.0))
+            .w(pt(382.0))
             .children(choices)
             .child(parts::menu_line(theme))
             .children(files)

@@ -114,11 +114,15 @@ cargo run --release --manifest-path gpui/Cargo.toml -- /path/to/some/repo
   window opens and says so. **The two apps do not answer each other**: this
   one has its `instance.txt` in the folder `gpui/` of the settings, so both
   can run side by side while they are compared. A full move would drop that.
+- Start at sign-in, hidden in the menu bar or tray (`--hidden`): "Open at
+  login" (macOS) or "Start with Windows" in the settings menu, as in the egui
+  app and with a system entry of its own (`io.github.doolooper.dogit-gpui`),
+  or each app would point the other's at itself when it starts.
 - Arrow keys, Page Up/Down, Home/End; panels that resize; scrollbars.
 
 `gpui/` is a crate of its own, so its dependencies and lock file stay out of
-the app's. It compiles twenty-five UI-free modules straight from `src/` with
-`#[path]`: `actions`, `badges`, `branches`, `commit_ops`, `config`,
+the app's. It compiles twenty-six UI-free modules straight from `src/` with
+`#[path]`: `actions`, `autostart`, `badges`, `branches`, `commit_ops`, `config`,
 `conflicts`, `diff`, `errlog`, `file_history`, `file_tree`, `fuzzy`, `git`, `graph`, `highlight`, `instance`,
 `key_names`, `presets`, `remote`, `repos`, `search`, `shortcuts`, `stash`, `tray`, `watch`, `worktree`.
 
@@ -163,7 +167,7 @@ Stashes mode and everything added after it; the binary is with all of it.
 
 | | GPUI | egui |
 |---|---|---|
-| Binary | 7,467,744 bytes | 6,575,520 bytes |
+| Binary | 7,484,304 bytes | 6,575,520 bytes |
 | Binary, bare window only | 4,572,592 bytes | 4,111,504 bytes |
 | Memory, bare window (one run) | 69 MB | 74 MB |
 | Memory, small repository | 63–71 MB | 110–140 MB |
@@ -189,7 +193,8 @@ fonts 82,976, with no new crate. Icons and tooltips added 49,568 (they cost
 the egui app 2,688, which had an icon font already), and the current branch
 alone 16,576. The tray, closing to it and single instance added 238,352, with
 four new crates on macOS (`tray-icon`, `muda`, `dpi`, `keyboard-types`); they
-cost the egui app 171,840 (steps 12 and 13). The GPUI build is now the larger one, with
+cost the egui app 171,840 (steps 12 and 13). Start at sign-in added 16,560.
+The GPUI build is now the larger one, with
 fewer features.
 
 Fonts from the config, on this repository, five runs each: the window is on
@@ -204,7 +209,8 @@ of 249,995 commits, 166,747 of them on it, beside the UI thread.
 With the tray, on a repository of one commit, three runs each: the window is
 on screen after 301–322 ms and takes 62 MB, against 289–617 ms and 109 MB for
 the egui app. A later launch hands over and exits in 11 ms. Hidden in the
-menu bar, DoGit took 0.02 s of CPU in 10 s.
+menu bar, DoGit took 0.02 s of CPU in 10 s. Started hidden it takes 43 MB
+until the window is shown, and 0.01 s in 10 s.
 
 Watching, with the release build: nothing is read or drawn while nothing
 changes (0.01 s of CPU in 15 s). 30 commits made at once are one reload. In
@@ -298,6 +304,10 @@ right after a build, used 0.1–0.3 s in four seconds, not looked into.
   `Application::on_reopen` replaces the method that the egui app adds to
   winit's delegate by hand. On Windows `closing.rs` calls `ShowWindowAsync`
   itself.
+- **A hidden start needs no tricks.** A window opened with `show: false`
+  stays out of sight and is not painted, where eframe shows it and has to be
+  told twice to hide it. GPUI's "headless" start is, on macOS, only a start
+  outside the Dock.
 - **`tray-icon` works beside GPUI's event loop** on macOS. Made in `run`'s
   callback, its clicks come on other threads and wake the window over a
   channel. `tray.rs` is shared, now that it takes what to wake and how to read
@@ -323,6 +333,9 @@ right after a build, used 0.1–0.3 s in four seconds, not looked into.
   same way in as a later launch, which was tried). Hiding the window, its
   return and the tray on Windows, where nothing was compiled.
 - Closing the window while it is in full screen.
+- A real sign-in. The entry was written, checked by `plutil` and removed from
+  the settings menu, and its command was run from `/` with almost no
+  environment, as the system would.
 - The shortcuts with a real keyboard, above all symbols on layouts other than
   US: the tests send the keys as GPUI would name them.
 
@@ -331,4 +344,4 @@ right after a build, used 0.1–0.3 s in four seconds, not looked into.
 1. Compile on Windows and Linux in CI, before anything else is ported.
 2. Take egui's types out of the three modules above, so both front ends share
    them.
-3. The app around the window: start at sign-in, toolbar in the title bar.
+3. The toolbar in the title bar.

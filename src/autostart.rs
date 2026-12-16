@@ -16,12 +16,17 @@ use std::path::Path;
 /// Start without a window, in the menu bar or tray.
 pub const HIDDEN_ARG: &str = "--hidden";
 
+/// The GPUI experiment compiles this file too. It has an entry of its own, or
+/// each app would take over the other's when it starts (`refresh`).
+#[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
+const IS_GPUI: bool = matches!(env!("CARGO_PKG_NAME").as_bytes(), b"dogit-gpui");
+
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-const LABEL: &str = "io.github.doolooper.dogit";
+const LABEL: &str = if IS_GPUI { "io.github.doolooper.dogit-gpui" } else { "io.github.doolooper.dogit" };
 #[cfg(windows)]
 const RUN_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
 #[cfg(windows)]
-const RUN_VALUE: &str = "DoGit";
+const RUN_VALUE: &str = if IS_GPUI { "DoGit GPUI" } else { "DoGit" };
 
 pub fn supported() -> bool {
     cfg!(any(windows, target_os = "macos"))

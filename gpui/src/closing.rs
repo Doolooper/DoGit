@@ -70,6 +70,11 @@ impl Closing {
         false
     }
 
+    /// The window was opened without being shown.
+    pub fn started_hidden(&mut self) {
+        self.hidden = true;
+    }
+
     /// Hide the window. On macOS DoGit leaves the Dock too, as menu bar apps do.
     fn hide(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.hidden = true;
@@ -78,7 +83,8 @@ impl Closing {
     }
 
     pub fn show(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if std::mem::take(&mut self.hidden) {
+        // Also when it was to start hidden, but there is no tray.
+        if std::mem::take(&mut self.hidden) || !self.has_tray {
             cx.set_activation_policy(ActivationPolicy::Regular);
             set_visible(true, window, cx);
         }

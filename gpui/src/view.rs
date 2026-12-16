@@ -428,6 +428,21 @@ impl DoGit {
         });
     }
 
+    /// Started at sign-in, without showing the window.
+    pub fn started_hidden(&self, cx: &mut Context<Self>) {
+        self.closing.update(cx, |closing, _| closing.started_hidden());
+    }
+
+    /// Let the settings menu change whether DoGit starts at sign-in, once `now` says whether it does.
+    pub fn offer_sign_in(&self, now: Task<bool>, set: impl Fn(bool) -> Result<(), String> + 'static, cx: &mut Context<Self>) {
+        let settings = self.settings.downgrade();
+        cx.spawn(async move |_, cx| {
+            let now = now.await;
+            settings.update(cx, |settings, cx| settings.offer_sign_in(now, set, cx)).ok();
+        })
+        .detach();
+    }
+
     /// The menu of the tray, or a later launch, wants something.
     fn asked_outside(&mut self, command: TrayCommand, window: &mut Window, cx: &mut Context<Self>) {
         match command {
@@ -3889,6 +3904,60 @@ mod tests {
     }
 
     #[gpui::test]
+    fn a_hidden_start_waits_to_be_shown(cx: &mut TestAppContext) {
+        let (_tmp, repo) = sixty();
+        let (view, cx) = &mut open(&repo, cx);
+        let closing = view.read_with(cx, |view, _| view.closing.clone());
+        closing.update(cx, |closing, cx| closing.set_tray(true, cx));
+        view.update(cx, |view, cx| view.started_hidden(cx));
+        assert!(closing.read_with(cx, |closing, _| closing.is_hidden()));
+        // Its repository is read meanwhile.
+        assert_eq!(rows(view, cx), 60);
+        view.update_in(cx, |view, window, cx| view.come_forward(window, cx));
+        assert!(!closing.read_with(cx, |closing, _| closing.is_hidden()));
+    }
+
+    #[gpui::test]
+    fn the_settings_menu_changes_the_start_at_sign_in(cx: &mut TestAppContext) {
+        let (_tmp, repo) = sixty();
+        let (view, cx) = &mut open(&repo, cx);
+        keys(cx, &cmd(","));
+        // Not before the system has told what it is now.
+        assert!(cx.debug_bounds("sign-in-On").is_none());
+        // The system's side, which the tests must not touch: what it has, and whether it refuses.
+        let system = Rc::new(std::cell::Cell::new((false, false)));
+        let set = {
+            let system = system.clone();
+            move |enabled| {
+                if system.get().1 {
+                    return Err("read-only".to_string());
+                }
+                system.set((enabled, false));
+                Ok(())
+            }
+        };
+        view.update(cx, |view, cx| view.offer_sign_in(Task::ready(false), set, cx));
+        cx.run_until_parked();
+        press_on("sign-in-On", MouseButton::Left, cx);
+        assert!(system.get().0);
+        // Below the four rows of the look; there is no tray here.
+        keys(cx, "down down down down left");
+        assert!(!system.get().0);
+        keys(cx, "right right");
+        assert!(system.get().0);
+        // Refused: said in the menu, and the choice stays.
+        let error = |cx: &mut VisualTestContext| view.read_with(cx, |view, cx| view.settings.read(cx).error().map(str::to_string));
+        assert_eq!(error(cx), None);
+        system.set((true, true));
+        press_on("sign-in-Off", MouseButton::Left, cx);
+        assert!(error(cx).unwrap().ends_with("read-only"));
+        system.set((true, false));
+        press_on("sign-in-Off", MouseButton::Left, cx);
+        assert!(!system.get().0);
+        assert_eq!(error(cx), None);
+    }
+
+    #[gpui::test]
     fn settings_follow_the_file(cx: &mut TestAppContext) {
         let (tmp, repo) = temp_repo();
         let file = tmp.0.join("config.toml");
@@ -3960,6 +4029,7 @@ mod tests {
             cx.update_window(window, |_, window, cx| closing.update(cx, |closing, cx| closing.may_close(window, cx))).unwrap();
             shoot(&mut cx, "closing");
             press(&mut cx, "escape");
+            cx.update(|cx| settings.update(cx, |settings, cx| settings.offer_sign_in(true, |_| Ok(()), cx)));
             press(&mut cx, &cmd(","));
             shoot(&mut cx, "settings");
             for (preset, accent) in [(Preset::Paper, None), (Preset::Dim, None), (Preset::Light, Some(ACCENTS[3].1)), (Preset::Dark, Some(ACCENTS[6].1)), (Preset::Dim, Some([0x12, 0xab, 0xcd]))] {

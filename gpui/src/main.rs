@@ -8,6 +8,8 @@
 #[path = "../../src/actions.rs"]
 mod actions;
 #[allow(dead_code)]
+#[path = "../../src/autostart.rs"]
+mod autostart;
 #[path = "../../src/badges.rs"]
 mod badges;
 #[allow(dead_code)]
@@ -114,9 +116,13 @@ use view::DoGit;
 fn main() {
     let started = Instant::now();
     // `dogit-gpui [path]`: that repository, the current folder if it is in one,
-    // or the last one opened, here or in the egui app.
-    let path = std::env::args_os()
-        .nth(1)
+    // or the last one opened, here or in the egui app. With `--hidden` (start at
+    // sign-in) it starts in the menu bar or tray, without a window.
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    let hidden = args.iter().any(|arg| arg == autostart::HIDDEN_ARG);
+    let path = args
+        .into_iter()
+        .find(|arg| arg != autostart::HIDDEN_ARG)
         .map(PathBuf::from)
         .or_else(|| std::env::current_dir().ok().filter(|dir| gix::discover(dir).is_ok()))
         .map(|path| repos::normalize(&path));
@@ -134,6 +140,9 @@ fn main() {
         errlog::init(&dir);
     }
     let app = gpui_platform::application();
+    // Out of the Dock from the start, as while hidden later. GPUI calls that headless.
+    #[cfg(target_os = "macos")]
+    let app = if hidden { app.with_windowing(gpui::WindowingRequest::Headless) } else { app };
     // macOS: opened again from Finder, Spotlight or the Dock while no window shows.
     app.on_reopen(|cx| {
         if let Some(window) = cx.windows().first().and_then(|window| window.downcast::<DoGit>()) {
@@ -149,6 +158,8 @@ fn main() {
         };
         let requests = listener.as_ref().and_then(|listener| listener.serve(wake.clone()));
         let tray = Tray::new(wake, closing::decode_png);
+        // Without an icon nothing could bring the window up.
+        let (show, has_tray) = (!hidden || tray.is_none(), tray.is_some());
         // Dropped, it removes its file. The process ends without coming back here.
         cx.on_app_quit(move |_| {
             listener.take();
@@ -160,15 +171,30 @@ fn main() {
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(1280.0), px(800.0)), cx))),
             window_min_size: Some(size(px(760.0), px(400.0))),
+            show,
+            focus: show,
             titlebar: Some(TitlebarOptions { title: Some("DoGit (GPUI)".into()), ..Default::default() }),
             ..Default::default()
         };
         cx.open_window(options, move |window, cx| {
             let view = cx.new(|cx| DoGit::new(path, Box::new(RepoList::load), Config::load(), started, window, cx));
-            view.update(cx, |view, cx| view.serve(tray, requests, woken, window, cx));
+            view.update(cx, |view, cx| {
+                view.serve(tray, requests, woken, window, cx);
+                if !show {
+                    view.started_hidden(cx);
+                } else if hidden {
+                    view.come_forward(window, cx);
+                }
+                if has_tray && autostart::supported() {
+                    // On Windows this runs a program.
+                    view.offer_sign_in(cx.background_spawn(async { autostart::refresh() }), autostart::set, cx);
+                }
+            });
             view
         })
         .detach_and_log_err(cx);
-        cx.activate(true);
+        if show {
+            cx.activate(true);
+        }
     });
 }
