@@ -1,92 +1,82 @@
-//! Draws a file's blame: each line with the commit that last changed it.
-//! The data comes from `file_history::blame`.
+//! A file's blame: its lines, each run of them with the commit that last
+//! changed it. The data comes from `file_history::blame`.
 
-use eframe::egui::{self, Align2, Color32, CornerRadius, FontId, Pos2, Rect, ScrollArea, Sense, Stroke, Vec2};
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
+
 use gix::ObjectId;
+use gpui::{AnyElement, App, ClickEvent, ListHorizontalSizingBehavior, UniformListScrollHandle, Window, div, prelude::*, uniform_list};
 
-use crate::code_view;
+use crate::diff_view::{self, ROW};
 use crate::file_history::Blame;
-use crate::themes::Palette;
-use crate::{branches, git};
+use crate::look::{self, pt};
+use crate::theme::{Theme, alpha, color};
+use crate::{branches, git, parts};
 
-/// The blame of one file. Lines written by `current` (the commit shown) are
-/// tinted. Returns the commit whose column was clicked.
-pub fn show(ui: &mut egui::Ui, blame: &Blame, current: Option<ObjectId>, id_salt: impl std::hash::Hash + std::fmt::Debug) -> Option<ObjectId> {
+/// A blame that was read, or why it could not be.
+pub type Read = Result<Arc<Blame>, String>;
+
+/// Called with the commit whose column was clicked.
+pub type OnPick = Rc<dyn Fn(ObjectId, &mut Window, &mut App)>;
+
+/// The lines; those that `current` (the commit shown) wrote are tinted.
+pub fn body(blame: &Arc<Blame>, current: ObjectId, scroll: &UniformListScrollHandle, theme: &'static Theme, pick: OnPick) -> AnyElement {
     if blame.lines.is_empty() {
-        ui.weak("The file is empty.");
-        return None;
+        return diff_view::note("The file is empty.", color(theme.weak));
     }
-    let mono = FontId::monospace(12.5);
-    let small = FontId::proportional(12.0);
-    let row_height = crate::fonts::row_height(ui.ctx(), crate::fonts::Row::Code);
-    let char_width = ui.painter().layout_no_wrap("0".repeat(10), mono.clone(), Color32::WHITE).size().x / 10.0;
-    let hash_w = char_width * 9.0;
-    let author_w = 120.0;
-    let age_w = 64.0;
-    let gutter = hash_w + author_w + age_w + 8.0;
-    let number_width = (blame.lines.len().to_string().len() as f32 + 1.0) * char_width;
-    let text_x = gutter + number_width + char_width * 2.0;
-    let content_width = text_x + (blame.max_chars as f32 + 2.0) * char_width;
+    let widest = (0..blame.lines.len()).max_by_key(|&i| blame.lines[i].text.len());
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+    let shown = Arc::clone(blame);
+    let list = uniform_list("blame", blame.lines.len(), move |range, _, cx| range.map(|i| row(&shown, i, current, now, theme, &pick, cx)).collect())
+        .with_width_from_item(widest)
+        .with_horizontal_sizing_behavior(ListHorizontalSizingBehavior::Unconstrained)
+        .size_full()
+        .track_scroll(scroll);
+    let handle = scroll.0.borrow().base_handle.clone();
+    div().relative().size_full().child(list).child(parts::scrollbar("blame-bar", &handle, theme)).into_any_element()
+}
 
-    let visuals = ui.visuals();
-    let text_color = visuals.text_color();
-    let weak_color = visuals.weak_text_color();
-    let rule = visuals.widgets.noninteractive.bg_stroke.color;
-    let hover = visuals.widgets.hovered.weak_bg_fill;
-    let palette = Palette::of(visuals);
-    let tint = palette.diff_added_bg;
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
-    let mut clicked = None;
-
-    ui.spacing_mut().item_spacing.y = 0.0;
-    ScrollArea::both().auto_shrink(false).id_salt(id_salt).show_rows(ui, row_height, blame.lines.len(), |ui, range| {
-        let width = content_width.max(ui.available_width());
-        ui.set_min_width(width);
-        for i in range {
-            let line = &blame.lines[i];
-            let commit = &blame.commits[line.commit];
-            let (rect, _) = ui.allocate_exact_size(Vec2::new(width, row_height), Sense::hover());
-            let painter = ui.painter_at(rect);
-            let left = rect.left();
-            let cy = rect.center().y;
-            if Some(commit.id) == current {
-                painter.rect_filled(rect, CornerRadius::ZERO, tint);
-            }
-            // The commit column, written once per run of lines from the same commit.
-            let gutter_rect = Rect::from_min_size(rect.min, Vec2::new(gutter, row_height));
-            let response = ui.interact(gutter_rect, ui.scope_id().with(("blame_gutter", i)), Sense::click());
-            if response.hovered() {
-                painter.rect_filled(gutter_rect, CornerRadius::ZERO, hover);
-            }
-            let first = i == 0 || blame.lines[i - 1].commit != line.commit;
-            if first {
-                if i > 0 {
-                    painter.line_segment([rect.left_top(), Pos2::new(rect.right(), rect.top())], Stroke::new(1.0, rule));
-                }
-                painter.text(Pos2::new(left + 4.0, cy), Align2::LEFT_CENTER, commit.id.to_hex_with_len(8).to_string(), mono.clone(), weak_color);
-                let author_rect = Rect::from_x_y_ranges(left + hash_w..=left + hash_w + author_w - 6.0, rect.y_range());
-                painter.with_clip_rect(author_rect).text(Pos2::new(left + hash_w, cy), Align2::LEFT_CENTER, &commit.author, small.clone(), text_color);
-                painter.text(
-                    Pos2::new(left + hash_w + author_w, cy),
-                    Align2::LEFT_CENTER,
-                    branches::relative_age(now, commit.time),
-                    small.clone(),
-                    weak_color,
-                );
-            }
-            let response = response.on_hover_text(format!(
-                "{} {}\n{} · {}\nClick to show this commit",
-                commit.id.to_hex_with_len(8),
-                commit.summary,
-                commit.author,
-                git::format_time(commit.time, commit.offset)
-            ));
-            if response.clicked() {
-                clicked = Some(commit.id);
-            }
-            painter.text(Pos2::new(left + gutter + number_width, cy), Align2::RIGHT_CENTER, (i + 1).to_string(), mono.clone(), weak_color);
-            code_view::paint_line(&painter, Pos2::new(left + text_x, cy), &line.text, blame.lang, line.state, &mono, text_color, palette);
-        }
-    });
-    clicked
+fn row(blame: &Blame, i: usize, current: ObjectId, now: i64, theme: &'static Theme, pick: &OnPick, cx: &App) -> gpui::Div {
+    let width = |width: f32| pt(look::for_code(width, cx));
+    let line = &blame.lines[i];
+    let commit = &blame.commits[line.commit];
+    let (weak, hover) = (color(theme.weak), color(theme.hover));
+    // The commit is written once per run of its lines, below a rule.
+    let first = i == 0 || blame.lines[i - 1].commit != line.commit;
+    let hash = commit.id.to_hex_with_len(8).to_string();
+    let when = git::format_time(commit.time, commit.offset);
+    let tip = format!("{hash} {}\n{} · {when}\nClick to show this commit", commit.summary, commit.author);
+    let (id, pick) = (commit.id, Rc::clone(pick));
+    let gutter = div()
+        .id(i)
+        .debug_selector(|| format!("blame-{i}"))
+        .flex()
+        .flex_shrink_0()
+        .items_center()
+        .w(width(248.0))
+        .h_full()
+        .pl_2()
+        .cursor_pointer()
+        .hover(move |el| el.bg(hover))
+        .tooltip(parts::tip(tip))
+        .on_click(move |_: &ClickEvent, window, cx| pick(id, window, cx))
+        .when(first, |el| {
+            el.child(div().w(width(70.0)).flex_shrink_0().text_color(weak).child(hash))
+                .child(div().w(width(112.0)).flex_shrink_0().pr_2().truncate().child(commit.author.clone()))
+                .child(div().text_color(weak).child(branches::relative_age(now, commit.time)))
+        });
+    div()
+        .flex()
+        .items_center()
+        .min_w_full()
+        .h(width(ROW))
+        .whitespace_nowrap()
+        .font(look::code_font(cx))
+        .text_size(look::code_size(cx))
+        .when(commit.id == current, |el| el.bg(alpha(theme.palette.diff_added_bg)))
+        .when(first && i > 0, |el| el.border_t_1().border_color(color(theme.line)))
+        .child(gutter)
+        .child(div().w(width(48.0)).flex_shrink_0().text_right().text_color(weak).child((i + 1).to_string()))
+        .child(div().pl_4().pr_4().child(parts::code_line(&line.text, blame.lang, line.state, theme)))
 }

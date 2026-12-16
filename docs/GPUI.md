@@ -1,14 +1,13 @@
-# GPUI experiment
+# The move from egui to GPUI
 
-Branch `experiment/gpui`, 2026-12-15. A second front end in `gpui/`, beside
-the egui app, to find out what a move to GPUI costs and gives. The egui app
-works as before, but for two faults in `src/remote.rs` found here (below);
-some of its code moved to new files, so that the rest can be shared
-(`actions.rs`, `presets.rs`, `dock.rs`, `key_input.rs`).
-
-```sh
-cargo run --release --manifest-path gpui/Cargo.toml -- /path/to/some/repo
-```
+DoGit's window was drawn with egui (`eframe`) up to step 28. A second front
+end on [GPUI](https://www.gpui.rs/) grew beside it on the branch
+`experiment/gpui` from 2026-12-15, first to find out what a move costs and
+gives; on 2026-12-16 it took the egui app's place (step 29 in
+[STEPS.md](STEPS.md), which also has the table of files). This is the record:
+what it does and where it differs from the egui app, what was measured, and
+what was learned about GPUI. The last state with both apps is the commit
+`0a07175`; there this front end is in `gpui/`.
 
 ## What is there
 
@@ -114,13 +113,11 @@ cargo run --release --manifest-path gpui/Cargo.toml -- /path/to/some/repo
 - Single instance: a later launch hands its repository to the running copy,
   which comes forward and opens it (not during a fetch, pull or push, and not
   if it is open already). For a folder without a repository, the repository
-  window opens and says so. **The two apps do not answer each other**: this
-  one has its `instance.txt` in the folder `gpui/` of the settings, so both
-  can run side by side while they are compared. A full move would drop that.
+  window opens and says so.
 - Start at sign-in, hidden in the menu bar or tray (`--hidden`): "Open at
   login" (macOS) or "Start with Windows" in the settings menu, as in the egui
-  app and with a system entry of its own (`io.github.doolooper.dogit-gpui`),
-  or each app would point the other's at itself when it starts.
+  app and with the same system entry, which DoGit points at itself when it
+  starts.
 - On macOS the toolbar is the title bar, as in the egui app: it starts after
   the close, minimise and zoom buttons, which stay in its middle at every
   zoom, its empty part moves the window, and a double click there does what
@@ -131,52 +128,14 @@ cargo run --release --manifest-path gpui/Cargo.toml -- /path/to/some/repo
   in the folder trees Right opens a folder or goes into it, and Left closes
   it or goes to the folder around. Panels that resize; scrollbars.
 
-`gpui/` is a crate of its own, so its dependencies and lock file stay out of
-the app's. It compiles twenty-eight UI-free modules straight from `src/` with
-`#[path]`: `actions`, `autostart`, `badges`, `branches`, `commit_ops`, `config`,
-`conflicts`, `diff`, `errlog`, `file_history`, `file_tree`, `fuzzy`, `git`, `graph`, `highlight`, `instance`,
-`key_names`, `nav`, `palette`, `presets`, `remote`, `repos`, `search`, `shortcuts`, `stash`, `tray`, `watch`, `worktree`.
-
-Both apps keep the list of repositories in the same `repos.txt`. This one
-reads it again before each change; the egui app only reads it at start, so if
-both run, what the egui app writes last wins.
-
-| File | Purpose |
-|---|---|
-| `gpui/src/main.rs` | The shared modules and the window |
-| `gpui/src/keys.rs` | The shortcuts, those of the config and the fixed ones, as GPUI's bindings; the menu bar |
-| `gpui/src/icons.rs` | The icons (`gpui/assets/icons/`, Phosphor outlines) and reading them; the signs of ⌘ and the other modifiers, for `shortcuts.rs` |
-| `gpui/src/look.rs` | Zoom, code size and the fonts in use; `pt` for every size of an element |
-| `gpui/src/fonts.rs` | Finding the fonts of the config, and the name in a font file |
-| `gpui/src/view.rs` | The window: toolbar, History mode, search, background jobs; UI tests |
-| `gpui/src/repo_picker.rs` | The repository window |
-| `gpui/src/branch_picker.rs` | The branch window |
-| `gpui/src/remote_view.rs` | Fetch, pull and push in the toolbar |
-| `gpui/src/picker.rs` | What those two share: rows, list height, footer |
-| `gpui/src/changes.rs` | The Changes mode |
-| `gpui/src/changes/resolve.rs` | Its conflicts box, Resolve menu and Abort question |
-| `gpui/src/files.rs` | The changed files of a commit or a stash as a folder tree: rows, closed folders, the cursor |
-| `gpui/src/stashes.rs` | The Stashes mode and its dialogs |
-| `gpui/src/diff_view.rs` | The diff panel, used by all modes |
-| `gpui/src/blame_view.rs` | The lines of a blame, in the same panel |
-| `gpui/src/file_menu.rs` | The right-click menu of a file |
-| `gpui/src/commit_menu.rs` | The right-click menu of a commit and its dialogs |
-| `gpui/src/edit.rs` | A text field's text: cursor, selection, undo, input method offsets (UI-free) |
-| `gpui/src/field.rs` | The text field, one line or several |
-| `gpui/src/parts.rs` | A row's graph, badges, marked and highlighted text, text that is cut off, icons, buttons, dialogs, menus, tooltips, resize strips, the scrollbar |
-| `gpui/src/closing.rs` | What closing the window does: the question, hiding and showing; the tray's icon as pixels |
-| `gpui/src/title_bar.rs` | Where the macOS window buttons go in the toolbar, and the room for them (UI-free) |
-| `gpui/src/settings.rs` | The config: applying it, and the settings menu |
-| `gpui/src/shortcut_list.rs` | The Keyboard shortcuts window |
-| `gpui/src/theme.rs` | The presets of `palette.rs` for GPUI, the accent, and which are shown; contrast tests |
-
 ## Measured
 
 macOS 27.3, M1 Pro, **Low Power Mode on**, `gpui` 0.3.0 against the egui app
 at step 28. Same release profile, four runs each, taking turns; ranges are
 lowest to highest. "Large" is a generated repository of 249,989 commits,
-"small" is this one (55 commits). Memory, start and CPU are from before the
-Stashes mode and everything added after it; the binary is with all of it.
+"small" is this one (55 commits). Memory, start and CPU of GPUI are here from
+before the Stashes mode and everything added after it; for the finished app
+see below. The binary is with all of it.
 
 | | GPUI | egui |
 |---|---|---|
@@ -193,9 +152,23 @@ Stashes mode and everything added after it; the binary is with all of it.
 | CPU time while idle | none | none |
 | Crates, macOS / Windows / Linux | 355 / 335 / 506 | 259 / 247 / 333 |
 
-Read the first rows with care: **the GPUI build has only part of the
-features**, so its binary, memory and CPU time will grow. The bare windows
-are the fair size comparison: GPUI itself costs about 0.46 MB more.
+The finished app, in egui's place (step 29; Low Power Mode off, so not to be
+compared with the times above), on this repository and a generated one of
+249,995 commits after `git gc`:
+
+| | Small | Large |
+|---|---|---|
+| Binary, macOS | 7,550,608 bytes | |
+| Memory | 71–73 MB | 182–200 MB |
+| Launch to window on screen | 275–305 ms (first run 888) | 269–298 ms |
+| Launch to history ready (one run) | | 731 ms |
+| CPU time, first 5 s | 0.26–0.28 s | 1.71–1.73 s |
+
+The build from before took as much CPU and 173–191 MB there, so the change of
+place cost nothing that can be told from the spread. The icon in the Dock,
+which the egui app had and this one had not, is the 16,528 bytes more. Without
+`git gc`, as `git fast-import` leaves it, the large repository takes 7 s of
+CPU: the time goes into git's deltas.
 
 Search, text fields, Changes and committing added 315,600 bytes to the GPUI
 build (from 6,098,928), the Stashes mode 116,144, resolving conflicts 49,712,
@@ -211,8 +184,6 @@ four new crates on macOS (`tray-icon`, `muda`, `dpi`, `keyboard-types`); they
 cost the egui app 171,840 (steps 12 and 13). Start at sign-in added 16,560,
 and the toolbar in the title bar with the closing from full screen 16,592.
 The file tree of a commit added 33,184.
-The GPUI build is now the larger one, with
-fewer features.
 
 Fonts from the config, on this repository, five runs each: the window is on
 screen after 314–365 ms with two of them and 327–355 ms with a name that is
@@ -277,7 +248,9 @@ right after a build, used 0.1–0.3 s in four seconds, not looked into.
   feature macOS compiles the shaders at start, so plain Xcode is enough.
 - **UI tests without a screen.** GPUI's `test-support` draws the window in a
   unit test and simulates clicks, keys, wheel and drags. The egui app has
-  nothing like it. Run them with `cargo test` in `gpui/`.
+  nothing like it. Run them with `cargo test`, not with `--release`: what they
+  find elements by (`debug_selector`) is in debug builds only, and 27 of them
+  fail without it.
 - **Pictures without a screen.** On macOS the same tests can draw with the
   real fonts and GPU into PNG files, in both themes:
   `DOGIT_TEST_REPO=<repo> DOGIT_SHOTS=<folder> cargo test draw_screens -- --ignored`.
@@ -396,8 +369,8 @@ the keyring and notifications as features, and one version of each crate.
 
 ## CI
 
-`ci.yml` has a job for `gpui/` on Windows, Linux and macOS: the tests, clippy
-and the binary size, with warnings as errors. Linux needs
+`ci.yml` runs the tests, clippy and the binary size on Windows, Linux and
+macOS, with warnings as errors. Linux needs
 `libxkbcommon-x11-dev`, `libxcb1-dev` and `libfontconfig-dev` on top of the
 egui app's packages. The first runs found one fault in the app, a call that
 GPUI has on macOS only (placing the window buttons), and two in the tests:
@@ -422,8 +395,7 @@ helpers that only macOS uses, and `\\?\` paths in a list of repositories.
 - The shortcuts with a real keyboard, above all symbols on layouts other than
   US: the tests send the keys as GPUI would name them.
 
-## What a full move still needs
+## Left to do
 
-1. Try it by hand on Windows and Linux.
-2. A decision on one DoGit: the two apps now have an `instance.txt` and a
-   sign-in entry each.
+1. Try it by hand on Windows and Linux, before a release.
+2. For a Linux release: packed relocations (above).

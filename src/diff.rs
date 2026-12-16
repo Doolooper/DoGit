@@ -1,7 +1,7 @@
 //! Changed files of a commit and line diffs of single files.
 //!
 //! Like `git.rs` and `graph.rs`, this module has no UI code: it produces plain
-//! data (`FileChange`, `FileDiff`) for any front end to draw.
+//! data (`FileChange`, `FileDiff`) for the views to draw.
 
 use anyhow::{Context, Result};
 use gix::ObjectId;

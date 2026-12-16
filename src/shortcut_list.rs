@@ -15,7 +15,7 @@ use crate::theme::{Theme, color};
 /// How far an arrow key scrolls.
 const LINE: f32 = 40.0;
 
-/// What the config cannot change. Not the egui app's: Tab is for the history only.
+/// What the config cannot change.
 fn fixed() -> Vec<(&'static str, String)> {
     vec![
         ("Previous / next row", "Up / Down".into()),

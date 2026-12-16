@@ -1,465 +1,459 @@
-//! The branch window (Ctrl+B): branches and tags as a tree by `/`, fuzzy
+//! The branch window (Cmd/Ctrl+B): branches and tags as a tree by `/`, fuzzy
 //! search, checkout and "show in history". The lists and checkout logic are
-//! in `branches.rs`; this file only draws and handles input.
+//! in `branches.rs`.
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
-use eframe::egui::{self, Align2, CornerRadius, FontId, Pos2, Rect, ScrollArea, Sense, Vec2};
 use gix::ObjectId;
+use gpui::{ClickEvent, Context, Entity, EventEmitter, Focusable, MouseDownEvent, ScrollStrategy, UniformListScrollHandle, Window, div, prelude::*, uniform_list};
 
-use crate::app::{Job, JobState};
 use crate::branches::{self, Catalog, Checkout, Row};
+use crate::changes::Changes;
+use crate::field::{Changed, Field};
 use crate::git::RepoData;
-use crate::picker;
-use crate::shortcuts::cmd;
+use crate::keys::{Cancel, Collapse, Confirm, Down, Expand, First, Last, PageDown, PageUp, ShowInHistory, Up};
+use crate::look::pt;
+use crate::nav;
+use crate::parts;
+use crate::picker::{self, ROW};
+use crate::shortcuts;
+use crate::theme::{Theme, color};
 
-pub enum BranchEvent {
-    /// A checkout finished: reload history and status.
+pub enum PickerEvent {
+    /// The window closed; the keyboard is free.
+    Closed,
+    /// A checkout finished: HEAD moved.
     CheckedOut,
     /// Select this commit in the history.
     Show(ObjectId),
 }
 
-/// Identifies a row across rebuilds of the row list.
-#[derive(Clone, PartialEq)]
+/// A row that stays the same row when the list is built again.
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum Pick {
     Folder(String),
     Ref(usize, usize),
 }
 
-#[derive(Default)]
 pub struct BranchPicker {
-    open: bool,
-    repo_path: PathBuf,
-    catalog: Option<Catalog>,
-    query: String,
-    /// Expanded folders, kept per repository while the app runs.
+    search: Entity<Field>,
+    /// Open folders, kept per repository while the app runs.
     expanded: HashMap<PathBuf, HashSet<String>>,
-    /// Rows for the current query and expanded set; rebuilt when either changes.
+    scroll: UniformListScrollHandle,
+    /// `None` while the window is closed.
+    open: Option<Opened>,
+}
+
+struct Opened {
+    repo: PathBuf,
+    /// The working copy, for one git command at a time; none in a bare repository.
+    changes: Option<Entity<Changes>>,
+    catalog: Catalog,
+    /// For the search text and the open folders.
     rows: Vec<Row>,
-    rows_for: Option<(String, u64)>,
-    expanded_version: u64,
     pick: Option<Pick>,
-    /// Bring the selection into view on the next frame.
-    reveal: bool,
-    scroll_offset: f32,
-    /// A tag checkout waiting for a second Enter.
+    /// A tag whose checkout waits for a second Enter.
     confirm: Option<(usize, usize)>,
-    job: Option<Job<(), ()>>,
+    busy: bool,
     error: Option<String>,
     now: i64,
 }
 
-impl BranchPicker {
-    pub fn is_open(&self) -> bool {
-        self.open
-    }
-
-    /// Open the window for the loaded repository, with the current branch selected.
-    pub fn open(&mut self, repo: &RepoData) {
-        let catalog = Catalog::new(repo);
-        let expanded = self.expanded.entry(repo.path.clone()).or_insert_with(|| catalog.default_expanded());
-        self.pick = catalog.head().map(|(s, i)| {
-            expanded.extend(catalog.ancestor_keys(s, i));
-            Pick::Ref(s, i)
-        });
-        self.repo_path = repo.path.clone();
-        self.catalog = Some(catalog);
-        self.query.clear();
-        self.rows_for = None;
-        self.expanded_version += 1;
-        self.reveal = true;
-        self.confirm = None;
-        self.job = None;
-        self.error = None;
-        self.now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
-        self.open = true;
-    }
-
-    /// Open the window with the ref named `full` (as git knows it) selected and its folders expanded.
-    pub fn open_at(&mut self, repo: &RepoData, full: &str) {
-        self.open(repo);
-        let Some(catalog) = &self.catalog else {
-            return;
-        };
-        let found = catalog
-            .sections
-            .iter()
-            .enumerate()
-            .find_map(|(s, section)| section.refs.iter().position(|r| r.full == full).map(|i| (s, i)));
-        if let Some((s, i)) = found {
-            let keys = catalog.ancestor_keys(s, i);
-            self.expanded.entry(self.repo_path.clone()).or_default().extend(keys);
-            self.expanded_version += 1;
-            self.pick = Some(Pick::Ref(s, i));
-            self.reveal = true;
-        }
-    }
-
-    pub fn close(&mut self) {
-        self.open = false;
-        self.catalog = None;
-        self.rows.clear();
-        self.rows_for = None;
-    }
-
-    /// `shortcut` is the key that opens this window, shown in its corner.
-    pub fn show(&mut self, ctx: &egui::Context, shortcut: Option<String>) -> Option<BranchEvent> {
-        if !self.open {
-            return None;
-        }
-        let row_height = picker::row_height(ctx);
-        // A running checkout: wait for it, ignore input.
-        if let Some(job) = &mut self.job {
-            job.poll(ctx);
-            match &job.state {
-                JobState::Running(_) => {}
-                JobState::Done(()) => {
-                    self.close();
-                    return Some(BranchEvent::CheckedOut);
-                }
-                JobState::Failed(err) => {
-                    self.error = Some(err.clone());
-                    self.job = None;
-                }
-            }
-        }
-        let busy = self.job.is_some();
-
-        self.refresh_rows();
-        let page = (picker::list_height(ctx) / row_height) as i32 - 1;
-        let keys = if busy { picker::Keys::default() } else { picker::take_keys(ctx, self.query.is_empty(), page) };
-        let mut event = None;
-        let mut close = false;
-
-        // Keyboard: move, fold, act.
-        let selected = self.selected_index();
-        let moved = picker::move_selection(selected.unwrap_or(0), self.rows.len(), &keys, |i| !matches!(self.rows[i], Row::Header { .. }));
-        if keys.step != 0 || keys.home || keys.end || selected.is_none() {
-            self.select_row(moved);
-        }
-        if keys.left || keys.right {
-            self.fold_selected(keys.right);
-        }
-        if keys.enter {
-            event = self.activate();
-        }
-        if keys.ctrl_enter {
-            event = self.show_selected();
-        }
-        if keys.escape {
-            if self.query.is_empty() {
-                close = true;
-            } else {
-                self.query.clear();
-            }
-        }
-
-        let modal = egui::Modal::new(egui::Id::unique("branch_picker")).show(ctx, |ui| {
-            ui.set_width(picker::WIDTH);
-            ui.horizontal(|ui| {
-                ui.heading("Switch branch");
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if let Some(key) = &shortcut {
-                        ui.weak(key);
-                    }
-                });
-            });
-            ui.add_space(4.0);
-            let search = ui.add_enabled(
-                !busy,
-                egui::TextEdit::singleline(&mut self.query).hint_text(format!("{} Search branches and tags", crate::icons::SEARCH)).desired_width(f32::INFINITY),
-            );
-            if !busy {
-                search.request_focus();
-            }
-            ui.add_space(6.0);
-            self.refresh_rows();
-            if let Some(e) = self.list(ui) {
-                event = Some(e);
-            }
-            self.footer(ui, busy);
-        });
-        if modal.backdrop_response.clicked() && !busy {
-            close = true;
-        }
-        if matches!(event, Some(BranchEvent::Show(_))) || close {
-            self.close();
-        }
-        event
-    }
-
-    fn refresh_rows(&mut self) {
-        let key = (self.query.clone(), self.expanded_version);
-        if self.rows_for.as_ref() == Some(&key) {
-            return;
-        }
-        let Some(catalog) = &self.catalog else {
-            return;
-        };
-        let query_changed = self.rows_for.as_ref().is_none_or(|(q, _)| *q != self.query);
-        self.rows = if self.query.trim().is_empty() {
-            catalog.tree_rows(self.expanded.get(&self.repo_path).unwrap_or(&HashSet::new()))
-        } else {
-            catalog.search_rows(&self.query)
-        };
-        self.rows_for = Some(key);
-        // A new search selects its best match.
-        if query_changed && !self.query.trim().is_empty() {
-            self.pick = None;
-            self.reveal = true;
-        }
-        if self.selected_index().is_none() {
-            let first = self.rows.iter().position(|r| !matches!(r, Row::Header { .. }));
-            if let Some(i) = first {
-                self.select_row(i);
-            }
-        }
-    }
-
-    fn selected_index(&self) -> Option<usize> {
+impl Opened {
+    fn selected(&self) -> Option<usize> {
         let pick = self.pick.as_ref()?;
-        self.rows.iter().position(|row| match (row, pick) {
-            (Row::Folder { key, .. }, Pick::Folder(k)) => key == k,
-            (Row::Ref { section, index, .. }, Pick::Ref(s, i)) => section == s && index == i,
-            _ => false,
-        })
+        (0..self.rows.len()).find(|&i| pick_of(&self.rows, i).as_ref() == Some(pick))
+    }
+}
+
+fn pick_of(rows: &[Row], i: usize) -> Option<Pick> {
+    match rows.get(i)? {
+        Row::Header { .. } => None,
+        Row::Folder { key, .. } => Some(Pick::Folder(key.clone())),
+        Row::Ref { section, index, .. } => Some(Pick::Ref(*section, *index)),
+    }
+}
+
+fn step(rows: &[Row], at: Option<usize>, by: isize) -> Option<usize> {
+    nav::step_over(at, rows.len(), by, |i| !matches!(rows[i], Row::Header { .. }))
+}
+
+impl EventEmitter<PickerEvent> for BranchPicker {}
+
+impl BranchPicker {
+    pub fn new(cx: &mut Context<Self>) -> Self {
+        let search = cx.new(|cx| Field::new("Search branches and tags", false, cx));
+        cx.subscribe(&search, |this, _, _: &Changed, cx| this.searched(cx)).detach();
+        Self { search, expanded: HashMap::new(), scroll: UniformListScrollHandle::new(), open: None }
     }
 
-    fn select_row(&mut self, i: usize) {
-        let pick = match self.rows.get(i) {
-            Some(Row::Folder { key, .. }) => Some(Pick::Folder(key.clone())),
-            Some(Row::Ref { section, index, .. }) => Some(Pick::Ref(*section, *index)),
-            _ => None,
+    pub fn is_open(&self) -> bool {
+        self.open.is_some()
+    }
+
+    /// Open the window on the branches of `repo`, at the ref `at` (its full
+    /// name) or at the current branch.
+    pub fn open(&mut self, repo: &RepoData, changes: Option<Entity<Changes>>, at: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
+        let catalog = Catalog::new(repo);
+        let named = at.and_then(|name| {
+            let mut sections = catalog.sections.iter().enumerate();
+            sections.find_map(|(s, section)| section.refs.iter().position(|r| r.full == name).map(|i| (s, i)))
+        });
+        let start = named.or_else(|| catalog.head());
+        let expanded = self.expanded.entry(repo.path.clone()).or_insert_with(|| catalog.default_expanded());
+        if let Some((section, index)) = start {
+            expanded.extend(catalog.ancestor_keys(section, index));
+        }
+        self.open = Some(Opened {
+            repo: repo.path.clone(),
+            changes,
+            catalog,
+            rows: Vec::new(),
+            pick: start.map(|(section, index)| Pick::Ref(section, index)),
+            confirm: None,
+            busy: false,
+            error: None,
+            now: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64),
+        });
+        self.search.update(cx, |search, cx| {
+            search.clear(cx);
+            search.take_focus(window, cx);
+        });
+        self.arrange(cx);
+        self.reveal(ScrollStrategy::Center);
+        cx.notify();
+    }
+
+    pub fn close(&mut self, cx: &mut Context<Self>) {
+        if self.open.take().is_some() {
+            cx.emit(PickerEvent::Closed);
+            cx.notify();
+        }
+    }
+
+    /// Build the rows again; a selected row that is gone gives way to the first one.
+    fn arrange(&mut self, cx: &mut Context<Self>) {
+        let Some(open) = &mut self.open else { return };
+        let query = self.search.read(cx).text();
+        open.rows = if query.trim().is_empty() {
+            open.catalog.tree_rows(self.expanded.get(&open.repo).unwrap_or(&HashSet::new()))
+        } else {
+            open.catalog.search_rows(query)
         };
-        if pick != self.pick {
-            self.confirm = None;
-            self.error = None;
+        if open.selected().is_none() {
+            open.pick = step(&open.rows, None, 0).and_then(|i| pick_of(&open.rows, i));
         }
-        self.pick = pick;
-        self.reveal = true;
+        cx.notify();
     }
 
-    fn set_expanded(&mut self, key: &str, open: bool) {
-        let set = self.expanded.entry(self.repo_path.clone()).or_default();
-        let changed = if open { set.insert(key.to_string()) } else { set.remove(key) };
-        if changed {
-            self.expanded_version += 1;
+    /// The search text changed: select its best match.
+    fn searched(&mut self, cx: &mut Context<Self>) {
+        let Some(open) = &mut self.open else { return };
+        if !self.search.read(cx).text().trim().is_empty() {
+            open.pick = None;
+        }
+        open.confirm = None;
+        open.error = None;
+        self.arrange(cx);
+        self.reveal(ScrollStrategy::Nearest);
+        // The best match is the first row, below its header.
+        if self.open.as_ref().and_then(Opened::selected) == Some(1) {
+            self.scroll.scroll_to_item(0, ScrollStrategy::Top);
         }
     }
 
-    /// Left/Right on a folder: collapse/expand. Left on a branch jumps to its folder.
-    fn fold_selected(&mut self, open: bool) {
-        let Some(i) = self.selected_index() else {
+    fn reveal(&self, strategy: ScrollStrategy) {
+        if let Some(row) = self.open.as_ref().and_then(Opened::selected) {
+            self.scroll.scroll_to_item(row, strategy);
+        }
+    }
+
+    fn select(&mut self, row: usize, cx: &mut Context<Self>) {
+        let Some(open) = &mut self.open else { return };
+        let pick = pick_of(&open.rows, row);
+        if pick.is_none() || open.busy {
             return;
-        };
-        match self.rows[i].clone() {
-            Row::Folder { key, expanded, .. } => {
-                if expanded != open {
-                    self.set_expanded(&key, open);
-                } else if !open {
-                    self.select_parent_folder(i);
+        }
+        if pick != open.pick {
+            open.confirm = None;
+            open.error = None;
+        }
+        open.pick = pick;
+        self.reveal(ScrollStrategy::Nearest);
+        cx.notify();
+    }
+
+    fn step(&mut self, by: isize, cx: &mut Context<Self>) {
+        if let Some(open) = &self.open
+            && let Some(row) = step(&open.rows, open.selected(), by)
+        {
+            self.select(row, cx);
+        }
+    }
+
+    fn set_expanded(&mut self, key: &str, expand: bool, cx: &mut Context<Self>) {
+        let Some(open) = &self.open else { return };
+        let expanded = self.expanded.entry(open.repo.clone()).or_default();
+        if expand { expanded.insert(key.to_string()) } else { expanded.remove(key) };
+        self.arrange(cx);
+    }
+
+    /// Right opens a folder. Left closes it, or goes to the folder a row is in.
+    fn fold(&mut self, expand: bool, cx: &mut Context<Self>) {
+        let Some(open) = &self.open else { return };
+        let Some(row) = open.selected() else { return };
+        match &open.rows[row] {
+            Row::Folder { key, expanded, .. } if *expanded != expand => {
+                let key = key.clone();
+                self.set_expanded(&key, expand, cx);
+            }
+            _ if !expand => {
+                if let Some(parent) = branches::parent(&open.rows, row) {
+                    self.select(parent, cx);
                 }
             }
-            Row::Ref { .. } if !open => self.select_parent_folder(i),
             _ => {}
         }
     }
 
-    fn select_parent_folder(&mut self, i: usize) {
-        if let Some(parent) = branches::parent(&self.rows, i) {
-            self.select_row(parent);
-        }
-    }
-
-    /// Enter / double-click: toggle a folder or check out a ref.
-    fn activate(&mut self) -> Option<BranchEvent> {
-        let i = self.selected_index()?;
-        match self.rows[i].clone() {
+    /// Enter: open or close the folder, or check out the branch or tag.
+    fn activate(&mut self, cx: &mut Context<Self>) {
+        let Some(open) = &self.open else { return };
+        let Some(row) = open.selected() else { return };
+        match &open.rows[row] {
             Row::Folder { key, expanded, .. } => {
-                self.set_expanded(&key, !expanded);
-                None
+                let (key, expand) = (key.clone(), !expanded);
+                self.set_expanded(&key, expand, cx);
             }
-            Row::Ref { section, index, .. } => {
-                self.checkout(section, index);
-                None
-            }
-            Row::Header { .. } => None,
+            Row::Ref { section, index, .. } => self.checkout(*section, *index, cx),
+            Row::Header { .. } => {}
         }
     }
 
-    fn checkout(&mut self, section: usize, index: usize) {
-        let Some(catalog) = &self.catalog else {
-            return;
-        };
-        let plan = catalog.checkout_plan(section, index);
-        if plan == Checkout::AlreadyThere {
+    fn checkout(&mut self, section: usize, index: usize, cx: &mut Context<Self>) {
+        let Some(open) = &mut self.open else { return };
+        let plan = open.catalog.checkout_plan(section, index);
+        if open.busy || plan == Checkout::AlreadyThere {
             return;
         }
-        if plan.needs_confirmation() && self.confirm != Some((section, index)) {
-            self.confirm = Some((section, index));
+        cx.notify();
+        if plan.needs_confirmation() && open.confirm != Some((section, index)) {
+            open.confirm = Some((section, index));
             return;
         }
-        self.confirm = None;
-        self.error = None;
-        let repo = self.repo_path.clone();
-        self.job = Some(Job::spawn((), move || branches::checkout(&repo, &plan)));
-    }
-
-    fn show_selected(&mut self) -> Option<BranchEvent> {
-        let i = self.selected_index()?;
-        let Row::Ref { section, index, .. } = self.rows[i] else {
-            return None;
-        };
-        self.catalog.as_ref()?.get(section, index).target.map(BranchEvent::Show)
-    }
-
-    fn list(&mut self, ui: &mut egui::Ui) -> Option<BranchEvent> {
-        let row_height = picker::row_height(ui.ctx());
-        let height = picker::list_height(ui.ctx());
-        if self.rows.is_empty() {
-            ui.allocate_ui(Vec2::new(ui.available_width(), height), |ui| {
-                ui.set_min_height(height);
-                ui.weak(if self.query.trim().is_empty() { "This repository has no branches." } else { "No branch matches." });
-            });
-            return None;
+        open.confirm = None;
+        let changes = open.changes.clone();
+        if changes.as_ref().is_some_and(|changes| !changes.update(cx, |changes, cx| changes.hold(cx))) {
+            open.error = Some("Another git command is running.".into());
+            return;
         }
-        let selected = self.selected_index();
-        let mut scroll = ScrollArea::vertical().auto_shrink([false, false]).min_scrolled_height(height).max_height(height);
-        if self.reveal {
-            self.reveal = false;
-            if let Some(offset) = selected.and_then(|i| crate::nav::scroll_into_view(i, row_height, self.scroll_offset, height)) {
-                scroll = scroll.vertical_scroll_offset(offset);
+        open.error = None;
+        open.busy = true;
+        let repo = open.repo.clone();
+        let job = cx.background_spawn(async move { branches::checkout(&repo, &plan) });
+        cx.spawn(async move |this, cx| {
+            let result = job.await;
+            if let Some(changes) = changes {
+                changes.update(cx, |changes, cx| changes.release(cx));
             }
-        }
-
-        let mut clicked = None;
-        let mut double_clicked = None;
-        let mut button = None;
-        let catalog = self.catalog.as_ref()?;
-        let font = FontId::proportional(14.0);
-        let visuals = ui.visuals().clone();
-        let now = self.now;
-
-        let output = scroll.show_rows(ui, row_height, self.rows.len(), |ui, range| {
-            ui.spacing_mut().item_spacing.y = 0.0;
-            for i in range {
-                let row = &self.rows[i];
-                let (rect, response) = ui.allocate_exact_size(Vec2::new(ui.available_width(), row_height), Sense::click());
-                let painter = ui.painter_at(rect);
-                let cy = rect.center().y;
-                let is_selected = selected == Some(i);
-                if !matches!(row, Row::Header { .. }) {
-                    if is_selected {
-                        painter.rect_filled(rect, CornerRadius::same(3), visuals.selection.bg_fill);
-                    } else if response.hovered() {
-                        painter.rect_filled(rect, CornerRadius::same(3), visuals.widgets.hovered.weak_bg_fill);
+            this.update(cx, |this, cx| {
+                match result {
+                    Ok(()) => {
+                        this.close(cx);
+                        cx.emit(PickerEvent::CheckedOut);
                     }
-                    if response.clicked() {
-                        clicked = Some(i);
-                    }
-                    if response.double_clicked() {
-                        double_clicked = Some(i);
-                    }
-                }
-                match row {
-                    Row::Header { section } => {
-                        painter.text(
-                            Pos2::new(rect.left() + 4.0, rect.bottom() - 6.0),
-                            Align2::LEFT_BOTTOM,
-                            catalog.sections[*section].title.to_uppercase(),
-                            FontId::proportional(11.5),
-                            visuals.weak_text_color(),
-                        );
-                    }
-                    Row::Folder { name, depth, count, expanded, .. } => {
-                        let x = rect.left() + 8.0 + *depth as f32 * 16.0;
-                        picker::paint_arrow(&painter, Pos2::new(x + 5.0, cy), 8.0, *expanded, visuals.weak_text_color());
-                        painter.text(Pos2::new(x + 16.0, cy), Align2::LEFT_CENTER, format!("{name}/"), font.clone(), visuals.text_color());
-                        painter.text(
-                            Pos2::new(rect.right() - 10.0, cy),
-                            Align2::RIGHT_CENTER,
-                            count.to_string(),
-                            FontId::proportional(12.0),
-                            visuals.weak_text_color(),
-                        );
-                    }
-                    Row::Ref { section, index, depth, label, highlight } => {
-                        let r = catalog.get(*section, *index);
-                        let x = rect.left() + 8.0 + *depth as f32 * 16.0 + 16.0;
-                        let color = if r.is_head { visuals.strong_text_color() } else { visuals.text_color() };
-                        let job = picker::highlighted(label, highlight, &font, color, visuals.strong_text_color());
-                        let galley = painter.layout_job(job);
-                        let right_space = if is_selected { 170.0 } else { 70.0 };
-                        let text_clip = Rect::from_x_y_ranges(x..=rect.right() - right_space, rect.y_range());
-                        if r.is_head {
-                            painter.circle_filled(Pos2::new(x - 8.0, cy), 3.5, visuals.selection.stroke.color);
-                        }
-                        painter.with_clip_rect(text_clip).galley(Pos2::new(x, cy - galley.size().y / 2.0), galley, color);
-
-                        if is_selected {
-                            let show = Rect::from_min_size(Pos2::new(rect.right() - 58.0, rect.top() + 2.0), Vec2::new(52.0, row_height - 4.0));
-                            let checkout = Rect::from_min_size(Pos2::new(show.left() - 82.0, show.top()), Vec2::new(76.0, show.height()));
-                            if ui.put(checkout, egui::Button::new("Checkout").small()).on_hover_text("Enter").clicked() && !r.is_head {
-                                button = Some((i, false));
-                            }
-                            if ui.put(show, egui::Button::new("Show").small()).on_hover_text(format!("Show in history ({})", cmd("Enter"))).clicked() {
-                                button = Some((i, true));
-                            }
-                        } else {
-                            let right = if r.is_head {
-                                "current".to_string()
-                            } else {
-                                r.time.map(|t| branches::relative_age(now, t)).unwrap_or_default()
-                            };
-                            painter.text(Pos2::new(rect.right() - 10.0, cy), Align2::RIGHT_CENTER, right, FontId::proportional(12.0), visuals.weak_text_color());
+                    Err(error) => {
+                        if let Some(open) = &mut this.open {
+                            open.busy = false;
+                            open.error = Some(format!("{error:#}"));
                         }
                     }
                 }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn show_in_history(&mut self, cx: &mut Context<Self>) {
+        let Some(open) = &self.open else { return };
+        if let Some(Pick::Ref(section, index)) = open.pick
+            && let (false, Some(id)) = (open.busy, open.catalog.get(section, index).target)
+        {
+            self.close(cx);
+            cx.emit(PickerEvent::Show(id));
+        }
+    }
+
+    /// Esc clears the search, then closes.
+    fn cancel(&mut self, cx: &mut Context<Self>) {
+        if self.open.as_ref().is_some_and(|open| open.busy) {
+            return;
+        }
+        if self.search.read(cx).text().is_empty() {
+            self.close(cx);
+        } else {
+            self.search.update(cx, |search, cx| search.clear(cx));
+            self.searched(cx);
+        }
+    }
+
+    fn row(&self, open: &Opened, i: usize, selected: Option<usize>, theme: &'static Theme, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let row = open.rows.get(i)?;
+        let on = selected == Some(i);
+        let base = picker::row(i);
+        let indent = |depth: usize| pt(8.0 + depth as f32 * 16.0);
+        let small = |text: String| picker::small(text, theme);
+        let base = match row {
+            Row::Header { section } => return Some(picker::header(base, &open.catalog.sections[*section].title, theme)),
+            Row::Folder { name, depth, count, expanded, .. } => base
+                .pl(indent(*depth))
+                .child(picker::mark().text_color(color(theme.weak)).child(if *expanded { "▾" } else { "▸" }))
+                .child(parts::cut("name", format!("{name}/")).flex_1())
+                .child(small(count.to_string())),
+            Row::Ref { section, index, depth, label, highlight } => {
+                let branch = open.catalog.get(*section, *index);
+                let name = parts::cut_styled("name", label.clone(), parts::marked(label, highlight, theme))
+                    .flex_1()
+                    .when(branch.is_head, |el| el.font_weight(gpui::FontWeight::SEMIBOLD));
+                let base = base
+                    .pl(indent(*depth))
+                    .child(picker::mark().when(branch.is_head, |el| el.text_color(color(theme.palette.badge_current)).child("●")))
+                    .child(name);
+                if on {
+                    let button = |id, label, enabled| parts::button(id, label, enabled && !open.busy, theme);
+                    base.child(button("checkout", "Checkout", !branch.is_head).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        cx.stop_propagation();
+                        this.activate(cx);
+                    })).tooltip(parts::tip("Enter")).py_0().text_size(pt(12.0)))
+                    .child(button("show", "Show", branch.target.is_some()).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        cx.stop_propagation();
+                        this.show_in_history(cx);
+                    })).tooltip(parts::tip(format!("Show in the history ({})", shortcuts::cmd("Enter")))).py_0().text_size(pt(12.0)))
+                } else if branch.is_head {
+                    base.child(small("current".into()))
+                } else {
+                    base.child(small(branch.time.map(|time| branches::relative_age(open.now, time)).unwrap_or_default()))
+                }
+            }
+        };
+        Some(
+            picker::selectable(base, on, theme).on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+                    let is_folder = this.open.as_ref().is_some_and(|open| matches!(open.rows.get(i), Some(Row::Folder { .. })));
+                    // The second click of a double click comes after the first one selected the row.
+                    if event.click_count() != 2 || is_folder {
+                        this.select(i, cx);
+                    }
+                    if is_folder || event.click_count() == 2 {
+                        this.activate(cx);
+                    }
+                })),
+        )
+    }
+
+    fn footer(&self, open: &Opened, theme: &'static Theme) -> impl IntoElement + use<> {
+        let show = shortcuts::cmd("Enter");
+        let (text, text_color) = if open.busy {
+            ("Checking out…".into(), theme.weak)
+        } else if let Some(error) = &open.error {
+            (error.clone(), theme.palette.deleted)
+        } else if open.confirm.is_some() {
+            ("This checks out a detached HEAD (no branch). Press Enter again to confirm.".into(), theme.palette.modified)
+        } else {
+            (format!("Enter: checkout  ·  {show}: show in history  ·  ←/→: fold  ·  Esc: close"), theme.weak)
+        };
+        picker::footer(text, color(text_color))
+    }
+}
+
+impl Render for BranchPicker {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let Some(open) = &self.open else { return gpui::Empty.into_any_element() };
+        let theme = Theme::of(window, cx);
+        let height = picker::list_height(window, cx);
+        let list = if open.rows.is_empty() {
+            let searching = !self.search.read(cx).text().trim().is_empty();
+            parts::hint(if searching { "No branch matches." } else { "This repository has no branches." }, theme).h(height).flex_none()
+        } else {
+            let rows = uniform_list(
+                "branches",
+                open.rows.len(),
+                cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
+                    let Some(open) = &this.open else { return Vec::new() };
+                    let selected = open.selected();
+                    range.filter_map(|i| this.row(open, i, selected, theme, cx)).collect()
+                }),
+            )
+            .size_full()
+            .track_scroll(&self.scroll);
+            let handle = self.scroll.0.borrow().base_handle.clone();
+            div().relative().h(height).child(rows).child(parts::scrollbar("branches-bar", &handle, theme))
+        };
+        let page = parts::page(&self.scroll, ROW, cx);
+        let panel = parts::dialog_panel("Switch branch", theme)
+            .w(pt(picker::WIDTH))
+            .key_context("Dialog Picker")
+            .on_action(cx.listener(|this, _: &Confirm, _, cx| this.activate(cx)))
+            .on_action(cx.listener(|this, _: &ShowInHistory, _, cx| this.show_in_history(cx)))
+            .on_action(cx.listener(|this, _: &Cancel, _, cx| this.cancel(cx)))
+            .on_action(cx.listener(|this, _: &Up, _, cx| this.step(-1, cx)))
+            .on_action(cx.listener(|this, _: &Down, _, cx| this.step(1, cx)))
+            .on_action(cx.listener(move |this, _: &PageUp, _, cx| this.step(-page, cx)))
+            .on_action(cx.listener(move |this, _: &PageDown, _, cx| this.step(page, cx)))
+            .on_action(cx.listener(|this, _: &First, _, cx| this.step(isize::MIN, cx)))
+            .on_action(cx.listener(|this, _: &Last, _, cx| this.step(isize::MAX, cx)))
+            .on_action(cx.listener(|this, _: &Expand, _, cx| this.fold(true, cx)))
+            .on_action(cx.listener(|this, _: &Collapse, _, cx| this.fold(false, cx)))
+            .child(self.search.clone())
+            .child(list)
+            .child(self.footer(open, theme));
+        let outside = cx.listener(|this, _: &MouseDownEvent, _, cx| {
+            if this.open.as_ref().is_some_and(|open| !open.busy) {
+                this.close(cx);
             }
         });
-        self.scroll_offset = output.state.clamped_offset().y;
-
-        let mut event = None;
-        if let Some(i) = clicked {
-            self.select_row(i);
-            self.reveal = false;
-            if let Row::Folder { key, expanded, .. } = self.rows[i].clone() {
-                self.set_expanded(&key, !expanded);
-            }
-        }
-        if let Some(i) = double_clicked
-            && matches!(self.rows[i], Row::Ref { .. })
-        {
-            self.select_row(i);
-            self.reveal = false;
-            event = self.activate();
-        }
-        if let Some((i, show)) = button {
-            self.select_row(i);
-            self.reveal = false;
-            event = if show { self.show_selected() } else { self.activate() };
-        }
-        event
+        parts::over_window(panel, outside, window).into_any_element()
     }
+}
 
-    fn footer(&self, ui: &mut egui::Ui, busy: bool) {
-        ui.add_space(4.0);
-        if busy {
-            ui.horizontal(|ui| {
-                ui.spinner();
-                ui.label("Checking out…");
-            });
-        } else if let Some(err) = &self.error {
-            ui.colored_label(ui.visuals().error_fg_color, err).on_hover_text(err);
-        } else if self.confirm.is_some() {
-            ui.colored_label(
-                ui.visuals().warn_fg_color,
-                "This checks out a detached HEAD (no branch). Press Enter again to confirm.",
-            );
-        } else {
-            ui.weak(format!("Enter checkout · {} show in history · ←/→ fold · Esc close", cmd("Enter")));
+impl Focusable for BranchPicker {
+    fn focus_handle(&self, cx: &gpui::App) -> gpui::FocusHandle {
+        self.search.focus_handle(cx)
+    }
+}
+
+#[cfg(test)]
+pub mod tests {
+    use super::*;
+
+    impl BranchPicker {
+        /// What the rows say, the selected one in brackets, for the window's tests.
+        pub fn shown(&self) -> Vec<String> {
+            let Some(open) = &self.open else { return Vec::new() };
+            let selected = open.selected();
+            let text = |row: &Row| match row {
+                Row::Header { section } => format!("# {}", open.catalog.sections[*section].title),
+                Row::Folder { name, .. } => format!("{name}/"),
+                Row::Ref { label, .. } => label.clone(),
+            };
+            let row = |(i, row)| if selected == Some(i) { format!("[{}]", text(row)) } else { text(row) };
+            open.rows.iter().enumerate().map(row).collect()
+        }
+
+        /// Where row `i` is in the window, in the middle of its height.
+        pub fn place(&self, i: usize) -> gpui::Point<gpui::Pixels> {
+            let list = self.scroll.0.borrow().base_handle.clone();
+            list.bounds().origin + list.offset() + gpui::point(gpui::px(60.0), gpui::px(ROW * (i as f32 + 0.5)))
+        }
+
+        pub fn error(&self) -> Option<&str> {
+            self.open.as_ref()?.error.as_deref()
+        }
+
+        pub fn asks_to_confirm(&self) -> bool {
+            self.open.as_ref().is_some_and(|open| open.confirm.is_some())
         }
     }
 }

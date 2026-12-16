@@ -1,17 +1,15 @@
 //! The app's own colours, one palette per theme preset (`presets.rs`): graph
 //! lanes, change letters (A/M/D/R), diff line backgrounds, history badges and
 //! code highlighting; and the panels, text and controls of the presets that
-//! are ours. UI-free: each front end turns the numbers into its own colour
-//! type (`themes.rs` for egui, `gpui/src/theme.rs`).
-//!
-//! The tests of both front ends hold them to the same contrast rules
-//! (`tests::check`), against the background each one draws on.
+//! are ours. UI-free: `theme.rs` turns the numbers into GPUI's colours, and
+//! has the panels and text of Light and Dark. Its tests hold them all to the
+//! contrast rules in `tests::check`.
 
 use crate::diff::ChangeKind;
 use crate::highlight::Token;
 
-/// Colours are `0xrrggbb`, but those of the diff rows `0xrrggbbaa`, until a
-/// front end makes them its own `C`.
+/// Colours are `0xrrggbb`, but those of the diff rows `0xrrggbbaa`, until
+/// `theme.rs` makes them GPUI's.
 #[derive(Clone)]
 pub struct Palette<C = u32> {
     /// Graph lines and dots, picked by lane number.
@@ -60,7 +58,7 @@ impl<C: Copy> Palette<C> {
     }
 }
 
-/// Tuned for egui's dark panel (gray 27).
+/// Tuned for the dark panel (gray 27).
 pub const DARK: Palette = Palette {
     lanes: [0x4c9aff, 0x3fb950, 0xf0883e, 0xbc8cff, 0xff7b72, 0x39c5cf, 0xd29922, 0xf778ba],
     added: 0x3fb950,
@@ -124,81 +122,33 @@ pub const DIM: Palette = Palette {
     code: [0xf8857d, 0x96d0ff, 0x9fabb7, 0x6cb6ff, 0xdcbdfb, 0xf69d50],
 };
 
-/// The colours around them: panels, text and controls. Light and Dark leave
-/// these to the front end.
+/// The colours around them: panels and text. Those of Light
+/// and Dark are in `theme.rs`.
 pub struct Surfaces {
     /// Panels, windows and menus.
     pub panel: u32,
     /// Text fields and the scroll area behind lists.
     pub field: u32,
-    /// Striped rows and other barely-there fills.
-    pub faint: u32,
     /// Separators, window and menu outlines.
     pub line: u32,
     pub text: u32,
-    /// Buttons at rest: fill and text.
-    pub button: u32,
-    pub button_text: u32,
-    /// Checkbox and radio fill at rest.
-    pub check: u32,
-    /// Hovered buttons: fill, outline and text.
-    pub hover: u32,
-    pub hover_line: u32,
-    pub hover_text: u32,
-    /// Pressed buttons: fill and text (also the outline).
-    pub press: u32,
-    pub press_text: u32,
     pub selection: u32,
-    /// Selected text and the outline of selected and focused things.
-    pub selection_line: u32,
-    pub link: u32,
-    pub warn: u32,
-    pub error: u32,
-    pub code_bg: u32,
 }
 
 pub const PAPER_SURFACES: Surfaces = Surfaces {
     panel: 0xf4efe4,
     field: 0xfcf9f2,
-    faint: 0xede6d7,
     line: 0xd6cbb6,
     text: 0x463c2e,
-    button: 0xe6ddca,
-    button_text: 0x3b3125,
-    check: 0xe6ddca,
-    hover: 0xdcd1ba,
-    hover_line: 0x8f7f61,
-    hover_text: 0x1f1a12,
-    press: 0xc8b999,
-    press_text: 0x1f1a12,
     selection: 0xe9c46f,
-    selection_line: 0x6b4700,
-    link: 0x1d5fa6,
-    warn: 0xa65000,
-    error: 0xb8222c,
-    code_bg: 0xe8dfcc,
 };
 
 pub const DIM_SURFACES: Surfaces = Surfaces {
     panel: 0x22272e,
     field: 0x1c2128,
-    faint: 0x262c34,
     line: 0x444c56,
     text: 0xadbac7,
-    button: 0x373e47,
-    button_text: 0xcdd9e5,
-    check: 0x444c56,
-    hover: 0x444c56,
-    hover_line: 0x768390,
-    hover_text: 0xe6edf3,
-    press: 0x2d333b,
-    press_text: 0xe6edf3,
     selection: 0x24476e,
-    selection_line: 0xb4d4ff,
-    link: 0x6cb6ff,
-    warn: 0xdaaa3f,
-    error: 0xf47067,
-    code_bg: 0x2d333b,
 };
 
 #[cfg(test)]

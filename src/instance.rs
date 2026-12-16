@@ -79,8 +79,7 @@ impl Listener {
     }
 
     /// Answer later launches on a thread. Each request is sent to the
-    /// returned channel, then `wake` is called (the app passes egui's
-    /// `request_repaint`, which also reaches `App::logic` while hidden).
+    /// returned channel, then `wake` is called.
     pub fn serve(&self, wake: impl Fn() + Send + 'static) -> Option<Receiver<Request>> {
         let socket = self.socket.try_clone().ok()?;
         let token = self.token.clone();

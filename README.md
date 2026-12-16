@@ -65,11 +65,10 @@ as they do on the command line.
   sits in the title bar, beside the window buttons.
 - **Fonts**: any installed font, by name, or a font file, for the UI and
   for code, and a code size of its own (in the config file).
-- **Small and quick**: a single binary of 6.6 MB on macOS, 7.5 MB on
-  Windows and 11.3 MB on Linux. On a 252k-commit
-  repository the history loads in about 0.6 s and the app uses about
-  151 MB of private memory (measured on Windows, see
-  [docs/STEPS.md](docs/STEPS.md)).
+- **Small and quick**: a single binary of 7.6 MB on macOS, 9.3 MB on
+  Windows and 18.3 MB on Linux. On a repository of 250,000 commits the
+  history is there 0.7 s after launch, and the app uses about 200 MB of
+  memory (measured on macOS, see [docs/GPUI.md](docs/GPUI.md)).
 
 ## Installing
 
@@ -122,7 +121,9 @@ running, that copy comes forward and opens it instead. `--hidden` starts
 in the tray or menu bar without a window (what "start at sign-in" uses).
 
 On Windows, the Rust MSVC toolchain needs the Visual Studio "Desktop
-development with C++" workload (or the standalone Build Tools).
+development with C++" workload (or the standalone Build Tools). Linux needs
+`libwayland-dev`, `libxkbcommon-dev`, `libxkbcommon-x11-dev`, `libxcb1-dev`
+and `libfontconfig-dev`.
 
 ## Configuration
 
@@ -132,8 +133,8 @@ file again whenever its window comes to the front, so edits apply without a
 restart. The gear menu in the toolbar has **Edit config file**, and F1 lists
 every shortcut and any problems in the file.
 
-The settings menu also has **Keep running in the tray / menu bar when
-closed** (the `close_to_tray` line below) and **Open at login** (macOS) /
+The settings menu also has **When closed**: ask, keep running in the tray /
+menu bar, or quit (the `close_to_tray` line below), and **Open at login** (macOS) /
 **Start with Windows**, which is kept by the system itself (a LaunchAgent
 on macOS, the `Run` registry key on Windows), not in this file.
 
@@ -184,14 +185,14 @@ Control key.
 | Quit | ⌘Q | Ctrl+Q |
 
 In lists (not configurable): Up/Down, Page Up/Down and Home/End move the
-selection, Left/Right close or open folders, and Tab / Shift+Tab move
-between lists. Esc leaves a search, or a file's history, for the whole
+selection, Left/Right close or open folders, and Tab goes from the history
+to a commit's files and back. Esc leaves a search, or a file's history, for the whole
 history.
 
 ## Development
 
 ```sh
-cargo test --release
+cargo test
 cargo clippy --release --all-targets
 ```
 
@@ -201,20 +202,22 @@ every push and pull request, and reports the release binary size.
 - [docs/STEPS.md](docs/STEPS.md): the build plan, the architecture (which
   file does what) and measured numbers.
 - [docs/UI.md](docs/UI.md): the UI design.
+- [docs/GPUI.md](docs/GPUI.md): what was measured and learned about GPUI, the
+  UI framework.
 - [docs/LATER.md](docs/LATER.md): ideas not yet scheduled.
 
-Git work and layout math live in UI-free modules with unit tests; the egui
+Git work and layout math live in UI-free modules with unit tests; the
 views only draw and handle input. Dependencies are trimmed on purpose to
 keep the binary small.
 
 ## Status
 
-Early and in active development. Built on Windows through step 8 of
-[docs/STEPS.md](docs/STEPS.md) and on macOS since. The newer Windows code
-(tray, single instance, start at sign-in, repository watching) is built
-and tested by CI on Windows but not yet tried there by hand. CI builds and
-tests Linux too (no tray there: closing the window quits); the app itself
-has not been run on Linux yet.
+Early and in active development, on macOS. The window is drawn with
+[GPUI](https://www.gpui.rs/) since step 29 of
+[docs/STEPS.md](docs/STEPS.md); release 0.1.0 was still the version drawn
+with egui. CI builds and tests this one on Windows and Linux too (no tray on
+Linux: closing the window quits), but it has not been tried there by hand
+yet.
 
 ## License
 

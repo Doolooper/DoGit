@@ -1,20 +1,22 @@
-# DoGit: build steps and GPUI notes
+# DoGit: build steps
 
 DoGit is a small, fast desktop Git GUI for Windows, Linux and macOS.
-This file tracks what we build, in what order, and how each piece would move
-to [GPUI](https://www.gpui.rs/) (the UI framework behind the Zed editor) if
-we switch later.
+This file tracks what we build and in what order. Steps 1 to 28 were built
+with egui, and their text names its files (`app.rs`, `worktree_view.rs` and
+others); since step 29 the window is drawn with
+[GPUI](https://www.gpui.rs/), the UI framework behind the Zed editor. What
+that move measured and taught is in [GPUI.md](GPUI.md).
 
 ## Current stack
 
 | Layer | Choice | Why |
 |---|---|---|
-| UI | `eframe` / `egui` 0.38, glow (OpenGL) renderer | Immediate mode, small binary, instant start, easy custom painting |
+| UI | `gpui` 0.3 (Metal, Direct3D, wgpu on Linux) | GPU-drawn, redraws only on a change, and its windows can be tested without a screen |
 | Git reads | `gix` (gitoxide) 0.91 | Pure Rust, fast history, refs and status |
 | Git writes and status | `git` CLI | Uses the user's own config, credentials, SSH keys and hooks |
 | Errors | `anyhow` | Simple error chains shown in the toolbar |
 | Config | Own small TOML reader (`src/config.rs`) | No `toml`/`serde` in the binary; rewrites one line and keeps comments |
-| Tray / menu bar | `tray-icon` 0.28 (with `muda` menus), Windows and macOS only; `objc2-app-kit` and `winit` on macOS for the Dock and reopen | No GTK; Linux has no tray |
+| Tray / menu bar | `tray-icon` 0.28 (with `muda` menus), Windows and macOS only | No GTK; Linux has no tray |
 | Watching `.git` | `notify` 9 (FSEvents, ReadDirectoryChangesW, inotify) | Changes made in a terminal show up on their own |
 | Single instance, start at sign-in | Standard library only (localhost socket; LaunchAgent file, `reg.exe`) | No new crates |
 | CI | GitHub Actions on Windows, Linux and macOS | Tests, clippy, binary size |
@@ -24,8 +26,8 @@ Release builds are size-optimized (`opt-level = "s"`, `lto`, `codegen-units = 1`
 
 ## Architecture rule: keep the UI thin
 
-To make a later switch to GPUI cheap, everything that is not drawing lives in
-UI-free modules:
+Everything that is not drawing lives in UI-free modules. It made the switch
+from egui cheap: no Git or layout code had to change for it.
 
 | File | Contains | Depends on UI? |
 |---|---|---|
@@ -38,52 +40,60 @@ UI-free modules:
 | `src/branches.rs` | Branch/tag tree by `/` and the folder a row is in, flat search, checkout plans and `git switch` | No |
 | `src/repos.rs` | Pinned / recent / last repository list in `repos.txt`, settings folder, current branch from `HEAD` | No |
 | `src/badges.rs` | Which badges a history row shows: upstream merging, important remotes, order, 3-badge limit, `+N` | No |
-| `src/app.rs` | egui panels, list virtualization, painting the graph, badges and diffs, the `Job` background helper; `App::logic` (runs while hidden too) for tray clicks, later launches, `.git` changes, loads and close-to-tray | Yes (egui only) |
 | `src/file_tree.rs` | Folder-tree rows for the changed-file lists: merged single-folder chains, collapsing, files per folder | No |
-| `src/worktree_view.rs` | egui working-copy panel: file lists, commit box, local diff | Yes (egui only) |
-| `src/remote_view.rs` | egui toolbar controls for fetch/pull/push: progress bar, Cancel, last result | Yes (egui only) |
-| `src/picker.rs` | Shared window pieces: key handling, selection movement, highlighted text, scrolling | Yes (egui only) |
-| `src/badge_view.rs` | Painting history badges, marks and the `+N` chip | Yes (egui only) |
-| `src/palette.rs` | The app's own colours per theme preset as plain numbers (graph lanes, change letters, diff rows, badges, code; panels and controls of Paper and Dim), and the contrast rules the tests hold them to (shared with `gpui/`) | No |
-| `src/presets.rs` | Names of the theme presets, the accents offered, and the luminance arithmetic that keeps an accent readable (shared with `gpui/`) | No |
-| `src/themes.rs` | The presets for egui: visuals and palette of each in egui's types, which preset some visuals are, the accent colour, with contrast tests | No (egui colour and style types only) |
-| `src/fonts.rs` | Fonts from the config: finding an installed font by name (fontique) or reading a file, checking it as egui will, taking the private-use area out of a UI font, egui's font definitions with the icons and the code size, row heights for taller fonts (tested) | Yes (egui fonts only) |
-| `src/title_bar.rs` | Room the toolbar leaves for the macOS window buttons when it is the title bar (tested) | No |
+| `src/palette.rs` | The app's own colours per theme preset as plain numbers (graph lanes, change letters, diff rows, badges, code; panels and text of Paper and Dim), and the contrast rules the tests hold them to | No |
+| `src/presets.rs` | Names of the theme presets, the accents offered, and the luminance arithmetic that keeps an accent readable | No |
 | `src/config.rs` | The config file `~/.config/DoGit/config.toml`: created with defaults, a small TOML reader, theme and its presets, accent, zoom, fonts and `[keys]`, rewriting one line on change, reload when it changes | No |
-| `src/icons.rs` | Monochrome icons: the Phosphor glyphs we use, subset at compile time and added as a text-font fallback (by `fonts.rs`) | Yes (egui fonts only) |
-| `src/actions.rs` | The configurable actions: names in the config, descriptions, where they listen, default keys (shared with `gpui/`) | No |
-| `src/key_names.rs` | The names of keys in the config, as egui spells them (shared with `gpui/`) | No |
-| `src/shortcuts.rs` | The keys of the actions: parsing `Cmd+Shift+F`, conflicts, labels (`⇧⌘F` on macOS, `Ctrl+Shift+F` elsewhere) (shared with `gpui/`) | No |
-| `src/key_input.rs` | Which press of a key is which action, matched exactly, or which list key | No (egui key and event types only) |
-| `src/nav.rs` | The fixed list keys (arrows, Page Up/Down, Home/End, Tab): list and folder-tree moves, stepping over headers, panes, scrolling a row into view (shared with `gpui/`) | No |
+| `src/actions.rs` | The configurable actions: names in the config, descriptions, where they listen, default keys | No |
+| `src/key_names.rs` | The names of keys in the config | No |
+| `src/shortcuts.rs` | The keys of the actions: parsing `Cmd+Shift+F`, conflicts, labels (`⇧⌘F` on macOS, `Ctrl+Shift+F` elsewhere) | No |
+| `src/nav.rs` | The fixed list keys (arrows, Page Up/Down, Home/End): list and folder-tree moves, stepping over headers | No |
 | `src/highlight.rs` | Syntax highlighting: languages by file name, a scanner per line with the state carried between lines (tested) | No |
-| `src/code_view.rs` | Paints one line of code in its highlighting colours | Yes (egui only) |
 | `src/errlog.rs` | The error log: failed git commands, load failures and panics appended to `dogit.log` with the time, moved aside past 1 MB (tested) | No |
 | `src/file_history.rs` | One file's commits across renames (`git log --follow`) and its blame (`git blame --porcelain`), parsed (tested) | No |
 | `src/search.rs` | History search: words of a query matched in summary, author, hash start and ref names, ignoring case, with the offsets to highlight (tested) | No |
-| `src/search_view.rs` | The search bar above the history and its keys; painting highlighted text in the rows | Yes (egui only) |
-| `src/blame_view.rs` | Draws a file's blame beside the history | Yes (egui only) |
 | `src/conflicts.rs` | A merge, cherry-pick, revert or rebase in progress (gix), conflict kinds, take a side, mark resolved, continue, abort, merge tool (tested) | No |
 | `src/stash.rs` | Stash list from the `refs/stash` reflog, a stash's files, `git stash push/apply/pop/drop` (tested) | No |
-| `src/stash_view.rs` | The Stashes mode: list, details, files, diff and dialogs | Yes (egui only) |
 | `src/commit_ops.rs` | The history's right-click operations: git arguments, which ask first and their text, ref-name check (tested) | No |
 | `src/watch.rs` | Watches `.git` (notify): which changed paths mean history or status, waiting for quiet (tested) | No |
 | `src/instance.rs` | Single instance: hands a later launch's repository to the running copy over a localhost socket (tested) | No |
 | `src/autostart.rs` | Start at sign-in: macOS LaunchAgent, Windows Run value via `reg.exe`; their text formats (tested) | No |
-| `src/tray.rs` | Tray / menu bar icon and menu (Windows, macOS): menu entries and ids (tested), events to the app; shared with the GPUI experiment | No |
-| `src/dock.rs` | macOS: leaving the Dock while hidden, and being opened again from there | Platform only (egui only to wake it) |
-| `src/branch_picker.rs` | The branch window (Ctrl+B) | Yes (egui only) |
-| `src/repo_picker.rs` | The repository window (Ctrl+O), folder picker | Yes (egui only) |
-| `src/main.rs` | Window setup and icon; the repository argument and `--hidden`; handing off to a running copy; on macOS, the toolbar in the title bar and starting out of the Dock when hidden | Yes (eframe only) |
+| `src/tray.rs` | Tray / menu bar icon and menu (Windows, macOS): menu entries and ids (tested), events to the app | No |
+| `src/main.rs` | The repository argument and `--hidden`; handing off to a running copy; the window, its icon and the tray | Yes |
+| `src/view.rs` | The window: toolbar, History mode, search, background jobs; the tests of the window | Yes |
+| `src/changes.rs` | The Changes mode: file lists, commit box, local diff | Yes |
+| `src/changes/resolve.rs` | Its conflicts box, Resolve menu and Abort question | Yes |
+| `src/stashes.rs` | The Stashes mode and its dialogs | Yes |
+| `src/files.rs` | The changed files of a commit or a stash as a folder tree: rows, closed folders, the cursor | Yes |
+| `src/diff_view.rs` | The diff panel, used by all modes | Yes |
+| `src/blame_view.rs` | The lines of a blame, in the same panel | Yes |
+| `src/branch_picker.rs` | The branch window (Ctrl+B) | Yes |
+| `src/repo_picker.rs` | The repository window (Ctrl+O), folder picker | Yes |
+| `src/picker.rs` | What those two share: rows, list height, footer | Yes |
+| `src/remote_view.rs` | Fetch, pull and push in the toolbar: progress, Cancel, last result | Yes |
+| `src/commit_menu.rs` | The right-click menu of a commit and its dialogs | Yes |
+| `src/file_menu.rs` | The right-click menu of a file | Yes |
+| `src/settings.rs` | The config: applying it, and the settings menu | Yes |
+| `src/shortcut_list.rs` | The Keyboard shortcuts window | Yes |
+| `src/closing.rs` | What closing the window does: the question, hiding and showing; icons as pixels | Yes |
+| `src/parts.rs` | A row's graph, badges, marked and highlighted text, text that is cut off, icons, buttons, dialogs, menus, tooltips, resize strips, the scrollbar | Yes |
+| `src/field.rs` | The text field, one line or several | Yes |
+| `src/edit.rs` | A text field's text: cursor, selection, undo, input method offsets (tested) | No |
+| `src/keys.rs` | The shortcuts, those of the config and the fixed ones, as GPUI's bindings; the menu bar | Yes |
+| `src/look.rs` | Zoom, code size and the fonts in use; `pt` for every size of an element | Yes |
+| `src/fonts.rs` | Finding the fonts of the config, and the name in a font file (tested) | Yes |
+| `src/theme.rs` | The presets of `palette.rs` for GPUI, the accent, and which are shown; contrast tests | Yes |
+| `src/icons.rs` | The icons (`assets/icons/`, Phosphor outlines) and reading them; the signs of ⌘ and the other modifiers | No |
+| `src/title_bar.rs` | Where the macOS window buttons go in the toolbar, and the room for them (tested) | No |
 | `build.rs` | Embeds `assets/icon/dogit.ico` in the Windows .exe | No |
-| `.github/workflows/ci.yml` | CI: tests, clippy and binary size on Windows, Linux and macOS, also of the GPUI experiment | No |
+| `.github/workflows/ci.yml` | CI: tests, clippy and binary size on Windows, Linux and macOS | No |
 | `.github/workflows/release.yml` | Windows installer and zip: signed when the certificate secrets are set, installed and uninstalled on the runner as a check, published as a GitHub Release on a `v*` tag, then submitted to winget when `WINGET_TOKEN` is set | No |
 | `packaging/windows/dogit.iss` | Inno Setup script for the Windows installer: per-user install, Start menu, "Open in DoGit" on folders, uninstaller | No |
 | `packaging/windows/winget.ps1` | Writes a release's winget manifests (version, installer, en-US locale) for `wingetcreate submit` | No |
 | `tools/make-icons` | Separate tool (not part of the app): renders `assets/icon/*.svg` into the PNGs and `dogit.ico` | No |
 
 New features should follow the same split: put the Git work and any layout
-math in a UI-free module with tests, and keep `app.rs` to drawing and input.
+math in a UI-free module with tests, and keep the views to drawing and input.
 
 ## Steps
 
@@ -1227,56 +1237,36 @@ UI work (steps 23–25) is closed for now.
     (not for zoom, F1 and quit, which come later in the list).
     Binary on macOS 6,575,504 → 6,575,520 bytes; tests 140.
 
+29. ✅ **GPUI in egui's place.** The front end tried out on the branch
+    `experiment/gpui` ([GPUI.md](GPUI.md)) is the app now; the egui one is
+    gone, with `eframe`, `rfd`, `egui-phosphor`, `fontique`, `skrifa` and
+    `harfrust` as dependencies of ours.
+    - What was `gpui/` is in `src/`, `assets/icons/` and the root's
+      `Cargo.toml`. 18 egui files were removed, and what only they used in
+      the shared modules: panes and scrolling in `nav.rs`, the control
+      colours in `palette.rs`.
+    - One DoGit again: the program is `dogit`, with the `instance.txt` and
+      sign-in entry of the egui app, so a user of 0.1.0 keeps settings,
+      repositories and Start with Windows. (A `gpui` folder in the settings
+      folder is from the experiment and can go.)
+    - New, as the egui app had it: the icon in the Dock (macOS), in the .exe
+      (`build.rs`) and of the window (X11).
+    - Tests run as `cargo test`, without `--release` (see GPUI.md), also in
+      CI, which is one job per system again. 216 tests on macOS.
+    - Measured on macOS: binary 6,575,520 → 7,550,608 bytes (+975,088), memory
+      on 250k commits 219–239 → 182–200 MB. CI measured the GPUI app at
+      9,338,880 bytes on Windows (egui 7,485,952) and 18,271,616 on Linux
+      (11,319,160), before the icons.
+    - Tried in the app on macOS: history, file tree, diff, Changes, a second
+      launch. Not seen: the Dock icon by eye, and anything on Windows and
+      Linux by hand.
+
 Check timings on any repo with (`DOGIT_TEST_FILE` adds one file's
 history, blame and highlighting):
 
 ```powershell
 $env:DOGIT_TEST_REPO = "D:\path\to\repo"; cargo test --release load_real_repo -- --ignored --nocapture
 ```
-
-## Moving to GPUI: what maps to what
-
-An experiment with GPUI 0.3.0 (history, search, diffs, staging, commits,
-conflicts, stashes, file history and blame, fetch, pull and push, the menus
-of commits and stashes, the branch and repository windows, watching the
-repository, settings, themes and the accent, custom shortcuts, zoom and fonts,
-toolbar icons and tooltips, the current branch only, the tray, single instance, start at sign-in, the toolbar in the title bar and the file tree of a commit) is in `gpui/`; what it measured and what is left are in [GPUI.md](GPUI.md).
-
-GPUI is retained/immediate hybrid, GPU-rendered, and has few built-in widgets
-(`gpui-component` adds many). The UI-free modules move unchanged; only
-`app.rs` and `main.rs` are rewritten. GPUI names below are from its 2025
-API; check them against the version you pin.
-
-| egui (now) | GPUI equivalent |
-|---|---|
-| `eframe::run_native` + `App::ui` | `Application::new().run(...)`, `cx.open_window(...)`, a root view that implements `Render` |
-| `DoGitApp` struct with all state | Split into entities: `RepoView`, `Sidebar`, `HistoryList`, `DetailsPanel`, each an `Entity<T>` |
-| `Panel::top/left/right` + `CentralPanel` | `div().flex()` / `h_flex()` / `v_flex()` layouts with Tailwind-style sizing |
-| Resizable panels | `gpui-component` resizable panels, or own drag handles |
-| `ScrollArea::show_rows` (virtualized history) | `uniform_list(...)`: same idea, renders only visible rows |
-| `scroll_to_row` + `vertical_scroll_offset` | `UniformListScrollHandle::scroll_to_item` |
-| Painting graph lines and dots with `Painter` | `canvas(...)` element per row, painting paths with `window.paint_path` / `PathBuilder` |
-| Badges via `layout_no_wrap` + `rect_filled` | Small `div()` with background, rounded corners and text |
-| Background thread + `mpsc` + `request_repaint_after` (`Job<K, T>` in `app.rs`) | `cx.background_spawn(...)` then update the entity and `cx.notify()`; keep the key check so stale results are dropped |
-| Diff rows painted with `Painter` in `ScrollArea::both().show_rows` | `uniform_list` of rows, each a `div()` with background and two number columns; horizontal scroll on the list container |
-| `TextEdit::singleline` path box | `gpui-component` `Input` (GPUI has no built-in text input) |
-| `CollapsingHeader` sections | `gpui-component` `Accordion`/tree, or own toggle state |
-| `WorktreeView` struct (its own state, `poll` returning `Event::Committed`) | Its own `Entity<WorktreeView>` that emits an event (`cx.emit`) the root view subscribes to, to reload history |
-| Multiline `TextEdit` commit box, Ctrl+Enter | `gpui-component` `Input` in multi-line mode plus a key binding action |
-| Window focus check each frame (`viewport().focused`) | `window.observe_window_activation(...)` to refresh status on activation |
-| `RemoteView` progress: `mpsc` channel of lines drained each frame | `cx.spawn` task reading the channel and calling `cx.notify()` per line; `gpui-component` progress bar |
-| Immediate-mode "redraw every frame" | Re-render on `cx.notify()` only; keep state in entities |
-| `App::logic` running while the window is hidden (tray clicks, `.git` changes, later launches), woken by `request_repaint` | Entities and `cx.spawn` tasks keep running with the window hidden; notify them from the watcher, tray and socket threads over channels |
-| Tray / menu bar (`tray-icon`), Dock policy and reopen via `objc2-app-kit` | GPUI has no tray: keep `tray-icon`; GPUI's `cx.on_reopen` and `cx.hide()` cover the Dock reopen and hiding on macOS |
-
-Things to check before switching:
-
-- GPUI's API is pre-1.0 and follows Zed's needs, so pin a version (or git
-  revision) and expect breaking changes.
-- Compare binary size and startup time against the egui build. Measured on
-  macOS in [GPUI.md](GPUI.md): a bare GPUI window is 0.46 MB larger than a
-  bare egui one. Not yet measured with every feature, or on Windows or Linux.
-- Linux and Windows backends are newer than macOS; test all three early.
 
 ## Running
 
@@ -1289,7 +1279,7 @@ cargo run --release -- --hidden
 ```
 
 ```sh
-cargo test --release
+cargo test
 ```
 
 `--hidden` starts in the tray or menu bar without a window (start at
@@ -1300,4 +1290,5 @@ menu bar and reopen.
 
 Windows needs the Visual Studio "Desktop development with C++" workload (or
 the standalone Build Tools) for the Rust MSVC toolchain. Linux needs
-`libwayland-dev` and `libxkbcommon-dev` to build (as in CI).
+`libwayland-dev`, `libxkbcommon-dev`, `libxkbcommon-x11-dev`, `libxcb1-dev`
+and `libfontconfig-dev` to build (as in CI).

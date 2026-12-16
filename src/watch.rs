@@ -139,13 +139,11 @@ impl Pending {
 pub struct RepoWatcher {
     _watcher: RecommendedWatcher,
     pending: Arc<Mutex<Pending>>,
-    dirs: GitDirs,
 }
 
 impl RepoWatcher {
     /// Start watching. `wake` is called (on the watcher's thread) after a
-    /// change, with how long to wait before polling; the app passes egui's
-    /// `request_repaint_after`, which also reaches `App::logic` while hidden.
+    /// change, with how long to wait before polling.
     /// `None` if the system refuses (then F5 and focus still work).
     pub fn new(dirs: GitDirs, wake: impl Fn(Duration) + Send + 'static) -> Option<RepoWatcher> {
         let pending = Arc::new(Mutex::new(Pending::default()));
@@ -177,11 +175,7 @@ impl RepoWatcher {
         if refs.is_dir() {
             watcher.watch(&refs, RecursiveMode::Recursive).ok()?;
         }
-        Some(RepoWatcher { _watcher: watcher, pending, dirs })
-    }
-
-    pub fn dirs(&self) -> &GitDirs {
-        &self.dirs
+        Some(RepoWatcher { _watcher: watcher, pending })
     }
 
     pub fn poll(&self, can_act: bool) -> Poll {

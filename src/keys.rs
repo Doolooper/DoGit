@@ -1,6 +1,5 @@
-//! The keys: those of the config file (`shortcuts.rs`, shared with the egui
-//! app) as GPUI's bindings, the fixed ones beside them, and the menu bar,
-//! which shows them.
+//! The keys: those of the config file (`shortcuts.rs`) as GPUI's
+//! bindings, the fixed ones beside them, and the menu bar, which shows them.
 
 use std::rc::Rc;
 
@@ -118,7 +117,7 @@ impl Global for Keys {}
 pub fn apply(entries: &[(String, Vec<String>)], cx: &mut App) -> Vec<String> {
     let (keymap, mut problems) = Keymap::new(entries, cfg!(target_os = "macos"));
     let mut keys = vec![
-        // As apps on macOS have it; the egui app has no shortcut for this.
+        // As apps on macOS have it. Not in the config.
         bind("secondary-,", OpenSettings, MAIN, cx),
         bind("escape", CloseSearch, MAIN, cx),
         bind("up", Up, MAIN, cx),

@@ -1,5 +1,9 @@
 # DoGit UI design (from step 6 on)
 
+> Written for the egui front end (steps 6 to 28), so the file names and egui
+> calls below are of that time. The design holds for the GPUI front end that
+> replaced it in step 29; where it differs is in [GPUI.md](GPUI.md).
+
 Goal: a calmer main window. Things you use now and then (switching
 repository, switching branch) move out of permanent panels into windows
 you open on demand, with search and full keyboard control.
@@ -626,16 +630,8 @@ with hundreds of files.
 
 ## 10. GPUI notes
 
-| egui | GPUI |
-|---|---|
-| `egui::Modal` | `gpui-component` `Modal`/`Dialog`, or an overlay `div` with `deferred(...)` |
-| Search box with permanent focus, arrow keys handled by the window | `gpui-component` `Input` plus `actions!` key bindings in the modal's key context |
-| Virtualized tree rows | `uniform_list` over the flattened visible rows |
-| `rfd` folder picker | `cx.prompt_for_paths(PathPromptOptions { directories: true, .. })`, built into GPUI |
-| `with_icon` + `winresource` | Window icon is set by the platform bundle; keep `build.rs` for the Windows .exe icon |
-| Painted badges (`rect_stroke`, `convex_polygon`) | A `div()` per badge with border, background and an `svg()` icon for the dot, tag and cloud |
-| Mode switch and per-mode layout | A segmented `ButtonGroup` and a `match` on the mode in `render` |
-| Commit details: fixed header, scrolling file tree | A flex column: header `div`s, then a `uniform_list` with `flex_grow` |
+Were a guess at what would map to what; what came of it is in
+[GPUI.md](GPUI.md).
 
 ## 11. Tray, menu bar and closing
 

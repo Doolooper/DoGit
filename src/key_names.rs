@@ -1,6 +1,6 @@
-//! The names keys have in `config.toml`, for both front ends: a key is its
-//! name, which each turns into its own key type. The names and the other
-//! spellings are egui's, which the file has used from the start. UI-free.
+//! The names keys have in `config.toml`: a key is its name, which `keys.rs`
+//! turns into GPUI's. The names and the other
+//! spellings are those the file has used from the start. UI-free.
 
 /// A key, without modifiers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

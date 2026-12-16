@@ -1,6 +1,5 @@
-//! The colours of the theme presets for GPUI, and which are shown. They are
-//! those of `../../src/palette.rs`; the panels and text of Light and Dark
-//! stand in for egui's own `Visuals`.
+//! The colours of the theme presets for GPUI, and which are shown: those of
+//! `palette.rs`, and the panels and text of Light and Dark.
 
 use std::collections::HashMap;
 
@@ -100,7 +99,7 @@ pub fn own_selection(config: &Config, shown: &Theme) -> u32 {
 }
 
 impl Theme {
-    /// `hover` is for rows, where egui's is for buttons.
+    /// `weak` is for text that matters less, `hover` for the row under the mouse.
     const fn new(surfaces: &Surfaces, weak: u32, hover: u32, palette: Palette) -> Theme {
         let &Surfaces { panel, field, line, text, selection, .. } = surfaces;
         Theme { panel, field, line, text, weak, hover, selection, palette }
@@ -156,7 +155,7 @@ mod tests {
     use crate::palette::tests::{check, contrast};
     use crate::presets::ACCENTS;
 
-    /// As much contrast as the egui app's presets have (WCAG: 4.5 for text, 3 for shapes).
+    /// Enough contrast (WCAG: 4.5 for text, 3 for shapes).
     #[test]
     fn every_preset_can_be_read() {
         for preset in Preset::ALL {

@@ -6,7 +6,7 @@
 //! channel and wake the app, which then asks `Tray::poll`, also while its
 //! window is hidden. What the menu holds and what each item means is plain
 //! code with tests; only `platform` touches the tray library. Free of the UI
-//! library: leaving the Dock and coming back is in `dock.rs`.
+//! library: hiding the window is in `closing.rs`.
 
 use std::path::PathBuf;
 

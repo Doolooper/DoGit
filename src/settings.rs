@@ -1,7 +1,7 @@
 //! The config, and the settings menu: the theme, its light and dark colours,
 //! the accent, and the files behind them. Applies what the config says about
-//! the keys, the zoom and the fonts too. It shares `config.toml` with the egui app and
-//! stays open while clicked in, to compare colours in the window behind it.
+//! the keys, the zoom and the fonts too. The menu stays open while clicked in,
+//! to compare colours in the window behind it.
 
 use std::path::Path;
 
@@ -451,7 +451,7 @@ impl Render for Settings {
         let mut files = Vec::new();
         for (i, row) in self.rows().into_iter().skip(choices.len()).enumerate() {
             let (about, hint) = match row {
-                Row::ConfigFile => (format!("{}\nShared with the egui app. Also has the keys, the zoom and the fonts.", self.file().unwrap_or(Path::new("")).display()), None),
+                Row::ConfigFile => (format!("{}\nAlso has the keys, the zoom and the fonts.", self.file().unwrap_or(Path::new("")).display()), None),
                 Row::LogFolder => (format!("Failed git commands and crashes are written to {}", errlog::folder().unwrap_or_default().join(errlog::FILE).display()), None),
                 _ => ("All actions and their keys".into(), keys::labels(Action::Shortcuts, cx).into_iter().next()),
             };

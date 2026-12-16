@@ -1,76 +1,86 @@
-//! Monochrome icons: a compile-time subset of the Phosphor icon font (regular
-//! weight). Each icon is a character that takes the text colour, so it can go
-//! straight into any label or button: `format!("{FOLDER} {name}")`.
+//! The icons: glyphs of the Phosphor icon font (regular weight, MIT licence,
+//! <https://phosphoricons.com>), as SVG outlines,
+//! since GPUI on macOS loads no font without an "m". `parts::icon` paints
+//! one as a path: GPUI's own `svg()` adds 596 KB to the binary.
 //!
-//! To use another icon, add it to the `use` line below (names as in
-//! `egui_phosphor::regular`, browsable at <https://phosphoricons.com>).
+//! And the signs of the modifiers in `shortcuts.rs`'s labels, which
+//! the system's fonts have.
 
-egui_phosphor::subset! {
-    /// The only Phosphor glyphs embedded in the binary.
-    pub mod phosphor {
-        use regular::{
-            ARROW_FAT_UP, ARROWS_CLOCKWISE, CHECK, CLOCK_COUNTER_CLOCKWISE, CLOUD_ARROW_DOWN, CLOUD_ARROW_UP, COMMAND, CONTROL,
-            DOWNLOAD_SIMPLE, FOLDER_SIMPLE, GEAR_SIX, GIT_BRANCH, KEYBOARD, MAGNIFYING_GLASS, OPTION, PENCIL_SIMPLE, PUSH_PIN, STACK,
-            UPLOAD_SIMPLE, X,
-        };
-    }
+pub type Icon = &'static str;
+
+pub const FOLDER: Icon = include_str!("../assets/icons/folder.svg");
+pub const BRANCH: Icon = include_str!("../assets/icons/branch.svg");
+pub const FETCH: Icon = include_str!("../assets/icons/fetch.svg");
+pub const PUBLISH: Icon = include_str!("../assets/icons/publish.svg");
+pub const PULL: Icon = include_str!("../assets/icons/pull.svg");
+pub const PUSH: Icon = include_str!("../assets/icons/push.svg");
+pub const RELOAD: Icon = include_str!("../assets/icons/reload.svg");
+pub const HISTORY: Icon = include_str!("../assets/icons/history.svg");
+/// The checked-out branch alone.
+pub const LINE: Icon = include_str!("../assets/icons/line.svg");
+pub const CHANGES: Icon = include_str!("../assets/icons/changes.svg");
+pub const STASHES: Icon = include_str!("../assets/icons/stashes.svg");
+pub const SEARCH: Icon = include_str!("../assets/icons/search.svg");
+pub const SETTINGS: Icon = include_str!("../assets/icons/settings.svg");
+pub const CLOSE: Icon = include_str!("../assets/icons/close.svg");
+
+pub const CONTROL: &str = "⌃";
+pub const OPTION: &str = "⌥";
+pub const SHIFT: &str = "⇧";
+pub const COMMAND: &str = "⌘";
+
+/// The side of the square the icons are drawn in.
+pub const SIDE: f32 = 256.0;
+
+/// A piece of an outline, its points in a square of `SIDE`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Piece {
+    Move([f32; 2]),
+    Line([f32; 2]),
+    /// The point that bends it, then its end.
+    Curve([f32; 2], [f32; 2]),
+    Close,
 }
 
-pub use phosphor::regular::{
-    ARROW_FAT_UP as SHIFT, ARROWS_CLOCKWISE as RELOAD, CHECK, CLOCK_COUNTER_CLOCKWISE as HISTORY, CLOUD_ARROW_DOWN as FETCH,
-    CLOUD_ARROW_UP as PUBLISH, COMMAND, CONTROL, DOWNLOAD_SIMPLE as PULL, FOLDER_SIMPLE as FOLDER, GEAR_SIX as SETTINGS,
-    GIT_BRANCH as BRANCH, KEYBOARD, MAGNIFYING_GLASS as SEARCH, OPTION, PENCIL_SIMPLE as CHANGES, PUSH_PIN as PIN, STACK as STASHES,
-    UPLOAD_SIMPLE as PUSH, X as CLOSE,
-};
-
-/// Make the icons a fallback of the normal text font (`fonts.rs` builds the rest).
-pub fn add_to(fonts: &mut eframe::egui::FontDefinitions) {
-    phosphor::regular::add_to_fonts(fonts);
+/// The outline of an icon. Reads only what our own files have: one path of
+/// absolute M, L, Q and Z.
+pub fn outline(icon: Icon) -> impl Iterator<Item = Piece> {
+    let path = icon.split_once(" d=\"").and_then(|(_, rest)| rest.split_once('"')).map_or("", |(path, _)| path);
+    let mut rest = path;
+    std::iter::from_fn(move || {
+        let kind = rest.chars().next()?;
+        let end = rest[1..].find(|c: char| c.is_ascii_alphabetic()).map_or(rest.len(), |at| at + 1);
+        let mut numbers = rest[1..end].split(' ').map_while(|n| n.parse().ok());
+        let mut point = || Some([numbers.next()?, numbers.next()?]);
+        let piece = match kind {
+            'M' => Piece::Move(point()?),
+            'L' => Piece::Line(point()?),
+            'Q' => Piece::Curve(point()?, point()?),
+            'Z' => Piece::Close,
+            _ => return None,
+        };
+        rest = &rest[end..];
+        Some(piece)
+    })
 }
 
 #[cfg(test)]
 mod tests {
-    use eframe::egui::{Context, FontId, RawInput};
+    use super::*;
 
     #[test]
-    fn icons_and_shortcut_signs_have_glyphs() {
-        let ctx = Context::default();
-        let mut fonts = eframe::egui::FontDefinitions::default();
-        super::add_to(&mut fonts);
-        ctx.set_fonts(fonts);
-        let _ = ctx.run_ui(RawInput::default(), |_| {});
-        let all = [
-            super::HISTORY,
-            super::CHANGES,
-            super::STASHES,
-            super::FETCH,
-            super::PULL,
-            super::PUSH,
-            super::PUBLISH,
-            super::RELOAD,
-            super::CHECK,
-            super::COMMAND,
-            super::FOLDER,
-            super::BRANCH,
-            super::SEARCH,
-            super::PIN,
-            super::SETTINGS,
-            super::SHIFT,
-            super::CONTROL,
-            super::OPTION,
-            super::KEYBOARD,
-            super::CLOSE,
-        ];
-        ctx.fonts_mut(|fonts| {
-            for icon in all {
-                assert!(fonts.has_glyphs(&FontId::proportional(14.0), icon), "no glyph for {:?}", icon.chars().next());
-            }
-        });
-    }
-
-    #[test]
-    fn subset_is_small() {
-        let len = super::phosphor::regular::FONT.len();
-        assert!(len < 20_000, "the icon subset grew to {len} bytes");
+    fn every_icon_is_read_whole() {
+        for icon in [FOLDER, BRANCH, FETCH, PUBLISH, PULL, PUSH, RELOAD, HISTORY, LINE, CHANGES, STASHES, SEARCH, SETTINGS, CLOSE] {
+            let path = icon.split('"').find(|part| part.starts_with('M')).unwrap();
+            let pieces: Vec<Piece> = outline(icon).collect();
+            assert_eq!(pieces.len(), path.chars().filter(char::is_ascii_alphabetic).count(), "{path}");
+            assert_eq!(pieces.last(), Some(&Piece::Close));
+            let points = pieces.iter().flat_map(|piece| match *piece {
+                Piece::Move(a) | Piece::Line(a) => vec![a],
+                Piece::Curve(a, b) => vec![a, b],
+                Piece::Close => vec![],
+            });
+            assert!(points.flatten().all(|n| (0.0..=SIDE).contains(&n)), "{path}");
+        }
     }
 }

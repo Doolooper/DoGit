@@ -1469,7 +1469,7 @@ impl DoGit {
             .child(open.on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.open(&Open, window, cx))))
     }
 
-    /// The bar above the history, as `search_view.rs` in the egui app.
+    /// The bar above the history.
     fn search_bar(&self, loaded: &Loaded, theme: &'static Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let at = self.selected.as_ref().and_then(|s| loaded.row_of(s.commit));
         let found = match (&self.searching, &loaded.found) {

@@ -64,7 +64,7 @@ fn choices(entry: &StatusEntry, op: Option<OpKind>, merge_tool: Option<&str>) ->
     out
 }
 
-/// As `config.rs` in the egui app. Not the system's program for the file: for a script that may be a shell.
+/// Not the system's program for the file: for a script that may be a shell.
 fn open_in_editor(file: &Path) -> std::io::Result<()> {
     let (program, args): (_, &[&str]) = if cfg!(target_os = "macos") {
         ("open", &["-t"])

@@ -1,13 +1,16 @@
 # DoGit
 
-A small, fast desktop Git GUI in Rust (`eframe`/`egui` on glow, `gix` for
-reads, the `git` CLI for status and writes), for Windows, macOS and Linux.
+A small, fast desktop Git GUI in Rust (`gpui`, `gix` for reads, the
+`git` CLI for status and writes), for Windows, macOS and Linux.
 
 - `docs/STEPS.md` is the plan of record: the build steps, what is done and
   left, the file-by-file architecture table and measured numbers. Read it
   before starting a step, and update it with the work (status, what was
   done, new measurements, what is left) in the same commit.
-- `docs/UI.md` is the UI design (step 6 and what grew from it).
+- `docs/UI.md` is the UI design (step 6 and what grew from it); it was drawn
+  for the egui front end, which step 29 replaced.
+- `docs/GPUI.md` is what was measured and learned about GPUI. Read "What was
+  learned" before working on a view.
 - `docs/LATER.md` holds unscheduled work; when an item is picked up, move
   it into `docs/STEPS.md` and remove it from `LATER.md`.
 - `README.md` lists the features, settings and default shortcuts; keep it
@@ -16,16 +19,17 @@ reads, the `git` CLI for status and writes), for Windows, macOS and Linux.
 ## Rules
 
 - Keep the UI thin: Git work and layout math go in UI-free modules with
-  unit tests; `app.rs` and the `*_view.rs`/`*_picker.rs` files only draw
-  and handle input (see the table in `docs/STEPS.md`).
+  unit tests; `view.rs`, the `*_view.rs`/`*_picker.rs` files and the other
+  views only draw and handle input (see the table in `docs/STEPS.md`).
+- Sizes of elements are written with `look::pt`, so that they zoom; painted
+  pixels with `look::scaled`.
 - Reads use `gix`; status and every write (stage, commit, fetch, checkout)
   go through the `git` CLI so the user's config, hooks and credentials
   apply.
 - Dependencies are trimmed on purpose (`default-features = false` for
-  `eframe`, `gix`, `tray-icon`, `notify`, `fontique`, `skrifa`, `harfrust`;
-  `opt-level = "s"`). If something
-  does not compile, add only the feature it needs, and note the binary size
-  change.
+  `gpui`, `gpui_platform`, `gix`, `tray-icon`, `notify`; `opt-level = "s"`).
+  If something does not compile, add only the feature it needs, and note the
+  binary size change.
 - Size and speed claims are measured, not guessed: compare before and
   after, and write the numbers into `docs/STEPS.md`.
 - Platform code (`#[cfg(windows)]`, `#[cfg(target_os = "macos")]`) must
@@ -38,14 +42,15 @@ reads, the `git` CLI for status and writes), for Windows, macOS and Linux.
 ## Checking a change
 
 ```sh
-cargo test --release
+cargo test
 ```
 
 ```sh
 cargo clippy --release --all-targets
 ```
 
-Both must be clean. CI (`.github/workflows/ci.yml`) runs them on Windows,
+Both must be clean. The tests of the window need a debug build: with
+`--release` they find nothing on the screen. CI (`.github/workflows/ci.yml`) runs them on Windows,
 Linux and macOS for every push, with warnings as errors, and reports the
 release binary size; code for another system is only compiled there. Git
 tests build throwaway repositories with

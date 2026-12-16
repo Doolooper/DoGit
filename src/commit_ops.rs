@@ -25,8 +25,6 @@ pub enum ResetMode {
 }
 
 impl ResetMode {
-    pub const ALL: [ResetMode; 3] = [ResetMode::Soft, ResetMode::Mixed, ResetMode::Hard];
-
     pub fn name(self) -> &'static str {
         match self {
             ResetMode::Soft => "Soft",

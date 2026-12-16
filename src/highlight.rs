@@ -69,6 +69,8 @@ enum Keys {
 
 #[derive(Debug)]
 pub struct Language {
+    /// Tells the languages apart below and in the tests.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub name: &'static str,
     line_comments: &'static [&'static str],
     block_comment: Option<(&'static str, &'static str)>,

@@ -83,7 +83,7 @@ impl Files {
         self.put_cursor(TreeCursor::of(&self.rows[to]))
     }
 
-    /// Right (`open`) or Left, as in the egui app; then as `step`.
+    /// Right (`open`) or Left; then as `step`.
     pub fn fold(&mut self, open: bool) -> Option<usize> {
         match nav::fold_move(&self.rows, self.cursor_row()?, open) {
             TreeMove::Toggle(key) => self.toggle(&key),

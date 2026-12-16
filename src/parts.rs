@@ -93,7 +93,7 @@ fn one_badge(badge: &Badge, theme: &Theme) -> Div {
         .when(badge.synced_with.is_some(), |el| el.child(div().ml_1().text_color(prefix).child("✓")))
 }
 
-/// `text` in its highlighting colours, as `code_view.rs` does in the egui app.
+/// `text` in its highlighting colours.
 pub fn code_line(text: &str, lang: Option<&Language>, state: State, theme: &Theme) -> StyledText {
     let spans = lang.map(|lang| highlight::line(lang, text, state).0).unwrap_or_default();
     let styles = spans.into_iter().map(|(range, token)| (range, Hsla::into(theme.token(token))));

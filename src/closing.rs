@@ -201,8 +201,7 @@ fn set_visible(visible: bool, _: &Window, cx: &App) {
     }
 }
 
-/// For the tray's icon.
-#[cfg(any(windows, target_os = "macos"))]
+/// For the icons of the tray and the window.
 pub fn decode_png(png: &[u8]) -> Option<(Vec<u8>, u32, u32)> {
     let mut reader = png::Decoder::new(std::io::Cursor::new(png)).read_info().ok()?;
     let mut rgba = vec![0; reader.output_buffer_size()?];
@@ -211,17 +210,11 @@ pub fn decode_png(png: &[u8]) -> Option<(Vec<u8>, u32, u32)> {
     (info.color_type == png::ColorType::Rgba && info.bit_depth == png::BitDepth::Eight).then_some((rgba, info.width, info.height))
 }
 
-/// There is no tray there.
-#[cfg(not(any(windows, target_os = "macos")))]
-pub fn decode_png(_: &[u8]) -> Option<(Vec<u8>, u32, u32)> {
-    None
-}
-
-#[cfg(all(test, any(windows, target_os = "macos")))]
+#[cfg(test)]
 mod tests {
     #[test]
     fn reads_the_icons_of_the_tray() {
-        for (png, side) in [(&include_bytes!("../../assets/icon/tray-64.png")[..], 64), (&include_bytes!("../../assets/icon/icon-32.png")[..], 32)] {
+        for (png, side) in [(&include_bytes!("../assets/icon/tray-64.png")[..], 64), (&include_bytes!("../assets/icon/icon-32.png")[..], 32)] {
             let (rgba, width, height) = super::decode_png(png).unwrap();
             assert_eq!((width, height, rgba.len()), (side, side, (side * side * 4) as usize));
             assert!(rgba.chunks(4).any(|pixel| pixel[3] == 255));

@@ -1,6 +1,6 @@
 //! Keyboard shortcuts for the actions in `actions.rs`: parsing keys such as
 //! `Cmd+Shift+F`, the labels shown in tooltips and the overview, and
-//! which keys clash. Matching key presses is the front end's (`key_input.rs`).
+//! which keys clash. `keys.rs` gives them to GPUI.
 //!
 //! Moving around lists (arrows, Page Up/Down, Home/End, Tab, Enter, Esc) is
 //! fixed and lives in `nav.rs`; those keys cannot be bound here.
@@ -9,7 +9,7 @@
 //! config works everywhere; `Ctrl` is always the Control key. UI-free, but for
 //! the signs of the modifiers, which are characters of the icon font.
 
-pub use crate::actions::{Action, Scope};
+pub use crate::actions::Action;
 use crate::icons;
 use crate::key_names::Key;
 

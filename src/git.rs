@@ -1,7 +1,7 @@
 //! Reading a repository with gitoxide (`gix`).
 //!
 //! This module knows nothing about the UI. It turns a repository into plain
-//! data (`RepoData`) that any front end (egui today, maybe GPUI later) can show.
+//! data (`RepoData`) for the views to show.
 
 use std::collections::{BinaryHeap, HashMap, HashSet};
 use std::path::{Path, PathBuf};

@@ -1,144 +1,44 @@
-//! Pieces shared by the branch and repository windows: keyboard handling,
-//! highlighted text, and keeping the selected row in view.
+//! What the branch and repository windows share: the look of their rows, and
+//! the panel with the search box, list and footer.
 
-use eframe::egui::{self, Color32, FontId, Key, Modifiers, Pos2, Shape, Stroke, Vec2, text::LayoutJob};
+use gpui::{App, Div, ElementId, Hsla, Pixels, SharedString, Stateful, Window, div, prelude::*};
 
-use crate::nav;
+use crate::look::{self, pt};
+use crate::theme::{Theme, color};
 
+pub const ROW: f32 = 24.0;
 pub const WIDTH: f32 = 620.0;
 
-/// Keys the window handles itself, taken before the search box sees them.
-#[derive(Default)]
-pub struct Keys {
-    /// Rows to move: ±1 for arrows, ±page for Page Up/Down.
-    pub step: i32,
-    pub home: bool,
-    pub end: bool,
-    pub left: bool,
-    pub right: bool,
-    pub enter: bool,
-    pub ctrl_enter: bool,
-    pub escape: bool,
-    pub ctrl_p: bool,
-    pub delete: bool,
+/// The height for the list that makes the whole window about 70 % of the main one.
+pub fn list_height(window: &Window, cx: &App) -> Pixels {
+    (window.viewport_size().height * 0.7 - look::scaled(130.0, cx)).max(look::scaled(ROW * 5.0, cx))
 }
 
-/// Consume the window's keys. Left/Right, Home/End and Delete are only taken
-/// when the search box is empty, so they still edit the text otherwise.
-pub fn take_keys(ctx: &egui::Context, query_empty: bool, page: i32) -> Keys {
-    ctx.input_mut(|i| {
-        let mut keys = Keys::default();
-        if i.consume_key(Modifiers::NONE, Key::ArrowUp) {
-            keys.step -= 1;
-        }
-        if i.consume_key(Modifiers::NONE, Key::ArrowDown) {
-            keys.step += 1;
-        }
-        if i.consume_key(Modifiers::NONE, Key::PageUp) {
-            keys.step -= page;
-        }
-        if i.consume_key(Modifiers::NONE, Key::PageDown) {
-            keys.step += page;
-        }
-        keys.ctrl_enter = i.consume_key(Modifiers::COMMAND, Key::Enter);
-        keys.enter = i.consume_key(Modifiers::NONE, Key::Enter);
-        keys.escape = i.consume_key(Modifiers::NONE, Key::Escape);
-        keys.ctrl_p = i.consume_key(Modifiers::COMMAND, Key::P);
-        if query_empty {
-            keys.home = i.consume_key(Modifiers::NONE, Key::Home);
-            keys.end = i.consume_key(Modifiers::NONE, Key::End);
-            keys.left = i.consume_key(Modifiers::NONE, Key::ArrowLeft);
-            keys.right = i.consume_key(Modifiers::NONE, Key::ArrowRight);
-            keys.delete = i.consume_key(Modifiers::NONE, Key::Delete);
-        }
-        keys
-    })
+pub fn row(id: impl Into<ElementId>) -> Stateful<Div> {
+    div().id(id).flex().items_center().gap_1().w_full().h(pt(ROW)).pr_4()
 }
 
-/// Move a selection by `keys`, skipping rows `selectable` rejects.
-pub fn move_selection(selected: usize, len: usize, keys: &Keys, selectable: impl Fn(usize) -> bool) -> usize {
-    let by = match keys {
-        Keys { home: true, .. } => isize::MIN,
-        Keys { end: true, .. } => isize::MAX,
-        _ => keys.step as isize,
-    };
-    let at = nav::step_over(Some(selected), len, 0, &selectable);
-    nav::step_over(at, len, by, &selectable).unwrap_or(0)
+/// The look of a row that can be selected.
+pub fn selectable(row: Stateful<Div>, selected: bool, theme: &Theme) -> Stateful<Div> {
+    let hover = color(theme.hover);
+    row.rounded(pt(3.0)).map(|el| if selected { el.bg(color(theme.selection)) } else { el.hover(move |el| el.bg(hover)) })
 }
 
-/// `text` with the characters at the byte offsets in `highlight` drawn in `strong`.
-pub fn highlighted(text: &str, highlight: &[usize], font: &FontId, color: Color32, strong: Color32) -> LayoutJob {
-    let mut job = LayoutJob::default();
-    let normal = egui::TextFormat::simple(font.clone(), color);
-    let marked = egui::TextFormat { underline: egui::Stroke::new(1.0, strong), ..egui::TextFormat::simple(font.clone(), strong) };
-    let mut start = 0;
-    let mut in_mark = false;
-    for (offset, _) in text.char_indices() {
-        let mark = highlight.binary_search(&offset).is_ok();
-        if mark != in_mark && offset > start {
-            job.append(&text[start..offset], 0.0, if in_mark { marked.clone() } else { normal.clone() });
-            start = offset;
-        }
-        in_mark = mark;
-    }
-    if start < text.len() {
-        job.append(&text[start..], 0.0, if in_mark { marked } else { normal });
-    }
-    job
+pub fn header(row: Stateful<Div>, title: &str, theme: &Theme) -> Stateful<Div> {
+    row.items_end().pl_2().pb_1().child(small(title.to_uppercase(), theme).text_size(pt(11.0)))
 }
 
-/// A small filled triangle pointing down (`down`) or right. Drawn instead of a
-/// font character, because not every system font has the arrow glyphs.
-pub fn paint_arrow(painter: &egui::Painter, center: Pos2, size: f32, down: bool, color: Color32) {
-    let h = size / 2.0;
-    let points = if down {
-        vec![center + Vec2::new(-h, -h * 0.5), center + Vec2::new(h, -h * 0.5), center + Vec2::new(0.0, h * 0.6)]
-    } else {
-        vec![center + Vec2::new(-h * 0.5, -h), center + Vec2::new(h * 0.6, 0.0), center + Vec2::new(-h * 0.5, h)]
-    };
-    painter.add(Shape::convex_polygon(points, color, Stroke::NONE));
+/// Weak text at the end of a row.
+pub fn small(text: impl Into<SharedString>, theme: &Theme) -> Div {
+    div().flex_shrink_0().text_size(pt(12.0)).text_color(color(theme.weak)).child(text.into())
 }
 
-/// A toolbar button that opens a list: its text followed by a painted down-arrow.
-pub fn dropdown_button(ui: &mut egui::Ui, enabled: bool, text: &str) -> egui::Response {
-    // Reserve room for the arrow with trailing spaces, then draw it there.
-    let response = ui.add_enabled(enabled, egui::Button::new(format!("{text}    ")));
-    let color = if enabled { ui.visuals().text_color() } else { ui.visuals().weak_text_color() };
-    let center = Pos2::new(response.rect.right() - 11.0, response.rect.center().y);
-    paint_arrow(ui.painter(), center, 8.0, true, color);
-    response
+/// The space before a row's name, for a mark of one character.
+pub fn mark() -> Div {
+    div().w(pt(14.0)).flex_shrink_0().text_center()
 }
 
-/// Height of a row in the lists: 24 points, more for a taller font (step 24).
-pub fn row_height(ctx: &egui::Context) -> f32 {
-    crate::fonts::row_height(ctx, crate::fonts::Row::Picker)
+/// The line below the list; a long message from git scrolls.
+pub fn footer(text: impl Into<SharedString>, text_color: Hsla) -> Stateful<Div> {
+    div().id("footer").max_h(pt(110.0)).overflow_y_scroll().text_size(pt(12.0)).text_color(text_color).child(text.into())
 }
-
-/// Height for the list so the whole window is about 70 % of the main window.
-pub fn list_height(ctx: &egui::Context) -> f32 {
-    (ctx.content_rect().height() * 0.7 - 110.0).max(row_height(ctx) * 5.0)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn selection_skips_headers_and_clamps() {
-        // Rows 0 and 3 are headers.
-        let selectable = |i: usize| i != 0 && i != 3;
-        let down = Keys { step: 1, ..Default::default() };
-        let up = Keys { step: -1, ..Default::default() };
-        assert_eq!(move_selection(2, 6, &down, selectable), 4);
-        assert_eq!(move_selection(4, 6, &up, selectable), 2);
-        assert_eq!(move_selection(1, 6, &up, selectable), 1);
-        assert_eq!(move_selection(5, 6, &down, selectable), 5);
-        assert_eq!(move_selection(0, 6, &Keys::default(), selectable), 1);
-        let page_down = Keys { step: 10, ..Default::default() };
-        assert_eq!(move_selection(1, 6, &page_down, selectable), 5);
-        assert_eq!(move_selection(9, 0, &down, selectable), 0);
-        assert_eq!(move_selection(4, 6, &Keys { home: true, ..Default::default() }, selectable), 1);
-        assert_eq!(move_selection(1, 6, &Keys { end: true, ..Default::default() }, selectable), 5);
-    }
-}
-
