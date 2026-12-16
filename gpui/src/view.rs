@@ -2702,7 +2702,9 @@ mod tests {
     /// there, and a list with all four in Recent, in that order.
     fn known() -> (TempDir, PathBuf, PathBuf) {
         let tmp = temp_dir();
+        // The path as the list gets it from an opened repository: on Windows without `\\?\`.
         let dir = tmp.0.canonicalize().unwrap();
+        let dir = dir.to_str().and_then(|dir| dir.strip_prefix(r"\\?\")).map_or(dir.clone(), PathBuf::from);
         let file = dir.join("repos.txt");
         let mut text = String::new();
         for name in ["one", "two", "three", "gone"] {
