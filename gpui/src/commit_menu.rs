@@ -150,6 +150,10 @@ impl CommitMenu {
         self.open.is_some()
     }
 
+    pub fn is_running(&self) -> bool {
+        self.running.is_some()
+    }
+
     /// What git is doing, or did.
     pub fn status(&self) -> Option<String> {
         match (&self.running, &self.result) {

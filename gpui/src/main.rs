@@ -52,6 +52,9 @@ mod search;
 #[path = "../../src/stash.rs"]
 mod stash;
 #[allow(dead_code)]
+#[path = "../../src/watch.rs"]
+mod watch;
+#[allow(dead_code)]
 #[path = "../../src/worktree.rs"]
 mod worktree;
 

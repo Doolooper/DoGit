@@ -33,6 +33,7 @@ use crate::repo_picker::{RepoEvent, RepoPicker, Source};
 use crate::search::{self, Query};
 use crate::stashes::Stashes;
 use crate::theme::{Theme, color};
+use crate::watch::{self, GitDirs, Poll, RepoWatcher};
 
 const ROW: f32 = 24.0;
 
@@ -73,6 +74,22 @@ struct Found {
     query: Query,
     view: View,
 }
+
+impl Found {
+    fn new(query: Query, commits: Vec<usize>) -> Self {
+        Self { query, view: View { graph: Graph::dots(commits.len()), commits } }
+    }
+
+    /// The same commits where they are in `new`, until the search has run again.
+    fn moved(self, old: &RepoData, new: &RepoData) -> Self {
+        let mut commits: Vec<usize> = self.view.commits.iter().filter_map(|&i| new.index_of.get(&old.commits[i].id).copied()).collect();
+        commits.sort_unstable();
+        Self::new(self.query, commits)
+    }
+}
+
+/// What is at the top of the history: the commit, and the row it is on.
+type Place = (ObjectId, usize);
 
 /// The file whose history is shown, or being read.
 struct Following {
@@ -200,6 +217,11 @@ pub struct DoGit {
     /// The jobs that read a repository, the selection, a file's history, a
     /// blame, and that search. Replacing one drops its answer.
     loading: Task<()>,
+    is_loading: bool,
+    /// The running reload is for changes made elsewhere: nobody asked for it.
+    by_itself: bool,
+    /// The git folders that are watched, and the job that waits for changes there.
+    watching: Option<(GitDirs, Task<()>)>,
     reading: Task<()>,
     tracing: Task<()>,
     blaming: Task<()>,
@@ -295,6 +317,9 @@ impl DoGit {
             details_width: px(380.0),
             diff_height: px(300.0),
             loading: Task::ready(()),
+            is_loading: false,
+            by_itself: false,
+            watching: None,
             reading: Task::ready(()),
             tracing: Task::ready(()),
             blaming: Task::ready(()),
@@ -327,6 +352,7 @@ impl DoGit {
             self.changes = None;
             self.stashes = None;
             self.remote = None;
+            self.watching = None;
             self.search_open = false;
             self.following = None;
             self.tracing = Task::ready(());
@@ -334,6 +360,8 @@ impl DoGit {
             self.close_pickers(cx);
             self.commit_menu.update(cx, |menu, cx| menu.forget(cx));
         }
+        self.is_loading = true;
+        self.by_itself = false;
         let job = cx.background_spawn(async move {
             let repo = match previous {
                 Some(previous) => git::reload(&previous),
@@ -353,15 +381,20 @@ impl DoGit {
     }
 
     fn loaded(&mut self, result: anyhow::Result<Loaded>, cx: &mut Context<Self>) {
+        self.is_loading = false;
         let previous = self.selected_id();
         let mut loaded = match result {
             Ok(loaded) => loaded,
+            // Perhaps in the middle of what git does there. Keep what is shown:
+            // a message may be half written, and the next change reads it again.
+            Err(_) if std::mem::take(&mut self.by_itself) => return,
             Err(error) => {
                 self.state = State::Failed(format!("{error:#}"));
                 self.selected = None;
                 self.changes = None;
                 self.stashes = None;
                 self.remote = None;
+                self.watching = None;
                 return;
             }
         };
@@ -401,11 +434,16 @@ impl DoGit {
             self.changes = Some(changes);
             self.stashes = Some(stashes);
         }
-        // Show what is known of the file's history until it is read again.
-        if let (State::Ready(old), Some(_)) = (&mut self.state, &self.following) {
-            loaded.file = old.file.take().map(|file| FileView::new(&loaded.repo, file.paths));
+        let place = self.place();
+        // Show what is known of the file's history and the search until they are read again.
+        if let State::Ready(old) = &mut self.state {
+            if self.following.is_some() {
+                loaded.file = old.file.take().map(|file| FileView::new(&loaded.repo, file.paths));
+            }
+            loaded.found = old.found.take().map(|found| found.moved(&old.repo, &loaded.repo));
         }
         self.state = State::Ready(Box::new(loaded));
+        self.keep_place(place);
         match (&mut self.selected, commit) {
             // The same commit, perhaps further down: what was read of it still holds.
             (Some(selected), Some(commit)) => selected.commit = commit,
@@ -416,8 +454,84 @@ impl DoGit {
         {
             self.select(head, cx);
         }
-        self.search(cx);
+        self.search_again(cx);
         self.read_file_history(false, cx);
+        self.watch(cx);
+    }
+
+    /// What is at the top of the history, unless that is its start: new commits show there.
+    fn place(&self) -> Option<Place> {
+        let State::Ready(loaded) = &self.state else { return None };
+        let down = -self.history.0.borrow().base_handle.offset().y;
+        let row = (down / px(ROW)) as usize;
+        let commit = loaded.commit_at(row).filter(|_| down > px(0.0))?;
+        Some((loaded.repo.commits[commit].id, row))
+    }
+
+    /// Scroll so that what was at the top is there again, if it is still shown.
+    fn keep_place(&self, place: Option<Place>) {
+        let (State::Ready(loaded), Some((id, before))) = (&self.state, place) else { return };
+        let Some(row) = loaded.repo.index_of.get(&id).and_then(|&commit| loaded.row_of(commit)) else { return };
+        let list = self.history.0.borrow().base_handle.clone();
+        let offset = list.offset();
+        list.set_offset(Point::new(offset.x, offset.y - px(ROW) * (row as f32 - before as f32)));
+    }
+
+    /// Watch the git folder, to show what is done in a terminal or an editor.
+    fn watch(&mut self, cx: &mut Context<Self>) {
+        let State::Ready(loaded) = &self.state else { return };
+        let dirs = GitDirs::of(&loaded.repo.handle.to_thread_local());
+        // GPUI's tests allow no other threads: they bring their own changes to `follow`.
+        if cfg!(test) || self.watching.as_ref().is_some_and(|(watched, _)| *watched == dirs) {
+            return;
+        }
+        let (wake, woken) = async_channel::bounded(1);
+        // When it is full, the window has yet to look.
+        let watcher = RepoWatcher::new(dirs.clone(), move |_| {
+            let _ = wake.try_send(());
+        });
+        self.watching = watcher.map(|watcher| (dirs, self.follow(move |can_act| watcher.poll(can_act), woken, cx)));
+    }
+
+    /// Look at what `poll` has collected whenever `woken`, once that is ready.
+    fn follow(&self, poll: impl Fn(bool) -> Poll + 'static, woken: async_channel::Receiver<()>, cx: &mut Context<Self>) -> Task<()> {
+        cx.spawn(async move |this, cx| {
+            while woken.recv().await.is_ok() {
+                let mut wait = Some(watch::QUIET);
+                while let Some(time) = wait {
+                    cx.background_executor().timer(time).await;
+                    let next = this.update(cx, |this, cx| match poll(this.can_refresh(cx)) {
+                        Poll::Idle => None,
+                        Poll::Wait(time) => Some(time),
+                        Poll::Ready(changes) => {
+                            this.changed_elsewhere(changes, cx);
+                            None
+                        }
+                    });
+                    let Ok(next) = next else { return };
+                    wait = next;
+                }
+            }
+        })
+    }
+
+    /// Not while a repository is read or a git command runs here, which is followed by a reload.
+    fn can_refresh(&self, cx: &App) -> bool {
+        let busy = self.changes.as_ref().is_some_and(|changes| changes.read(cx).is_busy());
+        !(self.is_loading || busy || self.is_syncing(cx) || self.commit_menu.read(cx).is_running())
+    }
+
+    fn changed_elsewhere(&mut self, changes: watch::Changes, cx: &mut Context<Self>) {
+        if changes.history {
+            self.reload_history(cx);
+            self.by_itself = true;
+        }
+        if changes.history || changes.status {
+            self.with_changes(cx, |changes, cx| changes.refresh(cx));
+        }
+        if changes.stash {
+            self.with_stashes(cx, |stashes, cx| stashes.refresh(cx));
+        }
     }
 
     fn head_commit(&self) -> Option<usize> {
@@ -488,9 +602,12 @@ impl DoGit {
             }
         };
         following.error = None;
-        let file = loaded.file.insert(FileView::new(&loaded.repo, paths));
+        let file = FileView::new(&loaded.repo, paths);
+        let place = self.place();
+        let State::Ready(loaded) = &mut self.state else { return };
+        let file = loaded.file.insert(file);
         if self.search_open {
-            return self.search(cx);
+            return if opened { self.search(cx) } else { self.search_again(cx) };
         }
         // Keep the selected commit if it changed the file, else take the first that did.
         let kept = self.selected.as_ref().map(|s| s.commit).filter(|commit| file.view.commits.binary_search(commit).is_ok());
@@ -501,6 +618,8 @@ impl DoGit {
         }
         if opened {
             self.scroll_to_selected();
+        } else {
+            self.keep_place(place);
         }
     }
 
@@ -698,6 +817,15 @@ impl DoGit {
 
     /// Show the commits that match what is typed, or all when there is nothing to look for.
     fn search(&mut self, cx: &mut Context<Self>) {
+        self.run_search(false, cx);
+    }
+
+    /// The same search, after a reload: the list stays where it is.
+    fn search_again(&mut self, cx: &mut Context<Self>) {
+        self.run_search(true, cx);
+    }
+
+    fn run_search(&mut self, again: bool, cx: &mut Context<Self>) {
         self.searching = None;
         let query = if self.search_open { Query::parse(self.search_field.read(cx).text()) } else { None };
         let State::Ready(loaded) = &mut self.state else { return };
@@ -710,7 +838,7 @@ impl DoGit {
         };
         if loaded.repo.commits.len() <= search::INLINE_ROWS {
             let commits = query.run(&loaded.repo, loaded.file.as_ref().map(|file| &file.view.commits[..]));
-            self.show_found(query, commits, cx);
+            self.show_found(query, commits, again, cx);
             return;
         }
         let (repo, wanted) = (Arc::clone(&loaded.repo), query.clone());
@@ -720,21 +848,23 @@ impl DoGit {
             let commits = job.await;
             this.update(cx, |this, cx| {
                 this.searching = None;
-                this.show_found(query, commits, cx);
+                this.show_found(query, commits, again, cx);
             })
             .ok();
         }));
         cx.notify();
     }
 
-    fn show_found(&mut self, query: Query, commits: Vec<usize>, cx: &mut Context<Self>) {
+    fn show_found(&mut self, query: Query, commits: Vec<usize>, again: bool, cx: &mut Context<Self>) {
+        let place = self.place();
         let State::Ready(loaded) = &mut self.state else { return };
         let first = commits.first().copied();
-        loaded.found = Some(Found { query, view: View { graph: Graph::dots(commits.len()), commits } });
+        loaded.found = Some(Found::new(query, commits));
         // Keep the selected commit if it matches, else take the first that does.
         let kept = self.selected.as_ref().is_some_and(|s| loaded.row_of(s.commit).is_some());
         match first {
             Some(first) if !kept => self.select(first, cx),
+            _ if again => self.keep_place(place),
             _ => self.scroll_to_selected(),
         }
         cx.notify();
@@ -2769,6 +2899,140 @@ mod tests {
         assert_eq!(menu(cx), None);
         keys(cx, &cmd("1"));
         assert_eq!(view.read_with(cx, |view, _| view.mode), Mode::History);
+    }
+
+    const HISTORY: watch::Changes = watch::Changes { history: true, status: true, stash: false };
+
+    /// As the watcher says it, once the folder is quiet.
+    fn changed(view: &Entity<DoGit>, changes: watch::Changes, cx: &mut VisualTestContext) {
+        view.update(cx, |view, cx| view.changed_elsewhere(changes, cx));
+        cx.run_until_parked();
+    }
+
+    /// The message of the commit at the top of the history, if it is scrolled, and how far into it.
+    fn top(view: &Entity<DoGit>, cx: &mut VisualTestContext) -> Option<(String, i32)> {
+        view.read_with(cx, |view, _| {
+            let (State::Ready(loaded), Some((id, _))) = (&view.state, view.place()) else { return None };
+            let down = -f32::from(view.history.0.borrow().base_handle.offset().y);
+            Some((loaded.repo.commits[loaded.repo.index_of[&id]].summary.to_string(), (down % ROW) as i32))
+        })
+    }
+
+    fn scroll_history(by: f32, cx: &mut VisualTestContext) {
+        let (position, delta) = (point(px(300.0), px(300.0)), ScrollDelta::Pixels(point(px(0.0), px(-by))));
+        cx.simulate_event(ScrollEvent { position, delta, ..Default::default() });
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn waits_for_quiet_and_for_git_before_reading_again(cx: &mut TestAppContext) {
+        let (_tmp, repo) = branched();
+        let (view, cx) = &mut open(&repo, cx);
+        let changes = view.read_with(cx, |view, _| view.changes.clone().unwrap());
+        let before = rows(view, cx);
+        // In place of the watcher, which works in a thread of its own.
+        let pending = Rc::new(std::cell::Cell::new(None));
+        let (wake, woken) = async_channel::bounded(1);
+        let collected = Rc::clone(&pending);
+        let poll = move |can_act: bool| match collected.get() {
+            None => Poll::Idle,
+            Some(_) if !can_act => Poll::Wait(watch::QUIET),
+            Some(changes) => {
+                collected.set(None);
+                Poll::Ready(changes)
+            }
+        };
+        let _watching = view.update(cx, |view, cx| view.follow(poll, woken, cx));
+        cx.run_until_parked();
+        let elsewhere = |cx: &mut VisualTestContext| {
+            git(&repo, &["commit", "-q", "--allow-empty", "-m", "elsewhere"]);
+            pending.set(Some(HISTORY));
+            wake.try_send(()).unwrap();
+            cx.run_until_parked();
+        };
+        let quiet = |cx: &mut VisualTestContext| {
+            cx.executor().advance_clock(watch::QUIET);
+            cx.run_until_parked();
+        };
+
+        elsewhere(cx);
+        assert_eq!(rows(view, cx), before);
+        quiet(cx);
+        assert_eq!(rows(view, cx), before + 1);
+
+        assert!(changes.update(cx, |changes, cx| changes.hold(cx)));
+        elsewhere(cx);
+        quiet(cx);
+        quiet(cx);
+        assert_eq!(rows(view, cx), before + 1);
+        changes.update(cx, |changes, cx| changes.release(cx));
+        quiet(cx);
+        assert_eq!(rows(view, cx), before + 2);
+    }
+
+    #[gpui::test]
+    fn the_history_stays_where_it_is_when_commits_arrive(cx: &mut TestAppContext) {
+        let (_tmp, repo) = sixty();
+        let (view, cx) = &mut open(&repo, cx);
+        let arrive = |message: &str| {
+            git(&repo, &["commit", "-q", "--allow-empty", "-m", message]);
+        };
+        // At its start, the new commit shows; the selection stays on its commit.
+        keys(cx, "down down");
+        let commit = selected_message(view, cx);
+        arrive("commit 60");
+        changed(view, HISTORY, cx);
+        assert_eq!((rows(view, cx), top(view, cx)), (61, None));
+        assert_eq!(selected_message(view, cx), commit);
+
+        // Further down, what is read stays in place, to the pixel.
+        scroll_history(ROW * 10.0 + 7.0, cx);
+        let before = top(view, cx);
+        assert_eq!(before, Some(("commit 50".into(), 7)));
+        arrive("commit 61");
+        arrive("commit 62");
+        changed(view, HISTORY, cx);
+        assert_eq!((rows(view, cx), top(view, cx)), (63, before));
+
+        // So do the matches of a search, with the new ones among them.
+        keys(cx, &cmd("f"));
+        cx.simulate_input("commit");
+        cx.run_until_parked();
+        scroll_history(ROW * 5.0, cx);
+        let before = top(view, cx);
+        assert!(before.is_some());
+        arrive("commit 63");
+        arrive("no match");
+        changed(view, HISTORY, cx);
+        assert_eq!((rows(view, cx), top(view, cx)), (64, before));
+    }
+
+    #[gpui::test]
+    fn reads_what_changed_and_keeps_the_history_when_it_cannot(cx: &mut TestAppContext) {
+        let (_tmp, repo) = stashed(&["old"]);
+        let (view, cx) = &mut open(&repo, cx);
+        let (changes, stashes) = view.read_with(cx, |view, _| (view.changes.clone().unwrap(), view.stashes.clone().unwrap()));
+        std::fs::write(repo.join("new.txt"), "new\n").unwrap();
+        git(&repo, &["add", "new.txt"]);
+        changed(view, watch::Changes { status: true, ..Default::default() }, cx);
+        assert_eq!(lists(&changes, cx)[2], "new.txt");
+        git(&repo, &["stash", "push", "-q", "-m", "elsewhere"]);
+        changed(view, watch::Changes { status: true, stash: true, ..Default::default() }, cx);
+        assert_eq!(stashes.read_with(cx, |s, _| s.titles().join(" ")), "elsewhere old");
+        assert_eq!(lists(&changes, cx)[2], "");
+
+        // The branch in the toolbar follows a checkout.
+        git(&repo, &["checkout", "-q", "-b", "topic"]);
+        changed(view, HISTORY, cx);
+        let branch = |cx: &mut VisualTestContext| view.read_with(cx, |view, _| if let State::Ready(loaded) = &view.state { loaded.repo.head_branch.clone() } else { None });
+        assert_eq!(branch(cx).as_deref(), Some("topic"));
+
+        // A repository that cannot be read: an error only for who asks.
+        std::fs::rename(repo.join(".git/HEAD"), repo.join(".git/HEAD.away")).unwrap();
+        changed(view, HISTORY, cx);
+        assert_eq!((branch(cx).as_deref(), rows(view, cx)), (Some("topic"), 1));
+        keys(cx, "f5");
+        assert!(view.read_with(cx, |view, _| matches!(view.state, State::Failed(_))));
     }
 
     /// Draw the screens of the repository at `DOGIT_TEST_REPO` into PNG files in

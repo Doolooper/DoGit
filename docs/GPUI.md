@@ -60,14 +60,22 @@ cargo run --release --manifest-path gpui/Cargo.toml -- /path/to/some/repo
   or a click), Apply, Pop, and Drop, which asks first, by button or
   right click. The list is read again after each command, on reload, and
   when the window comes to the front.
+- Commits, checkouts, branches, stashes and `git add` made in a terminal or
+  editor show by themselves (`watch.rs`, as in the egui app), once `.git` has
+  been quiet for 0.3 s and no git command runs here. The history stays on the
+  commits being read when new ones arrive above them, also in a search; at
+  its start it shows the new ones. If such a reload fails, what is shown
+  stays. Changed files that are not staged still show when the window comes
+  to the front.
 - Arrow keys, Page Up/Down, Home/End; Cmd/Ctrl+O, R and Q; panels that
   resize; scrollbars; light and dark following the system.
 
 `gpui/` is a crate of its own, so its dependencies and lock file stay out of
-the app's. It compiles seventeen UI-free modules straight from `src/` with
+the app's. It compiles eighteen UI-free modules straight from `src/` with
 `#[path]`: `badges`, `branches`, `commit_ops`,
 `conflicts`, `diff`, `errlog`, `file_history`, `file_tree`, `fuzzy`, `git`, `graph`, `highlight`,
-`remote`, `repos`, `search`, `stash`, `worktree`.
+`remote`, `repos`, `search`, `stash`, `watch`,
+`worktree`.
 
 Both apps keep the list of repositories in the same `repos.txt`. This one
 reads it again before each change; the egui app only reads it at start, so if
@@ -104,7 +112,7 @@ Stashes mode and everything added after it; the binary is with all of it.
 
 | | GPUI | egui |
 |---|---|---|
-| Binary | 6,962,064 bytes | 6,575,520 bytes |
+| Binary | 7,013,776 bytes | 6,575,520 bytes |
 | Binary, bare window only | 4,572,592 bytes | 4,111,504 bytes |
 | Memory, bare window (one run) | 69 MB | 74 MB |
 | Memory, small repository | 63–71 MB | 110–140 MB |
@@ -113,7 +121,7 @@ Stashes mode and everything added after it; the binary is with all of it.
 | Launch to window on screen, large | 300–358 ms | 321–339 ms |
 | CPU time, first 5 s, large | 2.03–2.09 s | 2.19–2.21 s |
 | CPU time while idle | none | none |
-| Crates, macOS / Windows / Linux | 347 / 327 / 500 | 259 / 247 / 333 |
+| Crates, macOS / Windows / Linux | 351 / 330 / 505 | 259 / 247 / 333 |
 
 Read the first rows with care: **the GPUI build has only part of the
 features**, so its binary, memory and CPU time will grow. The bare windows
@@ -123,8 +131,15 @@ Search, text fields, Changes and committing added 315,600 bytes to the GPUI
 build (from 6,098,928), the Stashes mode 116,144, resolving conflicts 49,712,
 the branch window 132,560, the repository window 66,448, file history and
 blame 66,400, fetch, pull and push 66,384, and the menus of commits and
-stashes 49,888; none of them a new crate. The GPUI build is
+stashes 49,888; none of them a new crate. Watching the repository added
+51,712, with `notify` (the version and features of the egui app; four new
+crates on macOS). The GPUI build is
 now the larger one, with fewer features.
+
+Watching, with the release build: nothing is read or drawn while nothing
+changes (0.01 s of CPU in 15 s). 30 commits made at once are one reload. In
+the large repository a commit made in a terminal shows 394–414 ms later, 300
+of them the wait for quiet, and takes 0.12–0.14 s of CPU.
 
 "CPU time while idle" was none in six of eight GPUI runs; the first two,
 right after a build, used 0.1–0.3 s in four seconds, not looked into.
@@ -173,6 +188,11 @@ right after a build, used 0.1–0.3 s in four seconds, not looked into.
   the branch tree only there. Of two bindings equally deep, the one added
   later wins.
 
+- **Tests allow no other threads.** GPUI's test runner fails a test that is
+  woken from a thread of its own, as the watcher's is. The window's side of it
+  (`DoGit::follow`) takes what it waits for as arguments, so the tests bring
+  their own; the real watcher was run in the app, on a throwaway repository.
+
 ## Not checked
 
 - **Windows and Linux**: nothing was compiled or run there. Linux also
@@ -195,5 +215,5 @@ right after a build, used 0.1–0.3 s in four seconds, not looked into.
    them.
 4. The rest of the screens: settings (shortcuts, fonts), themes and accent,
    the history of HEAD only.
-5. The app around the window: tray, single instance, watching `.git`, start
-   at sign-in, toolbar in the title bar.
+5. The app around the window: tray, single instance, start at sign-in,
+   toolbar in the title bar.

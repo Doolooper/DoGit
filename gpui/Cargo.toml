@@ -17,6 +17,10 @@ gpui = { version = "0.3.0", default-features = false, features = ["font-kit"] }
 # `runtime_shaders`: macOS compiles the Metal shaders at start, so building
 # does not need Xcode's separate Metal toolchain.
 gpui_platform = { version = "0.3.0", default-features = false, features = ["font-kit", "runtime_shaders"] }
+# Watches `.git`, with the features the egui app uses.
+notify = { version = "9.0.0", default-features = false, features = ["macos_fsevent"] }
+# GPUI has it too: the watcher's thread wakes the window's.
+async-channel = { version = "2.5", default-features = false }
 # The version GPUI itself uses: cursor steps over whole characters.
 unicode-segmentation = "1"
 
