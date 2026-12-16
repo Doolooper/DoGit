@@ -100,12 +100,13 @@ mod settings;
 mod shortcut_list;
 mod stashes;
 mod theme;
+mod title_bar;
 mod view;
 
 use std::path::PathBuf;
 use std::time::Instant;
 
-use gpui::{App, Bounds, TitlebarOptions, WindowBounds, WindowOptions, prelude::*, px, size};
+use gpui::{App, Bounds, TitlebarOptions, WindowBounds, WindowOptions, point, prelude::*, px, size};
 use config::Config;
 use instance::{Request, Start};
 use keys::Quit;
@@ -168,16 +169,18 @@ fn main() {
         .detach();
         cx.on_action(|_: &Quit, cx| cx.quit());
         cx.on_window_closed(|cx, _| cx.quit()).detach();
+        let config = Config::load();
+        let (x, y) = title_bar::buttons_at(title_bar::HEIGHT * config.zoom);
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(1280.0), px(800.0)), cx))),
-            window_min_size: Some(size(px(760.0), px(400.0))),
+            window_min_size: Some(size(px(title_bar::min_window_width()), px(400.0))),
             show,
             focus: show,
-            titlebar: Some(TitlebarOptions { title: Some("DoGit (GPUI)".into()), ..Default::default() }),
+            titlebar: Some(TitlebarOptions { title: Some("DoGit (GPUI)".into()), appears_transparent: title_bar::IN_TOOLBAR, traffic_light_position: Some(point(px(x), px(y))) }),
             ..Default::default()
         };
         cx.open_window(options, move |window, cx| {
-            let view = cx.new(|cx| DoGit::new(path, Box::new(RepoList::load), Config::load(), started, window, cx));
+            let view = cx.new(|cx| DoGit::new(path, Box::new(RepoList::load), config, started, window, cx));
             view.update(cx, |view, cx| {
                 view.serve(tray, requests, woken, window, cx);
                 if !show {

@@ -201,7 +201,7 @@ impl Remote {
                     .child(div().absolute().top_0().left_0().h_full().w(relative(running.percent.unwrap_or(0.0))).bg(color(theme.selection)))
                     .child(parts::cut("progress", text).relative()),
             )
-            .child(cancel.on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.cancel(cx))).debug_selector(|| "cancel-remote".into()))
+            .child(cancel.on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.cancel(cx))).block_mouse_except_scroll().debug_selector(|| "cancel-remote".into()))
     }
 
     fn buttons(&self, theme: &'static Theme, cx: &mut Context<Self>) -> gpui::Div {
@@ -229,6 +229,7 @@ impl Remote {
             parts::button(id, label, enabled, theme)
                 .icon(icon)
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| act(this, cx)))
+                .block_mouse_except_scroll()
                 .tooltip(parts::tip(tip))
                 .debug_selector(|| id.into())
         };

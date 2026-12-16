@@ -11,8 +11,8 @@ use std::time::{Duration, Instant};
 
 use gix::ObjectId;
 use gpui::{
-    AnyWindowHandle, App, ClickEvent, Context, DragMoveEvent, Entity, FocusHandle, Focusable, MouseButton, MouseDownEvent, Pixels, Point, ScrollHandle, ScrollStrategy,
-    SharedString, Task, UniformListScrollHandle, Window, div, prelude::*, px, relative, uniform_list,
+    AnyWindowHandle, App, ClickEvent, Context, DragMoveEvent, Entity, FocusHandle, Focusable, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollHandle, ScrollStrategy,
+    SharedString, Task, UniformListScrollHandle, Window, div, point, prelude::*, px, relative, uniform_list,
 };
 
 use crate::badges::{BadgeRules, RowBadges};
@@ -43,6 +43,7 @@ use crate::shortcut_list::{Closed, ShortcutList};
 use crate::shortcuts::{self, Action};
 use crate::stashes::Stashes;
 use crate::theme::{Theme, color};
+use crate::title_bar;
 use crate::tray::{Tray, TrayCommand};
 use crate::watch::{self, GitDirs, Poll, RepoWatcher};
 
@@ -232,6 +233,8 @@ pub struct DoGit {
     tray: Option<Tray>,
     /// Waits for clicks there and for later launches.
     serving: Task<()>,
+    /// The mouse was pressed on the empty part of the toolbar: moving it moves the window.
+    bar_pressed: bool,
     /// Select the commit HEAD is at when the history is read: a checkout moved it.
     to_head: bool,
     /// "Current branch only"; `Loaded::line` follows when it is worked out.
@@ -347,7 +350,15 @@ impl DoGit {
         // The tray's menu has the list.
         cx.observe(&repo_picker, |this, _, cx| this.update_tray(cx)).detach();
         // Its button has the number of problems.
-        cx.observe(&settings, |_, _, cx| cx.notify()).detach();
+        cx.observe_in(&settings, window, |_, _, window, cx| {
+            // With another zoom the toolbar has another height.
+            if title_bar::IN_TOOLBAR {
+                let (x, y) = title_bar::buttons_at(look::scaled(title_bar::HEIGHT, cx).into());
+                window.set_traffic_light_position(point(px(x), px(y)));
+            }
+            cx.notify();
+        })
+        .detach();
         // The toolbar says what it does and did.
         cx.observe(&commit_menu, |_, _, cx| cx.notify()).detach();
         let window_handle = window.window_handle();
@@ -369,6 +380,7 @@ impl DoGit {
             closing,
             tray: None,
             serving: Task::ready(()),
+            bar_pressed: false,
             window: window_handle,
             to_head: false,
             head_only: false,
@@ -1225,7 +1237,7 @@ impl DoGit {
         }
     }
 
-    fn toolbar(&self, theme: &'static Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn toolbar(&self, theme: &'static Theme, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let name_of = |path: &Path| path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned();
         let mut branch = None;
         let path = self.path();
@@ -1254,6 +1266,8 @@ impl DoGit {
             div()
                 .id(id)
                 .debug_selector(|| id.into())
+                // Or a press would move the window.
+                .block_mouse_except_scroll()
                 .flex()
                 .flex_shrink_0()
                 .items_center()
@@ -1272,19 +1286,25 @@ impl DoGit {
                 .tooltip(parts::tip(tip))
                 .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.show_mode(mode, window, cx)))
         };
-        div()
+        let bar = div()
             .flex()
             .flex_shrink_0()
             .items_center()
             .gap_2()
-            .h(pt(38.0))
+            .h(pt(title_bar::HEIGHT))
             .px_3()
+            .id("toolbar")
+            .debug_selector(|| "toolbar".into())
+            // In full screen the system takes the window buttons away.
+            .when(title_bar::IN_TOOLBAR, |el| as_title_bar(el, window.is_fullscreen(), cx));
+        bar
             .border_b_1()
             .border_color(color(theme.line))
             .child(
                 parts::button("repository", format!("{name} ▾"), !self.is_syncing(cx), theme)
                     .icon(icons::FOLDER)
                     .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.open(&Open, window, cx)))
+                    .block_mouse_except_scroll()
                     .flex_shrink(1.0)
                     .min_w_0()
                     .max_w(pt(260.0))
@@ -1299,6 +1319,7 @@ impl DoGit {
                     parts::button("branch", format!("{branch} ▾"), true, theme)
                         .icon(icons::BRANCH)
                         .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.open_branches(None, window, cx)))
+                        .block_mouse_except_scroll()
                         .flex_shrink(1.0)
                         .min_w_0()
                         .max_w(pt(320.0))
@@ -1312,6 +1333,7 @@ impl DoGit {
                 Some(status) => parts::cut("commit-status", status)
                     .flex_1()
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.commit_menu.update(cx, CommitMenu::dismiss)))
+                    .block_mouse_except_scroll()
                     .into_any_element(),
                 None => parts::cut("detail", detail).flex_1().text_color(color(theme.weak)).into_any_element(),
             })
@@ -1339,6 +1361,7 @@ impl DoGit {
                 parts::button("search", "", true, theme)
                     .icon(icons::SEARCH)
                     .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.open_search(&Search, window, cx)))
+                    .block_mouse_except_scroll()
                     .debug_selector(|| "search".into())
                     .tooltip(parts::tip(keys::tip("Search the history", Action::Search, cx))),
             )
@@ -1346,6 +1369,7 @@ impl DoGit {
                 parts::button("reload", "", true, theme)
                     .icon(icons::RELOAD)
                     .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.reload(&Reload, window, cx)))
+                    .block_mouse_except_scroll()
                     .debug_selector(|| "reload".into())
                     .tooltip(parts::tip(keys::tip("Reload", Action::Reload, cx))),
             )
@@ -1354,6 +1378,7 @@ impl DoGit {
                     .icon(icons::SETTINGS)
                     .hue(if problems > 0 { theme.modified } else { theme.text })
                     .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.open_settings(&OpenSettings, window, cx)))
+                    .block_mouse_except_scroll()
                     .debug_selector(|| "settings".into())
                     .tooltip(parts::tip(match problems {
                         0 => format!("Settings ({})", shortcuts::cmd(",")),
@@ -1785,7 +1810,7 @@ impl Render for DoGit {
             .text_color(color(theme.text))
             .text_size(pt(13.0))
             .when_some(look::ui_font(cx), |el, font| el.font_family(font))
-            .child(self.toolbar(theme, cx))
+            .child(self.toolbar(theme, window, cx))
             .children(self.errors(theme, cx))
             .child(div().flex_1().min_h_0().child(body))
             .child(self.branch_picker.clone())
@@ -1799,10 +1824,31 @@ impl Render for DoGit {
     }
 }
 
+/// The toolbar as the title bar: room for the window buttons, its empty part
+/// moves the window, and a double click there does what the system is set to.
+/// What can be clicked in it blocks the mouse, so that it does neither.
+fn as_title_bar(bar: gpui::Stateful<gpui::Div>, fullscreen: bool, cx: &mut Context<DoGit>) -> gpui::Stateful<gpui::Div> {
+    bar.when(!fullscreen, |el| el.pl(px(title_bar::room())))
+        .on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, _, _| this.bar_pressed = true))
+        .on_mouse_up(MouseButton::Left, cx.listener(|this, _: &MouseUpEvent, _, _| this.bar_pressed = false))
+        .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _: &MouseUpEvent, _, _| this.bar_pressed = false))
+        .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, _| {
+            // The system has the mouse from here on, also its release. GPUI's test platform cannot move.
+            if std::mem::take(&mut this.bar_pressed) && event.dragging() && !cfg!(test) {
+                window.start_window_move();
+            }
+        }))
+        .on_click(|event: &ClickEvent, window, _| {
+            if event.click_count() == 2 {
+                window.titlebar_double_click();
+            }
+        })
+}
+
 /// The window driven with simulated input, drawn without a screen.
 #[cfg(test)]
 mod tests {
-    use gpui::{Modifiers, MouseButton, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext, point, size};
+    use gpui::{Modifiers, MouseButton, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext, size};
 
     use super::*;
     use crate::changes::Side;
@@ -1866,7 +1912,7 @@ mod tests {
         let (view, cx) = &mut open(&repo, cx);
         assert_eq!(selected(view, cx), None);
         // The second row, below the toolbar.
-        cx.simulate_click(point(px(400.0), px(38.0 + ROW * 1.5)), Modifiers::none());
+        cx.simulate_click(point(px(400.0), px(title_bar::HEIGHT + ROW * 1.5)), Modifiers::none());
         cx.run_until_parked();
         assert_eq!(selected(view, cx), Some(1));
         keys(cx, "down down up");
@@ -3448,7 +3494,8 @@ mod tests {
             let mut config = Config::default();
             config.zoom = zoom;
             let (_view, cx) = &mut open_with(Some(&repo), Box::new(RepoList::default), config, cx);
-            cx.simulate_resize(size(px(760.0), px(400.0)));
+            let width = px(title_bar::min_window_width());
+            cx.simulate_resize(size(width, px(400.0)));
             cx.run_until_parked();
             let mut right = px(0.0);
             for id in ["repository", "branch", "fetch", "pull", "push", "head-only", "history-mode", "changes-mode", "stashes-mode", "search", "reload", "settings"] {
@@ -3456,7 +3503,7 @@ mod tests {
                 assert!(bounds.left() >= right && bounds.size.width > px(20.0), "zoom {zoom}, {id}: {bounds:?} after {right:?}");
                 right = bounds.right();
             }
-            assert!(right <= px(760.0), "zoom {zoom}: {right:?}");
+            assert!(right <= width, "zoom {zoom}: {right:?}");
         }
     }
 
@@ -3838,6 +3885,14 @@ mod tests {
         assert_eq!(now(cx), (false, true));
         come_back(cx);
 
+        // From full screen, which it leaves first.
+        cx.update(|window, _| window.toggle_fullscreen());
+        assert!(!cx.simulate_close());
+        assert_eq!(now(cx), (false, true));
+        cx.executor().advance_clock(Duration::from_secs(1));
+        assert!(!cx.update(|window, _| window.is_fullscreen()));
+        come_back(cx);
+
         // The settings menu has it, by mouse and keys, and another app may change the file.
         keys(cx, &cmd(","));
         press_on("closing-Quit", MouseButton::Left, cx);
@@ -3901,6 +3956,50 @@ mod tests {
         ask(Request::Open(empty.0.clone()), cx);
         assert_eq!(path(cx), before);
         assert!(view.read_with(cx, |view, cx| view.repo_picker.read(cx).is_open()));
+    }
+
+    /// Pressing beside its buttons would move the window; pressing on one does not.
+    #[cfg(target_os = "macos")]
+    #[gpui::test]
+    fn the_toolbar_is_the_title_bar(cx: &mut TestAppContext) {
+        let (_tmp, repo) = sixty();
+        let (view, cx) = &mut open(&repo, cx);
+        let pressed = |cx: &mut VisualTestContext| view.read_with(cx, |view, _| view.bar_pressed);
+        let press = |at: Point<Pixels>, cx: &mut VisualTestContext| {
+            cx.simulate_mouse_move(at, None, Modifiers::none());
+            cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::none());
+            let on_bar = pressed(cx);
+            cx.simulate_mouse_up(at, MouseButton::Left, Modifiers::none());
+            cx.run_until_parked();
+            assert!(!pressed(cx));
+            on_bar
+        };
+        // By the window buttons, and on the number of commits.
+        assert!(press(point(px(5.0), px(5.0)), cx));
+        assert!(press(point(px(640.0), px(19.0)), cx));
+        for id in ["repository", "branch", "fetch", "pull", "push", "head-only", "history-mode", "changes-mode", "stashes-mode", "search", "reload", "settings"] {
+            let at = cx.debug_bounds(id).unwrap_or_else(|| panic!("no {id}")).center();
+            assert!(!press(at, cx), "{id}");
+            keys(cx, "escape");
+        }
+        assert!(!press(point(px(640.0), px(300.0)), cx));
+        // Moving the mouse with the button down hands the window to the system.
+        cx.simulate_mouse_down(point(px(640.0), px(19.0)), MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_move(point(px(650.0), px(25.0)), MouseButton::Left, Modifiers::none());
+        assert!(!pressed(cx));
+        cx.simulate_mouse_up(point(px(650.0), px(25.0)), MouseButton::Left, Modifiers::none());
+
+        // Room for the window buttons, which do not zoom; none in full screen, where there are none.
+        let left = |cx: &mut VisualTestContext| cx.debug_bounds("repository").unwrap().left();
+        assert_eq!(left(cx), px(title_bar::room()));
+        for _ in 0..5 {
+            keys(cx, &cmd("-"));
+        }
+        assert_eq!(left(cx), px(title_bar::room()));
+        keys(cx, &cmd("0"));
+        cx.update(|window, _| window.toggle_fullscreen());
+        cx.run_until_parked();
+        assert_eq!(left(cx), px(12.0));
     }
 
     #[gpui::test]

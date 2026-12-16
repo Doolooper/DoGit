@@ -118,6 +118,12 @@ cargo run --release --manifest-path gpui/Cargo.toml -- /path/to/some/repo
   login" (macOS) or "Start with Windows" in the settings menu, as in the egui
   app and with a system entry of its own (`io.github.doolooper.dogit-gpui`),
   or each app would point the other's at itself when it starts.
+- On macOS the toolbar is the title bar, as in the egui app: it starts after
+  the close, minimise and zoom buttons, which stay in its middle at every
+  zoom, its empty part moves the window, and a double click there does what
+  the system is set to. In full screen it starts at the left edge. The
+  smallest window is 74 px wider there (834), the room those buttons take.
+  Windows and Linux keep the system's title bar.
 - Arrow keys, Page Up/Down, Home/End; panels that resize; scrollbars.
 
 `gpui/` is a crate of its own, so its dependencies and lock file stay out of
@@ -153,6 +159,7 @@ both run, what the egui app writes last wins.
 | `gpui/src/field.rs` | The text field, one line or several |
 | `gpui/src/parts.rs` | A row's graph, badges, marked and highlighted text, text that is cut off, icons, buttons, dialogs, menus, tooltips, resize strips, the scrollbar |
 | `gpui/src/closing.rs` | What closing the window does: the question, hiding and showing; the tray's icon as pixels |
+| `gpui/src/title_bar.rs` | Where the macOS window buttons go in the toolbar, and the room for them (UI-free) |
 | `gpui/src/settings.rs` | The config: applying it, and the settings menu |
 | `gpui/src/shortcut_list.rs` | The Keyboard shortcuts window |
 | `gpui/src/theme.rs` | The colours of the four presets, the accent, and which are shown; contrast tests |
@@ -167,7 +174,7 @@ Stashes mode and everything added after it; the binary is with all of it.
 
 | | GPUI | egui |
 |---|---|---|
-| Binary | 7,484,304 bytes | 6,575,520 bytes |
+| Binary | 7,500,896 bytes | 6,575,520 bytes |
 | Binary, bare window only | 4,572,592 bytes | 4,111,504 bytes |
 | Memory, bare window (one run) | 69 MB | 74 MB |
 | Memory, small repository | 63–71 MB | 110–140 MB |
@@ -193,7 +200,8 @@ fonts 82,976, with no new crate. Icons and tooltips added 49,568 (they cost
 the egui app 2,688, which had an icon font already), and the current branch
 alone 16,576. The tray, closing to it and single instance added 238,352, with
 four new crates on macOS (`tray-icon`, `muda`, `dpi`, `keyboard-types`); they
-cost the egui app 171,840 (steps 12 and 13). Start at sign-in added 16,560.
+cost the egui app 171,840 (steps 12 and 13). Start at sign-in added 16,560,
+and the toolbar in the title bar with the closing from full screen 16,592.
 The GPUI build is now the larger one, with
 fewer features.
 
@@ -304,6 +312,15 @@ right after a build, used 0.1–0.3 s in four seconds, not looked into.
   `Application::on_reopen` replaces the method that the egui app adds to
   winit's delegate by hand. On Windows `closing.rs` calls `ShowWindowAsync`
   itself.
+- **The window buttons can be moved.** `set_traffic_light_position` puts them
+  in the middle of the toolbar, where the egui app moves its toolbar to them.
+  The empty part of the toolbar calls `start_window_move`; a button in it
+  needs `block_mouse_except_scroll`, or pressing it would do so too.
+- **macOS does not hide an app in full screen**, and forgets a `cx.hide()`
+  that comes while the window moves out of it. Closing to the menu bar from
+  there left the window standing, without a Dock icon. `closing.rs` now leaves
+  full screen first and asks until that is over; the window comes back in its
+  normal size. (Not tried in the egui app.)
 - **A hidden start needs no tricks.** A window opened with `show: false`
   stays out of sight and is not painted, where eframe shows it and has to be
   told twice to hide it. GPUI's "headless" start is, on macOS, only a start
@@ -332,7 +349,6 @@ right after a build, used 0.1–0.3 s in four seconds, not looked into.
 - The tray's Open recent and Fetch by hand (Quit was used; their code has the
   same way in as a later launch, which was tried). Hiding the window, its
   return and the tray on Windows, where nothing was compiled.
-- Closing the window while it is in full screen.
 - A real sign-in. The entry was written, checked by `plutil` and removed from
   the settings menu, and its command was run from `/` with almost no
   environment, as the system would.
@@ -344,4 +360,5 @@ right after a build, used 0.1–0.3 s in four seconds, not looked into.
 1. Compile on Windows and Linux in CI, before anything else is ported.
 2. Take egui's types out of the three modules above, so both front ends share
    them.
-3. The toolbar in the title bar.
+3. A decision on one DoGit: the two apps now have an `instance.txt` and a
+   sign-in entry each.

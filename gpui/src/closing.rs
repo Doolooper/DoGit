@@ -1,7 +1,9 @@
 //! What closing the window does: hide it, with DoGit running on in the menu
 //! bar or tray (`tray.rs`), or quit. The first time it asks.
 
-use gpui::{ActivationPolicy, App, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable, MouseDownEvent, Window, div, prelude::*};
+use std::time::Duration;
+
+use gpui::{ActivationPolicy, App, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable, MouseDownEvent, Task, Window, div, prelude::*};
 
 use crate::config::CloseToTray;
 use crate::keys::{self, Cancel, Confirm};
@@ -20,6 +22,8 @@ pub struct Closing {
     /// Where DoGit can stay: without a tray, closing quits.
     has_tray: bool,
     hidden: bool,
+    /// Leaves full screen, then hides.
+    hiding: Task<()>,
     /// The question is open; what had the keyboard before it.
     asking: Option<Option<FocusHandle>>,
 }
@@ -34,7 +38,7 @@ impl Focusable for Closing {
 
 impl Closing {
     pub fn new(settings: Entity<Settings>, cx: &mut Context<Self>) -> Self {
-        Self { focus: cx.focus_handle(), settings, has_tray: false, hidden: false, asking: None }
+        Self { focus: cx.focus_handle(), settings, has_tray: false, hidden: false, hiding: Task::ready(()), asking: None }
     }
 
     pub fn set_tray(&mut self, has_tray: bool, cx: &mut Context<Self>) {
@@ -78,11 +82,33 @@ impl Closing {
     /// Hide the window. On macOS DoGit leaves the Dock too, as menu bar apps do.
     fn hide(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.hidden = true;
-        set_visible(false, window, cx);
-        cx.set_activation_policy(ActivationPolicy::Accessory);
+        if !window.is_fullscreen() {
+            return hide_now(window, cx);
+        }
+        // macOS does not hide an app in full screen, and forgets it when asked
+        // while the window moves out of it: so ask until that is over.
+        window.toggle_fullscreen();
+        self.hiding = cx.spawn_in(window, async move |_, cx| {
+            let mut asked = 0;
+            for _ in 0..80 {
+                cx.background_executor().timer(Duration::from_millis(100)).await;
+                let left = cx.update(|window, cx| {
+                    let left = !window.is_fullscreen();
+                    if left {
+                        hide_now(window, cx);
+                    }
+                    left
+                });
+                match left {
+                    Ok(left) if asked < 20 => asked += usize::from(left),
+                    _ => return,
+                }
+            }
+        });
     }
 
     pub fn show(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.hiding = Task::ready(());
         // Also when it was to start hidden, but there is no tray.
         if std::mem::take(&mut self.hidden) || !self.has_tray {
             cx.set_activation_policy(ActivationPolicy::Regular);
@@ -139,6 +165,11 @@ impl Render for Closing {
             .on_action(cx.listener(|this, _: &Cancel, _, cx| this.cancel(cx)));
         parts::over_window(panel, cx.listener(|this, _: &MouseDownEvent, _, cx| this.cancel(cx)), window).into_any_element()
     }
+}
+
+fn hide_now(window: &Window, cx: &mut App) {
+    set_visible(false, window, cx);
+    cx.set_activation_policy(ActivationPolicy::Accessory);
 }
 
 /// GPUI can hide the app, which its Windows part does not do: there the window is hidden itself.
