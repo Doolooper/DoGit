@@ -505,7 +505,8 @@ pub mod tests {
     use super::*;
 
     impl Settings {
-        /// As if the config file said so.
+        /// As if the config file said so. Only for the pictures, which a Mac draws.
+        #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
         pub fn configure(&mut self, act: impl FnOnce(&mut Config), cx: &mut Context<Self>) {
             self.change(act, cx);
         }

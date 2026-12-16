@@ -290,6 +290,8 @@ mod tests {
             cx.notify();
         }
 
+        /// As if a push had failed. Only for the pictures, which a Mac draws.
+        #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
         pub fn pretend_failed(&mut self, error: &str, cx: &mut Context<Self>) {
             self.last = Some(("Push", Ended::Failed(error.into())));
             cx.notify();
