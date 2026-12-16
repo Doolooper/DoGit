@@ -159,6 +159,8 @@ compared with the times above), on this repository and a generated one of
 | | Small | Large |
 |---|---|---|
 | Binary, macOS | 7,550,608 bytes | |
+| Binary, Windows (CI) | 9,351,168 bytes | |
+| Binary, Linux (CI) | 18,350,208 bytes | |
 | Memory | 71–73 MB | 182–200 MB |
 | Launch to window on screen | 275–305 ms (first run 888) | 269–298 ms |
 | Launch to history ready (one run) | | 731 ms |

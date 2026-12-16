@@ -1259,9 +1259,12 @@ UI work (steps 23–25) is closed for now.
     - Tests run as `cargo test`, without `--release` (see GPUI.md), also in
       CI, which is one job per system again. 216 tests on macOS.
     - Measured on macOS: binary 6,575,520 → 7,550,608 bytes (+975,088), memory
-      on 250k commits 219–239 → 182–200 MB. CI measured the GPUI app at
-      9,338,880 bytes on Windows (egui 7,485,952) and 18,271,616 on Linux
-      (11,319,160), before the icons.
+      on 250k commits 219–239 → 182–200 MB. In CI
+      9,351,168 bytes on Windows (egui 7,485,952) and 18,350,208 on Linux
+      (11,319,160).
+    - Two tests of the repository window failed on some Macs: its search is in
+      the whole path, and the folder for temporary files can have the letters
+      searched for in its random name. They look at the best match only now.
     - Tried in the app on macOS: history, file tree, diff, Changes, a second
       launch. Not seen: the Dock icon by eye, and anything on Windows and
       Linux by hand.

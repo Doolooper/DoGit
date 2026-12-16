@@ -65,8 +65,8 @@ as they do on the command line.
   sits in the title bar, beside the window buttons.
 - **Fonts**: any installed font, by name, or a font file, for the UI and
   for code, and a code size of its own (in the config file).
-- **Small and quick**: a single binary of 7.6 MB on macOS, 9.3 MB on
-  Windows and 18.3 MB on Linux. On a repository of 250,000 commits the
+- **Small and quick**: a single binary of 7.6 MB on macOS, 9.4 MB on
+  Windows and 18.4 MB on Linux. On a repository of 250,000 commits the
   history is there 0.7 s after launch, and the app uses about 200 MB of
   memory (measured on macOS, see [docs/GPUI.md](docs/GPUI.md)).
 

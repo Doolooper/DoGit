@@ -2785,9 +2785,10 @@ mod tests {
         keys(cx, "delete");
         assert_eq!(shown(cx), ["# Pinned", "[two]", "# Recent", "gone (not found)"]);
         assert!(dir.join("three/.git").exists());
-        // With text, Delete is the text's.
-        keys(cx, "t w o home delete");
-        assert_eq!(shown(cx), ["# Pinned", "[two]"]);
+        // With text, Delete is the text's. (Others may be found below, by the
+        // name of the folder for temporary files: the search is in the paths.)
+        keys(cx, "x t w o home delete");
+        assert_eq!(shown(cx)[..2], ["# Pinned", "[two]"]);
         keys(cx, "escape");
         keys(cx, &cmd("p"));
         assert_eq!(shown(cx), ["# Recent", "[two]", "gone (not found)"]);
@@ -2879,7 +2880,7 @@ mod tests {
         assert!(!branches.read_with(cx, |p, _| p.is_open()));
         cx.simulate_input("three");
         cx.run_until_parked();
-        assert_eq!(repos.read_with(cx, |p, _| p.shown()), ["# Recent", "[three]"]);
+        assert_eq!(repos.read_with(cx, |p, _| p.shown())[..2], ["# Recent", "[three]"]);
     }
 
     /// Newest first: "last" adds
