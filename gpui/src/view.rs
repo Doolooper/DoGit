@@ -14,6 +14,7 @@ use gpui::{
 };
 
 use crate::badges::{BadgeRules, RowBadges};
+use crate::branch_picker::{BranchPicker, PickerEvent};
 use crate::changes::{Changes, Committed};
 use crate::diff::{self, FileChange};
 use crate::diff_view;
@@ -115,6 +116,9 @@ pub struct DoGit {
     changes: Option<Entity<Changes>>,
     /// There when `changes` is.
     stashes: Option<Entity<Stashes>>,
+    branch_picker: Entity<BranchPicker>,
+    /// Select the commit HEAD is at when the history is read: a checkout moved it.
+    to_head: bool,
     selected: Option<Selected>,
     search_open: bool,
     search_field: Entity<Field>,
@@ -146,6 +150,16 @@ impl DoGit {
         // What had the keyboard is gone (a field, or the files of another repository):
         // without this, no shortcut would work until a click.
         cx.on_focus_lost(window, |this, window, cx| this.focus_mode(window, cx)).detach();
+        let branch_picker = cx.new(BranchPicker::new);
+        cx.subscribe_in(&branch_picker, window, |this, _, event: &PickerEvent, window, cx| match event {
+            PickerEvent::Closed => this.focus_mode(window, cx),
+            PickerEvent::CheckedOut => {
+                this.to_head = true;
+                this.reload_history(cx);
+            }
+            PickerEvent::Show(id) => this.show_commit(*id, window, cx),
+        })
+        .detach();
         let focus = cx.focus_handle();
         focus.focus(window, cx);
         let mut this = Self {
@@ -154,6 +168,8 @@ impl DoGit {
             mode: Mode::History,
             changes: None,
             stashes: None,
+            branch_picker,
+            to_head: false,
             selected: None,
             search_open: false,
             search_field,
@@ -192,6 +208,8 @@ impl DoGit {
             self.changes = None;
             self.stashes = None;
             self.search_open = false;
+            self.to_head = false;
+            self.branch_picker.update(cx, |picker, cx| picker.close(cx));
         }
         let job = cx.background_spawn(async move {
             let repo = match previous {
@@ -246,7 +264,44 @@ impl DoGit {
             (Some(selected), Some(commit)) => selected.commit = commit,
             _ => self.selected = None,
         }
+        if std::mem::take(&mut self.to_head)
+            && let Some(head) = self.head_commit()
+        {
+            self.select(head, cx);
+        }
         self.search(cx);
+    }
+
+    fn head_commit(&self) -> Option<usize> {
+        let State::Ready(loaded) = &self.state else { return None };
+        loaded.repo.index_of.get(&loaded.repo.head_id?).copied()
+    }
+
+    /// Show a commit in the history, out of a search that hides it.
+    fn show_commit(&mut self, id: ObjectId, window: &mut Window, cx: &mut Context<Self>) {
+        let State::Ready(loaded) = &self.state else { return };
+        let Some(&commit) = loaded.repo.index_of.get(&id) else { return };
+        let hidden = loaded.row_of(commit).is_none();
+        self.show_mode(Mode::History, window, cx);
+        if hidden {
+            self.close_search(&CloseSearch, window, cx);
+        }
+        self.select(commit, cx);
+        self.scroll_to_selected();
+    }
+
+    /// The branch window, at the ref `at` or the current branch.
+    fn open_branches(&mut self, at: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
+        let State::Ready(loaded) = &self.state else { return };
+        let (repo, changes) = (Arc::clone(&loaded.repo), self.changes.clone());
+        self.close_open(cx);
+        self.branch_picker.update(cx, |picker, cx| picker.open(&repo, changes, at, window, cx));
+    }
+
+    /// Close the dialogs and menus of the modes.
+    fn close_open(&self, cx: &mut Context<Self>) {
+        self.with_changes(cx, |changes, _| changes.close_open());
+        self.with_stashes(cx, |stashes, _| stashes.close_open());
     }
 
     fn selected_id(&self) -> Option<ObjectId> {
@@ -409,8 +464,9 @@ impl DoGit {
     fn show_mode(&mut self, mode: Mode, window: &mut Window, cx: &mut Context<Self>) {
         if self.mode != mode {
             self.mode = mode;
+            self.close_open(cx);
+            self.branch_picker.update(cx, |picker, cx| picker.close(cx));
             self.focus_mode(window, cx);
-            self.with_changes(cx, |changes, _| changes.leave_mode());
             if mode != Mode::History {
                 self.with_changes(cx, |changes, cx| changes.refresh(cx));
             }
@@ -472,10 +528,15 @@ impl DoGit {
 
     fn toolbar(&self, theme: &'static Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let name_of = |path: &Path| path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned();
+        let mut branch = None;
         let (name, detail) = match &self.state {
             State::Ready(loaded) => {
-                let head = loaded.repo.head_branch.clone().unwrap_or_else(|| "detached HEAD".into());
-                (name_of(&loaded.repo.path), format!("{head}  ·  {} commits", loaded.repo.commits.len()))
+                branch = Some(match (&loaded.repo.head_branch, loaded.repo.head_id) {
+                    (Some(branch), _) => branch.clone(),
+                    (None, Some(id)) => format!("detached at {}", id.to_hex_with_len(8)),
+                    (None, None) => "no branch".into(),
+                });
+                (name_of(&loaded.repo.path), format!("{} commits", loaded.repo.commits.len()))
             }
             State::Loading(path) => (name_of(path), "Loading…".into()),
             State::Empty | State::Failed(_) => ("DoGit".into(), String::new()),
@@ -505,6 +566,16 @@ impl DoGit {
             .border_b_1()
             .border_color(color(theme.line))
             .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child(name))
+            .when_some(branch, |el, branch| {
+                el.child(
+                    parts::button("branch", format!("{branch} ▾"), true, theme)
+                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.open_branches(None, window, cx)))
+                        .flex_shrink(1.0)
+                        .min_w_0()
+                        .max_w(px(320.0))
+                        .truncate(),
+                )
+            })
             .child(div().flex_1().min_w_0().truncate().text_color(color(theme.weak)).child(detail))
             .child(tab("history-mode", "History".into(), Mode::History, cx))
             .when(self.changes.is_some(), |el| {
@@ -707,7 +778,17 @@ fn history_row(
                     .overflow_hidden()
                     .gap_2()
                     .items_center()
-                    .when_some(loaded.badges.get(&commit.id), |el, badges| el.child(parts::badges(badges, theme)))
+                    .when_some(loaded.badges.get(&commit.id), |el, badges| {
+                        el.child(parts::badges(badges, theme)).when_some(badges.folded.first().cloned(), |el, first| {
+                            let more = div().id("folded").flex_shrink_0().px_1().rounded(px(3.0)).text_color(weak).cursor_pointer();
+                            el.child(more.hover(move |el| el.bg(color(theme.line))).child(format!("+{}", badges.folded.len())).on_click(cx.listener(
+                                move |this, _: &ClickEvent, window, cx| {
+                                    cx.stop_propagation();
+                                    this.open_branches(Some(&first), window, cx);
+                                },
+                            )))
+                        })
+                    })
                     .child(div().flex_1().truncate().child(marked(&commit.summary))),
             )
             .child(div().w(px(150.0)).pl_3().flex_shrink_0().truncate().child(marked(&commit.author_name)))
@@ -749,6 +830,7 @@ impl Render for DoGit {
             .on_action(cx.listener(Self::reload))
             .on_action(cx.listener(Self::open_search))
             .on_action(cx.listener(Self::close_search))
+            .on_action(cx.listener(|this, _: &SwitchBranch, window, cx| this.open_branches(None, window, cx)))
             .on_action(cx.listener(|this, _: &ShowHistory, window, cx| this.show_mode(Mode::History, window, cx)))
             .on_action(cx.listener(|this, _: &ShowChanges, window, cx| this.show_mode(Mode::Changes, window, cx)))
             .on_action(cx.listener(|this, _: &ShowStashes, window, cx| this.show_mode(Mode::Stashes, window, cx)))
@@ -774,6 +856,7 @@ impl Render for DoGit {
             .text_size(px(13.0))
             .child(self.toolbar(theme, cx))
             .child(div().flex_1().min_h_0().child(body))
+            .child(self.branch_picker.clone())
     }
 }
 
@@ -1292,6 +1375,195 @@ mod tests {
         assert_eq!(view.read_with(cx, |view, _| view.mode), Mode::History);
     }
 
+    /// main (checked out) and topic/a, topic/b at its first commit, the tag v1
+    /// at the second of three, and origin/far, which has no local branch.
+    /// topic/a also has a commit of its own that changes a.txt.
+    fn branched() -> (TempDir, PathBuf) {
+        let (tmp, repo) = temp_repo();
+        git(&repo, &["checkout", "-q", "-B", "main"]);
+        let commit = |text: &str, message: &str| {
+            std::fs::write(repo.join("a.txt"), text).unwrap();
+            git(&repo, &["add", "."]);
+            git(&repo, &["commit", "-q", "-m", message]);
+        };
+        commit("one\n", "first");
+        git(&repo, &["branch", "topic/b"]);
+        git(&repo, &["checkout", "-q", "-b", "topic/a"]);
+        commit("topic\n", "on topic");
+        git(&repo, &["checkout", "-q", "main"]);
+        commit("two\n", "second");
+        git(&repo, &["tag", "v1"]);
+        commit("three\n", "third");
+        git(&repo, &["remote", "add", "origin", "https://example.invalid/repo.git"]);
+        git(&repo, &["update-ref", "refs/remotes/origin/far", "topic/b"]);
+        (tmp, repo)
+    }
+
+    fn open_picker(repo: &Path, cx: &mut TestAppContext) -> (Entity<DoGit>, Entity<BranchPicker>, VisualTestContext) {
+        let (view, mut cx) = open(repo, cx);
+        let picker = view.read_with(&cx, |view, _| view.branch_picker.clone());
+        keys(&mut cx, &cmd("b"));
+        (view, picker, cx)
+    }
+
+    /// The row in brackets.
+    fn picked(picker: &Entity<BranchPicker>, cx: &mut VisualTestContext) -> String {
+        let shown = picker.read_with(cx, |picker, _| picker.shown());
+        shown.into_iter().find(|row| row.starts_with('[')).unwrap_or_default()
+    }
+
+    fn head(repo: &Path) -> String {
+        git(repo, &["rev-parse", "--abbrev-ref", "HEAD"]).trim().to_string()
+    }
+
+    /// The message of the selected commit.
+    fn selected_message(view: &Entity<DoGit>, cx: &mut VisualTestContext) -> String {
+        view.read_with(cx, |view, _| {
+            let State::Ready(loaded) = &view.state else { return String::new() };
+            view.selected.as_ref().map_or(String::new(), |s| loaded.repo.commits[s.commit].summary.to_string())
+        })
+    }
+
+    #[gpui::test]
+    fn switches_branch_with_the_keyboard(cx: &mut TestAppContext) {
+        let (_tmp, repo) = branched();
+        let (view, picker, cx) = &mut open_picker(&repo, cx);
+        assert_eq!(picked(picker, cx), "[main]");
+        cx.simulate_input("topa");
+        cx.run_until_parked();
+        assert_eq!(picker.read_with(cx, |p, _| p.shown()), ["# Local", "[topic/a]"]);
+        keys(cx, "enter");
+        assert!(!picker.read_with(cx, |p, _| p.is_open()));
+        assert_eq!(head(&repo), "topic/a");
+        assert_eq!(selected_message(view, cx), "on topic");
+        // The keyboard is the history's again.
+        keys(cx, "home");
+        assert_eq!(selected(view, cx), Some(0));
+
+        // A remote branch gets a local one that tracks it.
+        keys(cx, &cmd("b"));
+        assert_eq!(picked(picker, cx), "[a]");
+        cx.simulate_input("far");
+        keys(cx, "enter");
+        assert_eq!(head(&repo), "far");
+        assert_eq!(selected_message(view, cx), "first");
+    }
+
+    #[gpui::test]
+    fn arrows_fold_the_tree_until_something_is_typed(cx: &mut TestAppContext) {
+        let (_tmp, repo) = branched();
+        let (_view, picker, cx) = &mut open_picker(&repo, cx);
+        keys(cx, "home");
+        assert_eq!(picked(picker, cx), "[topic/]");
+        keys(cx, "left");
+        assert!(!picker.read_with(cx, |p, _| p.shown()).contains(&"a".to_string()));
+        keys(cx, "right down");
+        assert_eq!(picked(picker, cx), "[a]");
+        keys(cx, "left");
+        assert_eq!(picked(picker, cx), "[topic/]");
+        keys(cx, "end");
+        assert_eq!(picked(picker, cx), "[v1]");
+        // With text they move the caret: "a", then "m" before it.
+        keys(cx, "a home m");
+        assert_eq!(picked(picker, cx), "[main]");
+        // Esc clears the text, then closes.
+        keys(cx, "escape");
+        assert_eq!(picker.read_with(cx, |p, _| p.shown()[1].clone()), "topic/");
+        keys(cx, "escape");
+        assert!(!picker.read_with(cx, |p, _| p.is_open()));
+    }
+
+    #[gpui::test]
+    fn a_tag_asks_first_and_shows_in_the_history(cx: &mut TestAppContext) {
+        let (_tmp, repo) = branched();
+        let (view, picker, cx) = &mut open_picker(&repo, cx);
+        keys(cx, "end enter");
+        assert!(picker.read_with(cx, |p, _| p.asks_to_confirm()));
+        keys(cx, "up down");
+        assert!(!picker.read_with(cx, |p, _| p.asks_to_confirm()));
+        assert_eq!(head(&repo), "main");
+
+        // Show: from another mode, and out of a search that hides the commit.
+        keys(cx, "escape");
+        keys(cx, &cmd("f"));
+        cx.simulate_input("third");
+        cx.run_until_parked();
+        assert_eq!(rows(view, cx), 1);
+        keys(cx, &cmd("2"));
+        keys(cx, &cmd("b"));
+        keys(cx, "end");
+        keys(cx, &cmd("enter"));
+        assert_eq!(view.read_with(cx, |view, _| view.mode), Mode::History);
+        assert_eq!((selected_message(view, cx), rows(view, cx)), ("second".into(), 4));
+        assert_eq!(head(&repo), "main");
+
+        keys(cx, &cmd("b"));
+        keys(cx, "end enter enter");
+        assert_eq!(head(&repo), "HEAD");
+        assert_eq!(selected_message(view, cx), "second");
+    }
+
+    #[gpui::test]
+    fn a_refused_checkout_says_why_and_stays_open(cx: &mut TestAppContext) {
+        let (_tmp, repo) = branched();
+        std::fs::write(repo.join("a.txt"), "not committed\n").unwrap();
+        let (_view, picker, cx) = &mut open_picker(&repo, cx);
+        cx.simulate_input("topic/a");
+        keys(cx, "enter");
+        let error = picker.read_with(cx, |p, _| p.error().map(String::from)).unwrap();
+        assert!(error.contains("a.txt"), "{error}");
+        assert_eq!(head(&repo), "main");
+        assert_eq!(std::fs::read_to_string(repo.join("a.txt")).unwrap(), "not committed\n");
+        // The window still works, and what is typed next clears the message.
+        keys(cx, "escape");
+        assert_eq!(picker.read_with(cx, |p, _| p.error().map(String::from)), None);
+    }
+
+    #[gpui::test]
+    fn a_checkout_waits_for_another_git_command(cx: &mut TestAppContext) {
+        let (_tmp, repo) = branched();
+        let (view, picker, cx) = &mut open_picker(&repo, cx);
+        let changes = view.read_with(cx, |view, _| view.changes.clone().unwrap());
+        assert!(changes.update(cx, |changes, cx| changes.hold(cx)));
+        cx.simulate_input("topic/a");
+        keys(cx, "enter");
+        assert!(picker.read_with(cx, |p, _| p.error().is_some()));
+        assert_eq!(head(&repo), "main");
+        changes.update(cx, |changes, cx| changes.release(cx));
+        keys(cx, "enter");
+        assert_eq!(head(&repo), "topic/a");
+    }
+
+    #[gpui::test]
+    fn the_mouse_folds_selects_and_checks_out(cx: &mut TestAppContext) {
+        let (_tmp, repo) = branched();
+        let (_view, picker, cx) = &mut open_picker(&repo, cx);
+        let click = |row: usize, count: usize, cx: &mut VisualTestContext| {
+            let position = picker.read_with(cx, |p, _| p.place(row));
+            for click_count in 1..=count {
+                cx.simulate_event(gpui::MouseDownEvent { position, modifiers: Modifiers::none(), button: MouseButton::Left, click_count, first_mouse: false });
+                cx.simulate_event(gpui::MouseUpEvent { position, modifiers: Modifiers::none(), button: MouseButton::Left, click_count });
+                cx.run_until_parked();
+            }
+        };
+        // "# Local", "topic/", "a", "b", "main".
+        click(1, 1, cx);
+        assert_eq!(picker.read_with(cx, |p, _| p.shown())[..3], ["# Local", "[topic/]", "main"]);
+        click(1, 1, cx);
+        click(3, 1, cx);
+        assert_eq!(picked(picker, cx), "[b]");
+        assert_eq!(head(&repo), "main");
+        click(3, 2, cx);
+        assert_eq!(head(&repo), "topic/b");
+        assert!(!picker.read_with(cx, |p, _| p.is_open()));
+        // A click outside closes it.
+        keys(cx, &cmd("b"));
+        assert!(picker.read_with(cx, |p, _| p.is_open()));
+        cx.simulate_click(point(px(20.0), px(700.0)), Modifiers::none());
+        cx.run_until_parked();
+        assert!(!picker.read_with(cx, |p, _| p.is_open()));
+    }
+
     /// Draw the screens of the repository at `DOGIT_TEST_REPO` into PNG files in
     /// the folder `DOGIT_SHOTS`, with the system's own text and GPU drawing.
     /// It commits nothing and stages nothing.
@@ -1330,6 +1602,11 @@ mod tests {
             press(&mut cx, &letters("step diff"));
             shoot(&mut cx, "search");
             press(&mut cx, "escape");
+            press(&mut cx, &cmd("b"));
+            shoot(&mut cx, "branches");
+            press(&mut cx, &letters("main"));
+            shoot(&mut cx, "branches-search");
+            press(&mut cx, "escape escape");
             press(&mut cx, &cmd("2"));
             let message = cx.update(|cx| view.read(cx).changes.as_ref().unwrap().read(cx).message().clone());
             cx.update_window(window, |_, window, cx| message.update(cx, |message, cx| message.take_focus(window, cx))).unwrap();

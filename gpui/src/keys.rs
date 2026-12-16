@@ -8,9 +8,8 @@ use gpui::{Action, App, KeyBinding, KeyBindingContextPredicate, actions};
 actions!(
     dogit,
     [
-        Open, Reload, Quit, ShowHistory, ShowChanges, ShowStashes, Search, CloseSearch, NextMatch, PreviousMatch, Up, Down, PageUp, PageDown, First,
-        Last, Expand, Collapse, ToggleStaged, StageAll, UnstageAll, Commit,
-        Confirm, Cancel
+        Open, Reload, Quit, SwitchBranch, ShowHistory, ShowChanges, ShowStashes, Search, CloseSearch, NextMatch, PreviousMatch, Up, Down,
+        PageUp, PageDown, First, Last, Expand, Collapse, ToggleStaged, StageAll, UnstageAll, Commit, Confirm, Cancel, ShowInHistory
     ]
 );
 
@@ -29,6 +28,7 @@ pub fn init(cx: &mut App) {
         bind("secondary-r", Reload, MAIN, cx),
         bind("f5", Reload, MAIN, cx),
         bind("secondary-q", Quit, "", cx),
+        bind("secondary-b", SwitchBranch, MAIN, cx),
         bind("secondary-1", ShowHistory, MAIN, cx),
         bind("secondary-2", ShowChanges, MAIN, cx),
         bind("secondary-3", ShowStashes, MAIN, cx),
@@ -47,6 +47,9 @@ pub fn init(cx: &mut App) {
         bind("escape", Cancel, "Dialog", cx),
         bind("up", Up, "Dialog", cx),
         bind("down", Down, "Dialog", cx),
+        bind("pageup", PageUp, "Picker", cx),
+        bind("pagedown", PageDown, "Picker", cx),
+        bind("secondary-enter", ShowInHistory, "Picker", cx),
         bind("enter", NextMatch, "Search", cx),
         bind("shift-enter", PreviousMatch, "Search", cx),
         bind("space", ToggleStaged, "Files", cx),
@@ -54,5 +57,13 @@ pub fn init(cx: &mut App) {
         bind("left", Collapse, "Files", cx),
     ];
     keys.extend(crate::field::bindings(cx));
+    // In a picker these move in the list, until there is text for them to
+    // move in. After the field's own: of two as deep, the later one wins.
+    keys.extend([
+        bind("home", First, "Picker > Empty", cx),
+        bind("end", Last, "Picker > Empty", cx),
+        bind("left", Collapse, "Picker > Empty", cx),
+        bind("right", Expand, "Picker > Empty", cx),
+    ]);
     cx.bind_keys(keys);
 }

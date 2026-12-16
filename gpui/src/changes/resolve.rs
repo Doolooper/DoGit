@@ -102,8 +102,8 @@ impl Changes {
         }
     }
 
-    /// The mode is left: what is open does not wait for it to come back.
-    pub fn leave_mode(&mut self) {
+    /// Close what is open over the window: the mode is left, and it does not wait.
+    pub fn close_open(&mut self) {
         self.popup = None;
     }
 

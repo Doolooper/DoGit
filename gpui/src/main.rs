@@ -47,6 +47,7 @@ mod stash;
 #[path = "../../src/worktree.rs"]
 mod worktree;
 
+mod branch_picker;
 mod changes;
 mod diff_view;
 mod edit;
@@ -61,7 +62,7 @@ use std::path::PathBuf;
 use std::time::Instant;
 
 use gpui::{App, Bounds, Menu, MenuItem, TitlebarOptions, WindowBounds, WindowOptions, prelude::*, px, size};
-use keys::{Open, Quit, Reload, Search, ShowChanges, ShowHistory, ShowStashes};
+use keys::{Open, Quit, Reload, Search, ShowChanges, ShowHistory, ShowStashes, SwitchBranch};
 use view::DoGit;
 
 fn main() {
@@ -77,7 +78,7 @@ fn main() {
         cx.on_action(|_: &Quit, cx| cx.quit());
         cx.set_menus([
             Menu::new("DoGit").items([MenuItem::action("Quit DoGit", Quit)]),
-            Menu::new("Repository").items([MenuItem::action("Open…", Open), MenuItem::action("Reload", Reload)]),
+            Menu::new("Repository").items([MenuItem::action("Open…", Open), MenuItem::action("Switch Branch…", SwitchBranch), MenuItem::action("Reload", Reload)]),
             Menu::new("View").items([
                 MenuItem::action("History", ShowHistory),
                 MenuItem::action("Changes", ShowChanges),

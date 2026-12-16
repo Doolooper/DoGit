@@ -442,8 +442,13 @@ impl Render for Field {
                 $el$(.on_action(cx.listener({ let act = moves($act); move |this, _: &$action, window, cx| act(this, window, cx) })))+
             }};
         }
+        let context = match (self.lines, self.edit.text().is_empty()) {
+            (true, _) => "Field Lines",
+            (false, true) => "Field Empty",
+            (false, false) => "Field",
+        };
         let field = div()
-            .key_context(if self.lines { "Field Lines" } else { "Field" })
+            .key_context(context)
             .track_focus(&self.focus)
             .cursor(CursorStyle::IBeam)
             .w_full()

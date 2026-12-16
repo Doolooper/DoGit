@@ -53,14 +53,14 @@ fn paint_graph(bounds: Bounds<Pixels>, row: &GraphRow, theme: &Theme, window: &m
     window.paint_quad(quad(dot, r, theme.lane(row.lane), px(0.0), gpui::transparent_black(), Default::default()));
 }
 
-pub fn badges(row: &RowBadges, theme: &Theme) -> impl IntoElement {
+/// A row's badges, without the count of those folded away.
+pub fn badges(row: &RowBadges, theme: &Theme) -> Div {
     div()
         .flex()
         .flex_shrink_0()
         .items_center()
         .gap_1()
         .children(row.badges.iter().map(|badge| one_badge(badge, theme)))
-        .when(!row.folded.is_empty(), |el| el.child(div().px_1().text_color(color(theme.weak)).child(format!("+{}", row.folded.len()))))
 }
 
 fn one_badge(badge: &Badge, theme: &Theme) -> impl IntoElement {

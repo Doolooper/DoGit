@@ -146,6 +146,11 @@ impl Stashes {
         }
     }
 
+    /// Close what is open over the window.
+    pub fn close_open(&mut self) {
+        self.dialog = None;
+    }
+
     /// Read the list again; what is shown stays until it is there.
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
         let handle = self.handle.clone();
