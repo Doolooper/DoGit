@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use gix::ObjectId;
 use gpui::{
     AnyWindowHandle, App, ClickEvent, Context, DragMoveEvent, Entity, FocusHandle, Focusable, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollHandle, ScrollStrategy,
-    SharedString, Task, UniformListScrollHandle, Window, div, point, prelude::*, px, relative, uniform_list,
+    SharedString, Task, UniformListScrollHandle, Window, div, prelude::*, px, relative, uniform_list,
 };
 
 use crate::badges::{BadgeRules, RowBadges};
@@ -359,10 +359,7 @@ impl DoGit {
         // Its button has the number of problems.
         cx.observe_in(&settings, window, |_, _, window, cx| {
             // With another zoom the toolbar has another height.
-            if title_bar::IN_TOOLBAR {
-                let (x, y) = title_bar::buttons_at(look::scaled(title_bar::HEIGHT, cx).into());
-                window.set_traffic_light_position(point(px(x), px(y)));
-            }
+            place_window_buttons(window, cx);
             cx.notify();
         })
         .detach();
@@ -1922,6 +1919,17 @@ impl Render for DoGit {
     }
 }
 
+/// In the middle of the toolbar, where that is the title bar.
+#[cfg(target_os = "macos")]
+fn place_window_buttons(window: &Window, cx: &App) {
+    let (x, y) = title_bar::buttons_at(look::scaled(title_bar::HEIGHT, cx).into());
+    window.set_traffic_light_position(gpui::point(px(x), px(y)));
+}
+
+/// The system's title bar has them. GPUI can move them on macOS only.
+#[cfg(not(target_os = "macos"))]
+fn place_window_buttons(_: &Window, _: &App) {}
+
 /// The toolbar as the title bar: room for the window buttons, its empty part
 /// moves the window, and a double click there does what the system is set to.
 /// What can be clicked in it blocks the mouse, so that it does neither.
@@ -1946,7 +1954,7 @@ fn as_title_bar(bar: gpui::Stateful<gpui::Div>, fullscreen: bool, cx: &mut Conte
 /// The window driven with simulated input, drawn without a screen.
 #[cfg(test)]
 mod tests {
-    use gpui::{Modifiers, MouseButton, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext, size};
+    use gpui::{Modifiers, MouseButton, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext, point, size};
 
     use super::*;
     use crate::changes::Side;
