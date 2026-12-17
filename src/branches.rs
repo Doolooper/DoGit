@@ -26,6 +26,8 @@ pub struct BranchRef {
     pub time: Option<i64>,
     /// The checked-out branch.
     pub is_head: bool,
+    /// The remote branch that a local one follows.
+    pub upstream: Option<String>,
 }
 
 /// A folder in a section's tree.
@@ -182,7 +184,24 @@ impl Catalog {
         self.sections.iter().enumerate().find_map(|(s, section)| section.refs.iter().position(|r| r.is_head).map(|i| (s, i)))
     }
 
-    fn local_names(&self) -> HashSet<&str> {
+    /// Where the ref with this name is in the section with this id.
+    pub fn find(&self, section: &str, full: &str) -> Option<(usize, usize)> {
+        let at = self.sections.iter().position(|s| s.id == section)?;
+        self.sections[at].refs.iter().position(|r| r.full == full).map(|index| (at, index))
+    }
+
+    /// Without a ref, or with another name for it, until the repository is read again.
+    pub fn change(&mut self, section: usize, index: usize, name: Option<&str>) {
+        let s = &mut self.sections[section];
+        let mut refs = std::mem::take(&mut s.refs);
+        match name {
+            Some(name) => (refs[index].full, refs[index].short) = (name.into(), name.into()),
+            None => drop(refs.remove(index)),
+        }
+        *s = Section::new(std::mem::take(&mut s.id), std::mem::take(&mut s.title), refs);
+    }
+
+    pub fn local_names(&self) -> HashSet<&str> {
         self.sections.iter().filter(|s| s.id == "local").flat_map(|s| s.refs.iter().map(|r| r.full.as_str())).collect()
     }
 
@@ -245,7 +264,7 @@ fn finish(folder: &mut Folder, refs: &[BranchRef]) {
 }
 
 fn to_ref(r: &RefInfo, short: String, kind: RefKind, is_head: bool) -> BranchRef {
-    BranchRef { full: r.name.clone(), short, kind, target: r.target, time: r.time, is_head }
+    BranchRef { full: r.name.clone(), short, kind, target: r.target, time: r.time, is_head, upstream: r.upstream.clone() }
 }
 
 pub fn folder_key(section_id: &str, path: &str) -> String {
@@ -446,6 +465,20 @@ mod tests {
         assert_eq!(catalog.checkout_plan(1, rb), Checkout::Track("origin/feature/b".into()));
         assert_eq!(catalog.checkout_plan(2, 0), Checkout::Detach("v1.0".into()));
         assert!(catalog.checkout_plan(2, 0).needs_confirmation());
+    }
+
+    #[test]
+    fn changes_a_branch_before_it_is_read_again() {
+        let data = repo_data(&[("main", 1), ("feature/a", 2), ("feature/b", 3)], &[], &[], Some("main"));
+        let mut catalog = Catalog::new(&data);
+        let shown = |catalog: &Catalog| names(&catalog.tree_rows(&catalog.default_expanded()), catalog)[1..].join(" ");
+        let (section, index) = catalog.find("local", "feature/a").unwrap();
+        catalog.change(section, index, Some("fix/a"));
+        assert_eq!(shown(&catalog), "v feature/ (1)   b v fix/ (1)   a main # Tags v1.0");
+        let (section, index) = catalog.find("local", "feature/b").unwrap();
+        catalog.change(section, index, None);
+        assert_eq!(shown(&catalog), "v fix/ (1)   a main # Tags v1.0");
+        assert_eq!((catalog.find("local", "feature/b"), catalog.find("tags", "main")), (None, None));
     }
 
     #[test]

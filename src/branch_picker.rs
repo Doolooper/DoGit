@@ -1,6 +1,8 @@
 //! The branch window (Cmd/Ctrl+B): branches and tags as a tree by `/`, fuzzy
 //! search, checkout and "show in history". The lists and checkout logic are
-//! in `branches.rs`.
+//! in `branches.rs`; renaming and deleting is in `change.rs`.
+
+mod change;
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -12,19 +14,22 @@ use crate::branches::{self, Catalog, Checkout, Row};
 use crate::changes::Changes;
 use crate::field::{Changed, Field};
 use crate::git::RepoData;
-use crate::keys::{Cancel, Collapse, Confirm, Down, Expand, First, Last, PageDown, PageUp, ShowInHistory, Up};
+use crate::keys::{Cancel, Collapse, Confirm, DeleteBranch, Down, Expand, First, Last, PageDown, PageUp, RenameBranch, ShowInHistory, Up};
 use crate::look::pt;
 use crate::nav;
 use crate::parts;
 use crate::picker::{self, ROW};
 use crate::shortcuts;
 use crate::theme::{Theme, color};
+use change::{Act, Over};
 
 pub enum PickerEvent {
     /// The window closed; the keyboard is free.
     Closed,
     /// A checkout finished: HEAD moved.
     CheckedOut,
+    /// A branch or tag was renamed or deleted.
+    Changed,
     /// Select this commit in the history.
     Show(ObjectId),
 }
@@ -38,6 +43,10 @@ enum Pick {
 
 pub struct BranchPicker {
     search: Entity<Field>,
+    /// The new name of a branch.
+    name: Entity<Field>,
+    /// Of the menu and dialogs over the window.
+    over_focus: gpui::FocusHandle,
     /// Open folders, kept per repository while the app runs.
     expanded: HashMap<PathBuf, HashSet<String>>,
     scroll: UniformListScrollHandle,
@@ -55,8 +64,14 @@ struct Opened {
     pick: Option<Pick>,
     /// A tag whose checkout waits for a second Enter.
     confirm: Option<(usize, usize)>,
-    busy: bool,
+    /// What git is doing.
+    busy: Option<&'static str>,
     error: Option<String>,
+    /// What was done.
+    note: Option<String>,
+    over: Option<Over>,
+    /// Reads what a deletion takes with it. Dropped with the window.
+    reading: gpui::Task<()>,
     now: i64,
 }
 
@@ -85,7 +100,10 @@ impl BranchPicker {
     pub fn new(cx: &mut Context<Self>) -> Self {
         let search = cx.new(|cx| Field::new("Search branches and tags", false, cx));
         cx.subscribe(&search, |this, _, _: &Changed, cx| this.searched(cx)).detach();
-        Self { search, expanded: HashMap::new(), scroll: UniformListScrollHandle::new(), open: None }
+        let name = cx.new(|cx| Field::new("New name", false, cx));
+        // Whether the name will do is said as it is typed.
+        cx.subscribe(&name, |_, _, _: &Changed, cx| cx.notify()).detach();
+        Self { search, name, over_focus: cx.focus_handle(), expanded: HashMap::new(), scroll: UniformListScrollHandle::new(), open: None }
     }
 
     pub fn is_open(&self) -> bool {
@@ -112,8 +130,11 @@ impl BranchPicker {
             rows: Vec::new(),
             pick: start.map(|(section, index)| Pick::Ref(section, index)),
             confirm: None,
-            busy: false,
+            busy: None,
             error: None,
+            note: None,
+            over: None,
+            reading: gpui::Task::ready(()),
             now: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64),
         });
         self.search.update(cx, |search, cx| {
@@ -155,6 +176,7 @@ impl BranchPicker {
         }
         open.confirm = None;
         open.error = None;
+        open.note = None;
         self.arrange(cx);
         self.reveal(ScrollStrategy::Nearest);
         // The best match is the first row, below its header.
@@ -172,12 +194,13 @@ impl BranchPicker {
     fn select(&mut self, row: usize, cx: &mut Context<Self>) {
         let Some(open) = &mut self.open else { return };
         let pick = pick_of(&open.rows, row);
-        if pick.is_none() || open.busy {
+        if pick.is_none() || open.busy.is_some() {
             return;
         }
         if pick != open.pick {
             open.confirm = None;
             open.error = None;
+            open.note = None;
         }
         open.pick = pick;
         self.reveal(ScrollStrategy::Nearest);
@@ -234,7 +257,7 @@ impl BranchPicker {
     fn checkout(&mut self, section: usize, index: usize, cx: &mut Context<Self>) {
         let Some(open) = &mut self.open else { return };
         let plan = open.catalog.checkout_plan(section, index);
-        if open.busy || plan == Checkout::AlreadyThere {
+        if open.busy.is_some() || plan == Checkout::AlreadyThere {
             return;
         }
         cx.notify();
@@ -249,7 +272,8 @@ impl BranchPicker {
             return;
         }
         open.error = None;
-        open.busy = true;
+        open.note = None;
+        open.busy = Some("Checking out…");
         let repo = open.repo.clone();
         let job = cx.background_spawn(async move { branches::checkout(&repo, &plan) });
         cx.spawn(async move |this, cx| {
@@ -265,7 +289,7 @@ impl BranchPicker {
                     }
                     Err(error) => {
                         if let Some(open) = &mut this.open {
-                            open.busy = false;
+                            open.busy = None;
                             open.error = Some(format!("{error:#}"));
                         }
                     }
@@ -280,7 +304,7 @@ impl BranchPicker {
     fn show_in_history(&mut self, cx: &mut Context<Self>) {
         let Some(open) = &self.open else { return };
         if let Some(Pick::Ref(section, index)) = open.pick
-            && let (false, Some(id)) = (open.busy, open.catalog.get(section, index).target)
+            && let (false, Some(id)) = (open.busy.is_some(), open.catalog.get(section, index).target)
         {
             self.close(cx);
             cx.emit(PickerEvent::Show(id));
@@ -289,7 +313,7 @@ impl BranchPicker {
 
     /// Esc clears the search, then closes.
     fn cancel(&mut self, cx: &mut Context<Self>) {
-        if self.open.as_ref().is_some_and(|open| open.busy) {
+        if self.open.as_ref().is_some_and(|open| open.busy.is_some()) {
             return;
         }
         if self.search.read(cx).text().is_empty() {
@@ -323,7 +347,7 @@ impl BranchPicker {
                     .child(picker::mark().when(branch.is_head, |el| el.text_color(color(theme.palette.badge_current)).child("●")))
                     .child(name);
                 if on {
-                    let button = |id, label, enabled| parts::button(id, label, enabled && !open.busy, theme);
+                    let button = |id, label, enabled| parts::button(id, label, enabled && open.busy.is_none(), theme);
                     base.child(button("checkout", "Checkout", !branch.is_head).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                         cx.stop_propagation();
                         this.activate(cx);
@@ -349,20 +373,23 @@ impl BranchPicker {
                     if is_folder || event.click_count() == 2 {
                         this.activate(cx);
                     }
-                })),
+                }))
+                .on_mouse_down(gpui::MouseButton::Right, cx.listener(move |this, event: &MouseDownEvent, window, cx| this.open_menu(i, event.position, window, cx))),
         )
     }
 
     fn footer(&self, open: &Opened, theme: &'static Theme) -> impl IntoElement + use<> {
         let show = shortcuts::cmd("Enter");
-        let (text, text_color) = if open.busy {
-            ("Checking out…".into(), theme.weak)
+        let (text, text_color) = if let Some(doing) = open.busy {
+            (doing.into(), theme.weak)
         } else if let Some(error) = &open.error {
             (error.clone(), theme.palette.deleted)
         } else if open.confirm.is_some() {
             ("This checks out a detached HEAD (no branch). Press Enter again to confirm.".into(), theme.palette.modified)
+        } else if let Some(note) = &open.note {
+            (format!("✓ {note}"), theme.weak)
         } else {
-            (format!("Enter: checkout  ·  {show}: show in history  ·  ←/→: fold  ·  Esc: close"), theme.weak)
+            (format!("Enter: checkout  ·  {show}: show in history  ·  F2: rename  ·  Del: delete  ·  ←/→: fold  ·  Esc: close"), theme.weak)
         };
         picker::footer(text, color(text_color))
     }
@@ -394,9 +421,11 @@ impl Render for BranchPicker {
         let page = parts::page(&self.scroll, ROW, cx);
         let panel = parts::dialog_panel("Switch branch", theme)
             .w(pt(picker::WIDTH))
-            .key_context("Dialog Picker")
+            .key_context("Dialog Picker Branches")
             .on_action(cx.listener(|this, _: &Confirm, _, cx| this.activate(cx)))
             .on_action(cx.listener(|this, _: &ShowInHistory, _, cx| this.show_in_history(cx)))
+            .on_action(cx.listener(|this, _: &RenameBranch, window, cx| this.act(Act::Rename, window, cx)))
+            .on_action(cx.listener(|this, _: &DeleteBranch, window, cx| this.act(Act::Delete, window, cx)))
             .on_action(cx.listener(|this, _: &Cancel, _, cx| this.cancel(cx)))
             .on_action(cx.listener(|this, _: &Up, _, cx| this.step(-1, cx)))
             .on_action(cx.listener(|this, _: &Down, _, cx| this.step(1, cx)))
@@ -410,11 +439,12 @@ impl Render for BranchPicker {
             .child(list)
             .child(self.footer(open, theme));
         let outside = cx.listener(|this, _: &MouseDownEvent, _, cx| {
-            if this.open.as_ref().is_some_and(|open| !open.busy) {
+            if this.open.as_ref().is_some_and(|open| open.busy.is_none()) {
                 this.close(cx);
             }
         });
-        parts::over_window(panel, outside, window).into_any_element()
+        let over = self.over(open, theme, window, cx);
+        div().child(parts::over_window(panel, outside, window)).children(over).into_any_element()
     }
 }
 
@@ -450,6 +480,20 @@ pub mod tests {
 
         pub fn error(&self) -> Option<&str> {
             self.open.as_ref()?.error.as_deref()
+        }
+
+        /// What was done, as the footer says it.
+        pub fn note(&self) -> Option<&str> {
+            self.open.as_ref()?.note.as_deref()
+        }
+
+        /// The menu's choice or the dialog over the window.
+        pub fn over_text(&self) -> Option<String> {
+            match self.open.as_ref()?.over.as_ref()? {
+                Over::Menu { at, .. } => Some(Act::menu_label(*at).into()),
+                Over::Rename { from } => Some(format!("Rename {from}")),
+                Over::Delete(deletion) => Some(deletion.question()),
+            }
         }
 
         pub fn asks_to_confirm(&self) -> bool {

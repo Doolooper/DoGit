@@ -13,7 +13,7 @@ actions!(
     [
         Open, Reload, Quit, SwitchBranch, ShowHistory, ShowChanges, ShowStashes, Search, CurrentBranch, CloseSearch, NextMatch, PreviousMatch, Up, Down,
         PageUp, PageDown, First, Last, ExtendUp, ExtendDown, NextList, Expand, Collapse, ToggleStaged, StageAll, UnstageAll, DiscardChanges, Commit, Amend, Confirm, Cancel, ShowInHistory,
-        TogglePin, RemoveRepo, Fetch, Pull, Push, OpenSettings, ShowShortcuts, ZoomIn, ZoomOut, ZoomReset
+        TogglePin, RemoveRepo, RenameBranch, DeleteBranch, Fetch, Pull, Push, OpenSettings, ShowShortcuts, ZoomIn, ZoomOut, ZoomReset
     ]
 );
 
@@ -140,6 +140,7 @@ pub fn apply(entries: &[(String, Vec<String>)], cx: &mut App) -> Vec<String> {
         bind("end", Last, "ShortcutList", cx),
         bind("secondary-enter", ShowInHistory, "Picker", cx),
         bind("secondary-p", TogglePin, "Repositories", cx),
+        bind("f2", RenameBranch, "Branches", cx),
         bind("enter", NextMatch, "Search", cx),
         bind("shift-enter", PreviousMatch, "Search", cx),
         bind("tab", NextList, "DoGit && !Dialog && !Field", cx),
@@ -176,6 +177,7 @@ pub fn apply(entries: &[(String, Vec<String>)], cx: &mut App) -> Vec<String> {
         bind("left", Collapse, "Picker > Empty", cx),
         bind("right", Expand, "Picker > Empty", cx),
         bind("delete", RemoveRepo, "Repositories > Empty", cx),
+        bind("delete", DeleteBranch, "Branches > Empty", cx),
     ]);
     cx.clear_key_bindings();
     cx.bind_keys(keys);

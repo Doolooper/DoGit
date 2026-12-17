@@ -44,6 +44,8 @@ as they do on the command line.
   only what is staged), see each stash's files and diffs, and apply, pop
   or drop it.
 - **Branches**: a branch window with search, the branch tree and checkout.
+  Right-click a branch to rename or delete it (or a tag, to delete it);
+  before deleting it says how many commits are on no other branch or tag.
 - **Repositories**: a repository window with pinned and recent repositories.
 - **Remotes**: fetch, pull and push (or publish a new branch) with progress
   and Cancel. When a push is refused because commits were amended, rebased or
@@ -195,6 +197,9 @@ In lists (not configurable): Up/Down, Page Up/Down and Home/End move the
 selection, Left/Right close or open folders, and Tab goes from the history
 to a commit's files and back. Esc leaves a search, or a file's history, for the whole
 history.
+
+In the branch window, F2 renames the selected branch and Delete, while the
+search is empty, deletes it after a question.
 
 In Changes, Tab goes from the files to the diff and back. There, Up/Down
 pick a hunk, Right goes to single lines and Left back to the hunk, and

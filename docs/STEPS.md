@@ -40,6 +40,7 @@ from egui cheap: no Git or layout code had to change for it.
 | `src/remote.rs` | Fetch/pull/push/publish via the `git` CLI with streamed progress lines and cancellation; force push with lease and what is asked before it (tested) | No |
 | `src/fuzzy.rs` | Fuzzy matcher (best alignment, segment and run bonuses, highlight positions) | No |
 | `src/branches.rs` | Branch/tag tree by `/` and the folder a row is in, flat search, checkout plans and `git switch` | No |
+| `src/branch_ops.rs` | Deleting a branch or tag and renaming a branch: what is asked first, the checks of a new name, the git commands (tested) | No |
 | `src/repos.rs` | Pinned / recent / last repository list in `repos.txt`, settings folder, current branch from `HEAD` | No |
 | `src/badges.rs` | Which badges a history row shows: upstream merging, important remotes, order, 3-badge limit, `+N` | No |
 | `src/file_tree.rs` | Folder-tree rows for the changed-file lists: merged single-folder chains, collapsing, files per folder | No |
@@ -71,6 +72,7 @@ from egui cheap: no Git or layout code had to change for it.
 | `src/diff_view.rs` | The diff panel, used by all modes | Yes |
 | `src/blame_view.rs` | The lines of a blame, in the same panel | Yes |
 | `src/branch_picker.rs` | The branch window (Ctrl+B) | Yes |
+| `src/branch_picker/change.rs` | Its right-click menu, and the dialogs to rename and delete | Yes |
 | `src/repo_picker.rs` | The repository window (Ctrl+O), folder picker | Yes |
 | `src/picker.rs` | What those two share: rows, list height, footer | Yes |
 | `src/remote_view.rs` | Fetch, pull and push in the toolbar: progress, Cancel, last result; the question before a force push | Yes |
@@ -209,7 +211,8 @@ UI work (steps 23–25) is closed for now.
      font size and the "Current branch only" default. The settings menu
      (gear at the right of the toolbar) exists since step 10; settings go
      in `config.toml` since step 11.
-   - Branch window extras: new branch from here, delete, rename.
+   - Branch window extras: new branch from here. (Delete and rename came in
+     step 33.)
    - Commit details extras: +/− line counts per file, a filter box for
      commits with hundreds of files.
 7. ✅ **Size pass: binary and memory.**
@@ -1362,6 +1365,31 @@ UI work (steps 23–25) is closed for now.
       none changes nothing.
     - Binary on macOS 7,616,944 → 7,650,272 bytes (+33,328); tests 247.
     - Looked at in drawn pictures, light, dark and at zoom 1.5.
+
+33. ✅ **Delete and rename branches.** In the branch window, from a
+    right-click menu (check out, show in history, copy name, rename,
+    delete) or with F2 and Delete.
+    - Deleting always asks. The question says how many commits are on no
+      other branch or tag (`git rev-list --count`, leaving out the branch
+      itself), and that the branch it follows on the remote stays. As it was
+      asked, it is `git branch -D`, or `git tag -d`.
+    - If the branch points at another commit by the time of the yes, it is
+      not deleted.
+    - Afterwards the footer gives the hash it was at, which is all it takes
+      to make it again.
+    - Renaming works for the checked-out branch too, and keeps the upstream,
+      under its old name. The name is checked as it is typed, also against
+      the other branches: `a` and `a/b` cannot both be there.
+    - The window stays open with the next branch selected, so several can go
+      one after the other.
+    - Not here: the checked-out branch cannot be deleted, tags cannot be
+      renamed, and nothing is changed on a remote.
+    - Delete is for an empty search only, as it is a key of the text too; the
+      menu works always.
+    - Binary on macOS 7,650,272 → 7,700,064 bytes (+49,792); tests 253.
+    - Looked at in drawn pictures, light and dark; not tried by hand in the
+      app, or on Windows and Linux.
+    - Still to do: delete a branch on the remote, new branch from here.
 
 Check timings on any repo with (`DOGIT_TEST_FILE` adds one file's
 history, blame and highlighting):

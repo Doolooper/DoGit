@@ -8,6 +8,7 @@ mod actions;
 mod autostart;
 mod badges;
 mod blame_view;
+mod branch_ops;
 mod branch_picker;
 mod branches;
 mod changes;

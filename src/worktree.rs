@@ -355,7 +355,7 @@ fn last_commit(repo: &Path) -> Option<String> {
     Some(run_git(repo, &["log", "-1", "--format=%h %s"], None).ok()?.trim().to_string())
 }
 
-fn has_head(repo: &Path) -> bool {
+pub fn has_head(repo: &Path) -> bool {
     probe_git(repo, &["rev-parse", "--verify", "-q", "HEAD"]).is_ok()
 }
 

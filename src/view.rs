@@ -304,6 +304,7 @@ impl DoGit {
                 this.close_file_history(cx);
                 this.reload_history(cx);
             }
+            PickerEvent::Changed => this.reload_history(cx),
             PickerEvent::Show(id) => this.show_commit(*id, window, cx),
         })
         .detach();
@@ -2966,6 +2967,104 @@ mod tests {
         assert_eq!(head(&repo), "topic/a");
     }
 
+    fn over(picker: &Entity<BranchPicker>, cx: &mut VisualTestContext) -> Option<String> {
+        picker.read_with(cx, |picker, _| picker.over_text())
+    }
+
+    #[gpui::test]
+    fn deletes_a_branch_after_saying_what_goes_with_it(cx: &mut TestAppContext) {
+        let (_tmp, repo) = branched();
+        let (view, picker, cx) = &mut open_picker(&repo, cx);
+        // Not the one that is checked out.
+        keys(cx, "delete");
+        assert!(picker.read_with(cx, |p, _| p.error().unwrap().contains("main is checked out")));
+        keys(cx, "home down");
+        assert_eq!(picked(picker, cx), "[a]");
+        keys(cx, "delete");
+        assert!(over(picker, cx).unwrap().contains("topic/a? 1 commit is on no other"));
+        keys(cx, "escape");
+        assert_eq!((over(picker, cx), picked(picker, cx)), (None, "[a]".into()));
+        let branches = || git(&repo, &["for-each-ref", "--format=%(refname:short)", "refs/heads", "refs/tags"]).trim().replace('\n', " ");
+        assert_eq!(branches(), "main topic/a topic/b v1");
+
+        // While another command runs, yes waits.
+        let changes = view.read_with(cx, |view, _| view.changes.clone().unwrap());
+        keys(cx, "delete");
+        assert!(changes.update(cx, |changes, cx| changes.hold(cx)));
+        keys(cx, "enter");
+        assert!(over(picker, cx).is_some());
+        changes.update(cx, |changes, cx| changes.release(cx));
+        cx.run_until_parked();
+        assert_eq!(rows(view, cx), 4);
+        keys(cx, "enter");
+        assert_eq!(branches(), "main topic/b v1");
+        assert!(picker.read_with(cx, |p, _| p.note().unwrap().starts_with("Deleted topic/a; it was at ")));
+        // The next one is picked, its commit has left the history, and the keys still work here.
+        assert_eq!((picked(picker, cx), rows(view, cx)), ("[b]".into(), 3));
+        keys(cx, "end delete");
+        assert!(over(picker, cx).unwrap().starts_with("Delete the tag v1?"));
+        keys(cx, "enter");
+        assert_eq!(branches(), "main topic/b");
+        assert!(!changes.read_with(cx, |changes, _| changes.is_busy()));
+        // One of a remote stays.
+        cx.simulate_input("far");
+        keys(cx, "f2");
+        assert!(picker.read_with(cx, |p, _| p.error().unwrap().contains("origin/far is on a remote")));
+        keys(cx, "escape escape");
+        assert!(!picker.read_with(cx, |p, _| p.is_open()));
+    }
+
+    #[gpui::test]
+    fn renames_a_branch_from_its_menu(cx: &mut TestAppContext) {
+        let (_tmp, repo) = branched();
+        let (view, picker, cx) = &mut open_picker(&repo, cx);
+        let menu = |row: usize, cx: &mut VisualTestContext| {
+            let position = picker.read_with(cx, |p, _| p.place(row));
+            cx.simulate_mouse_down(position, MouseButton::Right, Modifiers::none());
+            cx.simulate_mouse_up(position, MouseButton::Right, Modifiers::none());
+            cx.run_until_parked();
+        };
+        // "# Local", "topic/", "a", "b", "main". A folder has no menu.
+        menu(1, cx);
+        assert_eq!(over(picker, cx), None);
+        menu(4, cx);
+        assert_eq!((picked(picker, cx), over(picker, cx)), ("[main]".into(), Some("Show in history".into())));
+        // Delete is not for the checked-out branch, so this is the last one.
+        keys(cx, "down down down");
+        assert_eq!(over(picker, cx).as_deref(), Some("Rename…"));
+        keys(cx, "enter");
+        assert_eq!(over(picker, cx).as_deref(), Some("Rename main"));
+        // Not to a name that is there, or to its own.
+        keys(cx, "enter");
+        cx.simulate_input("topic/b");
+        keys(cx, "enter");
+        assert_eq!(over(picker, cx).as_deref(), Some("Rename main"));
+        keys(cx, &cmd("a"));
+        cx.simulate_input("work/trunk");
+        keys(cx, "enter");
+        assert_eq!((over(picker, cx), head(&repo)), (None, "work/trunk".into()));
+        assert_eq!(picked(picker, cx), "[trunk]");
+        let branch = view.read_with(cx, |view, _| match &view.state {
+            State::Ready(loaded) => loaded.repo.head_branch.clone(),
+            _ => None,
+        });
+        assert_eq!(branch.as_deref(), Some("work/trunk"));
+
+        // By mouse, from the menu to the dialog; a press outside closes only that.
+        menu(2, cx);
+        let delete = cx.debug_bounds("branch-Delete…").unwrap().center();
+        cx.simulate_click(delete, Modifiers::none());
+        cx.run_until_parked();
+        assert!(over(picker, cx).unwrap().starts_with("Delete the branch"), "{:?}", over(picker, cx));
+        cx.simulate_click(gpui::point(gpui::px(3.0), gpui::px(3.0)), Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(over(picker, cx), None);
+        assert!(picker.read_with(cx, |p, _| p.is_open()));
+        cx.simulate_input("topb");
+        cx.run_until_parked();
+        assert_eq!(picked(picker, cx), "[topic/b]");
+    }
+
     #[gpui::test]
     fn the_mouse_folds_selects_and_checks_out(cx: &mut TestAppContext) {
         let (_tmp, repo) = branched();
@@ -4811,6 +4910,20 @@ mod tests {
             cx.update(|cx| view.update(cx, |view, cx| view.show_blame(false, cx)));
             press(&mut cx, &cmd("b"));
             shoot(&mut cx, "branches");
+            press(&mut cx, "home down delete");
+            shoot(&mut cx, "branch-delete");
+            press(&mut cx, "escape f2 x space");
+            shoot(&mut cx, "branch-rename");
+            press(&mut cx, "escape");
+            let row = cx.update(|cx| view.read(cx).branch_picker.read(cx).place(2));
+            cx.update_window(window, |_, window, cx| {
+                let down = gpui::MouseDownEvent { position: row, modifiers: Modifiers::none(), button: MouseButton::Right, click_count: 1, first_mouse: false };
+                window.dispatch_event(gpui::PlatformInput::MouseDown(down), cx);
+            })
+            .unwrap();
+            cx.run_until_parked();
+            shoot(&mut cx, "branch-menu");
+            press(&mut cx, "escape");
             press(&mut cx, &letters("main"));
             shoot(&mut cx, "branches-search");
             press(&mut cx, "escape escape");
