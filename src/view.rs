@@ -3410,7 +3410,7 @@ mod tests {
 
     #[gpui::test]
     fn deletes_a_branch_on_the_remote_after_a_question(cx: &mut TestAppContext) {
-        let (tmp, a, _) = cloned();
+        let (tmp, a, b) = cloned();
         git(&a, &["push", "-q", "origin", "main:old"]);
         let there = || git(&tmp.0.join("remote.git"), &["for-each-ref", "--format=%(refname:short)", "refs/heads"]).trim().replace('\n', " ");
         assert_eq!(there(), "main old");
@@ -3435,8 +3435,9 @@ mod tests {
         assert!(over(picker, cx).is_some());
         let bare = tmp.0.join("remote.git");
         let first = git(&bare, &["rev-parse", "old"]).trim().to_string();
-        let other = git(&a, &["commit-tree", "-m", "theirs", "HEAD^{tree}"]).trim().to_string();
-        git(&a, &["push", "-q", "-f", bare.to_str().unwrap(), &format!("{other}:refs/heads/old")]);
+        // From their clone: pushed from this one, newer versions of git take note of it here.
+        commit_file(&b, "file.txt", "theirs\n");
+        git(&b, &["push", "-q", "origin", "HEAD:refs/heads/old"]);
         keys(cx, "enter");
         let error = picker.read_with(cx, |p, _| p.error().map(String::from)).unwrap();
         assert!(error.contains("old has changed on origin"), "{error}");
