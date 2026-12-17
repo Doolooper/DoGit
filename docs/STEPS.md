@@ -40,9 +40,10 @@ from egui cheap: no Git or layout code had to change for it.
 | `src/discard.rs` | Discarding unstaged changes: what is asked first, and the git commands (tested) | No |
 | `src/partial.rs` | Staging, unstaging and discarding some lines: which are picked in a diff, and the file with only those changed (tested) | No |
 | `src/remote.rs` | Fetch/pull/push/publish via the `git` CLI with streamed progress lines and cancellation; force push with lease and what is asked before it (tested) | No |
+| `src/push_to.rs` | Pushing to a chosen remote and branch: what there is to choose, where it starts, the git arguments (tested) | No |
 | `src/fuzzy.rs` | Fuzzy matcher (best alignment, segment and run bonuses, highlight positions), and the stricter one of the history search | No |
 | `src/branches.rs` | Branch/tag tree by `/` and the folder a row is in, flat search, checkout plans and `git switch` | No |
-| `src/branch_ops.rs` | Deleting a branch or tag and renaming a branch: what is asked first, the checks of a new name, the git commands (tested) | No |
+| `src/branch_ops.rs` | Deleting a branch (also on its remote) or tag, renaming a branch and making one: what is asked first, the checks of a new name, the git commands (tested) | No |
 | `src/repos.rs` | Pinned / recent / last repository list in `repos.txt`, settings folder, current branch from `HEAD` | No |
 | `src/badges.rs` | Which badges a history row shows: upstream merging, important remotes, order, 3-badge limit, `+N` | No |
 | `src/file_tree.rs` | Folder-tree rows for the changed-file lists: merged single-folder chains, collapsing, files per folder | No |
@@ -76,10 +77,11 @@ from egui cheap: no Git or layout code had to change for it.
 | `src/find_bar.rs` | The bar that finds text in a diff or blame, its marks and icon | Yes |
 | `src/blame_view.rs` | The lines of a blame, in the same panel | Yes |
 | `src/branch_picker.rs` | The branch window (Ctrl+B) | Yes |
-| `src/branch_picker/change.rs` | Its right-click menu, and the dialogs to rename and delete | Yes |
+| `src/branch_picker/change.rs` | Its right-click menu, and the dialogs to make, rename and delete a branch | Yes |
 | `src/repo_picker.rs` | The repository window (Ctrl+O), folder picker | Yes |
 | `src/picker.rs` | What those two share: rows, list height, footer | Yes |
 | `src/remote_view.rs` | Fetch, pull and push in the toolbar: progress, Cancel, last result; the question before a force push | Yes |
+| `src/remote_view/choose.rs` | The dialog that asks where to push | Yes |
 | `src/commit_menu.rs` | The right-click menu of a commit and its dialogs | Yes |
 | `src/file_menu.rs` | The right-click menu of a file | Yes |
 | `src/settings.rs` | The config: applying it, and the settings menu | Yes |
@@ -183,8 +185,9 @@ UI work (steps 23–25) is closed for now.
    our pipe, and the pull was "Cancelling…" for good. In CI the test of it
    hung in 2 of about 90 rounds. Git now runs in a job object, which ends as
    one: none of 360 rounds hung. CI jobs end after 45 minutes.
-   Force push with lease came in step 31.
-   Still to do: choosing the remote/branch, fetch a single remote,
+   Force push with lease came in step 31, choosing the remote and the branch
+   in step 38.
+   Still to do: fetch a single remote,
    auto-fetch on a timer, SSH passphrase prompts (needs an askpass helper).
    Pull conflicts show in the Changes mode since step 19.
 6. 🔄 **Declutter and polish (partly done).** Design in [UI.md](UI.md).
@@ -1394,7 +1397,7 @@ UI work (steps 23–25) is closed for now.
     - Binary on macOS 7,650,272 → 7,700,064 bytes (+49,792); tests 253.
     - Looked at in drawn pictures, light and dark; not tried by hand in the
       app, or on Windows and Linux.
-    - Still to do: delete a branch on the remote, new branch from here.
+    - Deleting a branch on the remote and "New branch" came in step 38.
 
 34. ✅ **Fuzzy search in the history.** "tlbr" finds "toolbar", "updt deps"
     finds "Update loot-core deps".
@@ -1516,6 +1519,37 @@ UI work (steps 23–25) is closed for now.
     Binary on macOS 7,749,904 → 7,799,600 bytes (+49,696); tests 268.
     Looked at in drawn pictures, light and dark; not tried by hand in the
     app, or on Windows and Linux.
+
+38. ✅ **Branches on the remote, new branches, and where to push** (from
+    LATER.md).
+    - A branch of a remote can be deleted in the branch window, by Delete or
+      its menu. The question names the remote, says it goes for everyone,
+      how many commits are on no other branch or tag, and which of your
+      branches follow it; those stay.
+    - It is `git push --delete` with a lease on the commit that was asked
+      about: if the branch has changed there since the last fetch, nothing
+      is deleted. Esc cancels it while it runs, for a remote that does not
+      answer.
+    - "New branch…" beside the search (Cmd/Ctrl+N), or the menu: from the
+      selected branch or tag, or from HEAD on a folder. A search that finds
+      nothing is the name to begin with. It is checked out or only made, as
+      from a commit's menu.
+    - A branch made from `origin/main` does not follow it (`--no-track`), or
+      a push could go to main.
+    - The arrow beside Push (Cmd+Alt+P / Ctrl+Alt+P, `push_to` in the
+      config; "Push To…" in the menu bar) asks for the remote and the branch
+      there, starting where the branch is pushed now. It says whether that
+      makes a new branch, and can follow it from then on (Tab); at first on
+      only for a branch without an upstream. Never by force, except that a
+      refused push to the upstream offers "Force push…" as Push does.
+    - Publish with several remotes and none called origin still fails, and
+      now points to "Push to".
+    - What exists on a remote is known from the last fetch; it is not asked.
+    - Binary on macOS 7,799,600 → 7,865,936 bytes (+66,336); tests 277.
+    - Tried against bare repositories in the tests only, not a server.
+      Looked at in drawn pictures, light and dark; not tried by hand in the
+      app, or on Windows and Linux.
+    - Left for later: push tags, push a branch that is not checked out.
 
 Check timings on any repo with (`DOGIT_TEST_FILE` adds one file's
 history, blame and highlighting):

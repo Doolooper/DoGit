@@ -1,22 +1,32 @@
-//! Deleting a branch or tag, and renaming a branch: what is asked first, the
-//! checks of a new name, and the git commands. Only in this repository; those
-//! on a remote stay. No UI code here.
+//! Deleting a branch or tag, also a branch on its remote, renaming a branch
+//! and making one: what is asked first, the checks of a new name, and the git
+//! commands. No UI code here.
 
 use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+use std::sync::mpsc::channel;
 
-use anyhow::{Result, bail};
+use anyhow::{Context as _, Result, anyhow, bail};
+use gix::ObjectId;
 
 use crate::branches::{BranchRef, Catalog};
 use crate::commit_ops::check_name;
 use crate::git::RefKind;
+use crate::remote;
 use crate::worktree::{has_head, run_git};
 
 /// A branch or tag to delete, and what goes with it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Deletion {
     pub kind: RefKind,
+    /// As git knows it here: "topic", "origin/topic".
     pub name: String,
+    /// The remote it is on and its name there.
+    on: Option<(String, String)>,
     upstream: Option<String>,
+    /// The local branches that follow it.
+    followers: Vec<String>,
     /// What it points at. If that changes before it is deleted, it stays.
     id: String,
     /// Commits that no other branch or tag has.
@@ -28,13 +38,17 @@ fn word(kind: RefKind) -> &'static str {
 }
 
 fn full_name(kind: RefKind, name: &str) -> String {
-    format!("refs/{}/{name}", if kind == RefKind::Tag { "tags" } else { "heads" })
+    let folder = match kind {
+        RefKind::Tag => "tags",
+        RefKind::Remote => "remotes",
+        RefKind::Local | RefKind::Head => "heads",
+    };
+    format!("refs/{folder}/{name}")
 }
 
-/// Branches of a remote are not ours to delete here, and git keeps the one
-/// that is checked out.
+/// Git keeps the branch that is checked out.
 pub fn can_delete(branch: &BranchRef) -> bool {
-    matches!(branch.kind, RefKind::Local | RefKind::Tag) && !branch.is_head
+    !branch.is_head
 }
 
 pub fn can_rename(branch: &BranchRef) -> bool {
@@ -45,20 +59,61 @@ impl Deletion {
     pub fn read(repo: &Path, branch: &BranchRef) -> Result<Self> {
         let full = full_name(branch.kind, &branch.full);
         let id = run_git(repo, &["rev-parse", "--verify", &full], None)?.trim().to_string();
-        // `--exclude` is for the next one of these only.
-        let exclude = format!("--exclude={}", branch.full);
-        let mut args = vec!["rev-list", "--count", &full, "--not", &exclude];
-        args.extend(if branch.kind == RefKind::Tag { ["--tags", "--branches"] } else { ["--branches", "--tags"] });
-        args.push("--remotes");
+        let on = (branch.kind == RefKind::Remote).then(|| {
+            let remote = branch.full.strip_suffix(&branch.short).unwrap_or_default().trim_end_matches('/');
+            (remote.to_string(), branch.short.clone())
+        });
+        // `--exclude` is for the next `--branches`, `--tags` or `--remotes` only.
+        let mut excluded = vec![format!("--exclude={}", branch.full)];
+        // The remote's HEAD may be this branch by another name.
+        excluded.extend(on.iter().map(|(remote, _)| format!("--exclude={remote}/HEAD")));
+        let mut args = vec!["rev-list", "--count", &full, "--not"];
+        args.extend(excluded.iter().map(String::as_str));
+        args.extend(match branch.kind {
+            RefKind::Tag => ["--tags", "--branches", "--remotes"],
+            RefKind::Remote => ["--remotes", "--branches", "--tags"],
+            RefKind::Local | RefKind::Head => ["--branches", "--tags", "--remotes"],
+        });
         if has_head(repo) {
             args.push("HEAD");
         }
         let only_here = run_git(repo, &args, None)?.trim().parse()?;
-        Ok(Self { kind: branch.kind, name: branch.full.clone(), upstream: branch.upstream.clone(), id, only_here })
+        // The upstream may have been deleted: the branch is still set to follow it.
+        let upstream = branch.upstream.clone().filter(|upstream| {
+            run_git(repo, &["for-each-ref", "--count=1", &full_name(RefKind::Remote, upstream)], None).is_ok_and(|out| !out.trim().is_empty())
+        });
+        let followers = if on.is_some() {
+            let pairs = run_git(repo, &["for-each-ref", "--format=%(upstream) %(refname:short)", "refs/heads"], None)?;
+            pairs.lines().filter_map(|line| line.split_once(' ')).filter(|(upstream, _)| *upstream == full).map(|(_, name)| name.to_string()).collect()
+        } else {
+            Vec::new()
+        };
+        Ok(Self { kind: branch.kind, name: branch.full.clone(), on, upstream, followers, id, only_here })
+    }
+
+    /// The section of the branch window it is in.
+    pub fn section(&self) -> String {
+        match (&self.on, self.kind) {
+            (Some((remote, _)), _) => format!("remote:{remote}"),
+            (None, RefKind::Tag) => "tags".into(),
+            _ => "local".into(),
+        }
+    }
+
+    pub fn is_on_remote(&self) -> bool {
+        self.on.is_some()
     }
 
     pub fn title(&self) -> String {
-        format!("Delete {}", word(self.kind))
+        match &self.on {
+            Some((remote, _)) => format!("Delete branch on {remote}"),
+            None => format!("Delete {}", word(self.kind)),
+        }
+    }
+
+    /// The button that does it.
+    pub fn yes(&self) -> String {
+        self.on.as_ref().map_or("Delete".into(), |(remote, _)| format!("Delete on {remote}"))
     }
 
     pub fn question(&self) -> String {
@@ -67,6 +122,16 @@ impl Deletion {
             1 => "1 commit is on no other branch or tag, and leaves the history with it.".into(),
             n => format!("{n} commits are on no other branch or tag, and leave the history with it."),
         };
+        if let Some((remote, branch)) = &self.on {
+            let followers = match self.followers.as_slice() {
+                [] => String::new(),
+                [one] => format!(" Your branch {one}, which follows it, stays."),
+                more => format!(" Your branches {}, which follow it, stay.", more.join(", ")),
+            };
+            return format!(
+                "Delete the branch {branch} on {remote}? It is deleted there for everyone, not only here. {commits}{followers} If {branch} has changed on {remote} since the last fetch, nothing is deleted."
+            );
+        }
         let remote = match (&self.upstream, self.kind) {
             (Some(upstream), _) => format!(" {upstream} on the remote stays."),
             (None, RefKind::Tag) => " If it was pushed, it stays on the remote.".into(),
@@ -82,16 +147,49 @@ impl Deletion {
 
     /// With where it was, as that is all it takes to make it again.
     pub fn done(&self) -> String {
-        format!("Deleted {}; it was at {}", self.name, self.id.get(..10).unwrap_or(&self.id))
+        let name = self.on.as_ref().map_or(self.name.clone(), |(remote, branch)| format!("{branch} on {remote}"));
+        format!("Deleted {name}; it was at {}", self.id.get(..10).unwrap_or(&self.id))
     }
 
-    pub fn run(&self, repo: &Path) -> Result<()> {
+    /// Setting `cancel` stops git, for a remote that does not answer.
+    pub fn run(&self, repo: &Path, cancel: &Arc<AtomicBool>) -> Result<()> {
         if run_git(repo, &["rev-parse", "--verify", &full_name(self.kind, &self.name)], None)?.trim() != self.id {
             bail!("{} points at another commit now; it was not deleted", self.name);
         }
-        let (command, flag) = if self.kind == RefKind::Tag { ("tag", "-d") } else { ("branch", "-D") };
-        run_git(repo, &[command, flag, "--", &self.name], None).map(drop)
+        let Some((remote, branch)) = &self.on else {
+            let (command, flag) = if self.kind == RefKind::Tag { ("tag", "-d") } else { ("branch", "-D") };
+            return run_git(repo, &[command, flag, "--", &self.name], None).map(drop);
+        };
+        let there = full_name(RefKind::Local, branch);
+        // Only the commit that was asked about: not one pushed there since.
+        let lease = format!("--force-with-lease={there}:{}", self.id);
+        remote::run_streaming(repo, &["push", &lease, "--delete", remote, &there], &channel().0, cancel).map(drop).map_err(|error| {
+            let said = error.to_string();
+            if said.contains("(stale info)") {
+                anyhow!("{branch} has changed on {remote}, or is gone there; nothing was deleted. Fetch to see what is there now.")
+            } else if said == "cancelled" {
+                anyhow!("Cancelled. Fetch to see whether {branch} is still on {remote}.")
+            } else {
+                error
+            }
+        })
     }
+}
+
+/// Make the branch `name` where `from` is, or at HEAD, and perhaps check it
+/// out. If not, says which commit it is at, and its time.
+pub fn create(repo: &Path, name: &str, from: Option<&BranchRef>, checkout: bool) -> Result<Option<(ObjectId, i64)>> {
+    let from = from.map(|from| full_name(from.kind, &from.full));
+    // One made from origin/main is not for pushing to main.
+    let mut args = if checkout { vec!["switch", "--no-track", "-c", name] } else { vec!["branch", "--no-track", "--", name] };
+    args.extend(from.as_deref());
+    run_git(repo, &args, None)?;
+    if checkout {
+        return Ok(None);
+    }
+    let at = run_git(repo, &["log", "-1", "--no-show-signature", "--format=%H %ct", &full_name(RefKind::Local, name), "--"], None)?;
+    let (id, time) = at.trim().split_once(' ').context("git did not say where the branch is")?;
+    Ok(Some((ObjectId::from_hex(id.as_bytes())?, time.parse()?)))
 }
 
 /// Rename a branch, also the one that is checked out.
@@ -105,13 +203,24 @@ pub fn check_rename(catalog: &Catalog, from: &str, to: &str) -> Result<(), Strin
     if to == from {
         return Err("That is its name now".into());
     }
+    check_free(catalog, to, Some(from))
+}
+
+/// Why there can be no new branch with this name, if so. Git checks again.
+pub fn check_new(catalog: &Catalog, name: &str) -> Result<(), String> {
+    check_name(name)?;
+    check_free(catalog, name, None)
+}
+
+/// `from` is the branch that gets the name, whose own does not matter.
+fn check_free(catalog: &Catalog, to: &str, from: Option<&str>) -> Result<(), String> {
     // A branch "a" and a branch "a/b" cannot both be there.
     let within = |outer: &str, inner: &str| inner.strip_prefix(outer).is_some_and(|rest| rest.starts_with('/'));
     for other in catalog.local_names() {
         if other == to {
             return Err(format!("There is a branch {to} already"));
         }
-        if other != from && (within(other, to) || within(to, other)) {
+        if Some(other) != from && (within(other, to) || within(to, other)) {
             return Err(format!("Not beside the branch {other}: one name would be a folder of the other"));
         }
     }
@@ -179,14 +288,119 @@ mod tests {
         let read = |name: &str| Deletion::read(&repo, &find(&repo, name)).unwrap();
         let (topic, mid, far) = (read("topic"), read("mid"), read("far"));
         // Not merged, so `git branch -d` would refuse.
-        topic.run(&repo).unwrap();
+        let go = Arc::new(AtomicBool::new(false));
+        topic.run(&repo, &go).unwrap();
         assert!(topic.loses_commits() && topic.done().starts_with("Deleted topic; it was at "));
-        mid.run(&repo).unwrap();
+        mid.run(&repo, &go).unwrap();
         git(&repo, &["commit", "-q", "--allow-empty", "-m", "more"]);
         git(&repo, &["branch", "-q", "-f", "far", "main"]);
-        assert!(far.run(&repo).unwrap_err().to_string().contains("another commit"));
+        assert!(far.run(&repo, &go).unwrap_err().to_string().contains("another commit"));
         assert_eq!(names(&repo), "far main v1");
-        assert!(!can_delete(&find(&repo, "main")) && !can_delete(&find(&repo, "origin/far")) && can_delete(&find(&repo, "far")));
+        assert!(!can_delete(&find(&repo, "main")) && can_delete(&find(&repo, "origin/far")) && can_delete(&find(&repo, "far")));
+    }
+
+    /// `branched`, with its origin a real one that has main and team/far, the
+    /// second with a commit of its own.
+    fn with_origin() -> (TempDir, PathBuf, PathBuf) {
+        let (tmp, repo) = branched();
+        let bare = repo.join(".git/origin.git");
+        git(&repo, &["init", "-q", "--bare", "-b", "main", bare.to_str().unwrap()]);
+        git(&repo, &["update-ref", "-d", "refs/remotes/origin/far"]);
+        git(&repo, &["remote", "set-url", "origin", bare.to_str().unwrap()]);
+        git(&repo, &["switch", "-q", "far"]);
+        git(&repo, &["commit", "-q", "--allow-empty", "-m", "far one"]);
+        git(&repo, &["push", "-q", "origin", "main", "far:team/far"]);
+        git(&repo, &["branch", "-q", "--set-upstream-to=origin/team/far"]);
+        git(&repo, &["switch", "-q", "main"]);
+        (tmp, repo, bare)
+    }
+
+    fn there(bare: &Path) -> String {
+        git(bare, &["for-each-ref", "--format=%(refname:short)", "refs/heads"]).trim().replace('\n', " ")
+    }
+
+    #[test]
+    fn deletes_a_branch_on_its_remote() {
+        let (_tmp, repo, bare) = with_origin();
+        let go = Arc::new(AtomicBool::new(false));
+        let read = |name: &str| Deletion::read(&repo, &find(&repo, name)).unwrap();
+        let far = read("origin/team/far");
+        assert_eq!((far.title().as_str(), far.yes().as_str(), far.section().as_str()), ("Delete branch on origin", "Delete on origin", "remote:origin"));
+        assert_eq!(
+            far.question(),
+            "Delete the branch team/far on origin? It is deleted there for everyone, not only here. All its commits are on other branches or tags. Your branch far, which follows it, stays. If team/far has changed on origin since the last fetch, nothing is deleted."
+        );
+        // Without the local one its commit is only there, also when the remote's HEAD names it.
+        git(&repo, &["branch", "-q", "-D", "far"]);
+        git(&repo, &["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/team/far"]);
+        let far = read("origin/team/far");
+        assert!(far.loses_commits() && far.question().contains("1 commit is on no other") && !far.question().contains("Your branch"), "{}", far.question());
+        git(&repo, &["symbolic-ref", "-d", "refs/remotes/origin/HEAD"]);
+
+        far.run(&repo, &go).unwrap();
+        assert!(far.done().starts_with("Deleted team/far on origin; it was at "));
+        assert_eq!(there(&bare), "main");
+        assert!(!catalog(&repo).sections.iter().any(|section| section.refs.iter().any(|r| r.full == "origin/team/far")));
+    }
+
+    #[test]
+    fn keeps_a_branch_that_changed_on_its_remote() {
+        let (_tmp, repo, bare) = with_origin();
+        let go = Arc::new(AtomicBool::new(false));
+        let far = Deletion::read(&repo, &find(&repo, "origin/team/far")).unwrap();
+        // Stopped at once, or just after: git may have been done by then.
+        let main = Deletion::read(&repo, &find(&repo, "origin/main")).unwrap();
+        assert!(main.run(&repo, &Arc::new(AtomicBool::new(true))).unwrap_err().to_string().starts_with("Cancelled. Fetch to see whether main"));
+        git(&bare, &["update-ref", "refs/heads/team/far", "refs/heads/main"]);
+        let error = far.run(&repo, &go).unwrap_err().to_string();
+        assert!(error.contains("team/far has changed on origin") && error.contains("nothing was deleted"), "{error}");
+        assert_eq!(there(&bare), "main team/far");
+        // Nor after a fetch, without asking again.
+        git(&repo, &["fetch", "-q"]);
+        assert!(far.run(&repo, &go).unwrap_err().to_string().contains("another commit now"));
+        assert_eq!(there(&bare), "main team/far");
+        // The local branch's question knows when its upstream is gone.
+        assert!(Deletion::read(&repo, &find(&repo, "far")).unwrap().question().contains("origin/team/far on the remote stays"));
+        git(&repo, &["update-ref", "-d", "refs/remotes/origin/team/far"]);
+        let far = BranchRef { upstream: Some("origin/team/far".into()), ..find(&repo, "far") };
+        assert!(!Deletion::read(&repo, &far).unwrap().question().contains("stays"));
+    }
+
+    #[test]
+    fn makes_a_branch_from_another() {
+        let (_tmp, repo) = branched();
+        git(&repo, &["config", "branch.autoSetupMerge", "always"]);
+        let at = |name: &str| git(&repo, &["rev-parse", &format!("{name}^{{commit}}")]).trim().to_string();
+        let current = || git(&repo, &["branch", "--show-current"]).trim().to_string();
+        let (id, time) = create(&repo, "new/one", Some(&find(&repo, "topic")), false).unwrap().unwrap();
+        assert_eq!((id.to_string(), at("new/one"), current()), (at("topic"), at("topic"), "main".into()));
+        assert!(time > 1_000_000_000);
+        // Of a remote: it does not follow that one.
+        create(&repo, "from-far", Some(&find(&repo, "origin/far")), true).unwrap();
+        assert_eq!((current(), find(&repo, "from-far").upstream), ("from-far".into(), None));
+        // An annotated tag, with the name of a branch.
+        git(&repo, &["tag", "-a", "-m", "a tag", "topic", "v1"]);
+        let tag = BranchRef { kind: RefKind::Tag, ..find(&repo, "topic") };
+        create(&repo, "from-tag", Some(&tag), false).unwrap();
+        assert_eq!(at("from-tag"), at("v1"));
+        git(&repo, &["switch", "-q", "topic"]);
+        create(&repo, "here", None, true).unwrap();
+        assert_eq!((at("here"), current()), (at("refs/heads/topic"), "here".into()));
+        assert!(create(&repo, "main", None, false).is_err() && create(&repo, "-d", None, false).is_err());
+
+        let catalog = catalog(&repo);
+        let problem = |name: &str| check_new(&catalog, name).err().unwrap_or_default();
+        assert_eq!((problem("fresh"), problem("")), (String::new(), "Enter a name".into()));
+        assert_eq!(problem("main"), "There is a branch main already");
+        assert!(problem("new").starts_with("Not beside the branch new/one"));
+    }
+
+    #[test]
+    fn the_first_branch_of_an_empty_repository_can_have_another_name() {
+        let (_tmp, repo) = temp_repo();
+        assert!(create(&repo, "first", None, false).is_err());
+        assert_eq!(create(&repo, "first", None, true).unwrap(), None);
+        assert_eq!(git(&repo, &["branch", "--show-current"]).trim(), "first");
     }
 
     #[test]

@@ -1,11 +1,13 @@
 //! The branch window (Cmd/Ctrl+B): branches and tags as a tree by `/`, fuzzy
 //! search, checkout and "show in history". The lists and checkout logic are
-//! in `branches.rs`; renaming and deleting is in `change.rs`.
+//! in `branches.rs`; making, renaming and deleting one is in `change.rs`.
 
 mod change;
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use gix::ObjectId;
 use gpui::{ClickEvent, Context, Entity, EventEmitter, Focusable, MouseDownEvent, ScrollStrategy, UniformListScrollHandle, Window, div, prelude::*, uniform_list};
@@ -14,7 +16,7 @@ use crate::branches::{self, Catalog, Checkout, Row};
 use crate::changes::Changes;
 use crate::field::{Changed, Field};
 use crate::git::RepoData;
-use crate::keys::{Cancel, Collapse, Confirm, DeleteBranch, Down, Expand, First, Last, PageDown, PageUp, RenameBranch, ShowInHistory, Up};
+use crate::keys::{Cancel, Collapse, Confirm, DeleteBranch, Down, Expand, First, Last, NewBranch, PageDown, PageUp, RenameBranch, ShowInHistory, Up};
 use crate::look::pt;
 use crate::nav;
 use crate::parts;
@@ -28,7 +30,7 @@ pub enum PickerEvent {
     Closed,
     /// A checkout finished: HEAD moved.
     CheckedOut,
-    /// A branch or tag was renamed or deleted.
+    /// A branch or tag was made, renamed or deleted.
     Changed,
     /// Select this commit in the history.
     Show(ObjectId),
@@ -66,6 +68,8 @@ struct Opened {
     confirm: Option<(usize, usize)>,
     /// What git is doing.
     busy: Option<&'static str>,
+    /// Stops git, while what it does can be cancelled.
+    stop: Option<Arc<AtomicBool>>,
     error: Option<String>,
     /// What was done.
     note: Option<String>,
@@ -131,6 +135,7 @@ impl BranchPicker {
             pick: start.map(|(section, index)| Pick::Ref(section, index)),
             confirm: None,
             busy: None,
+            stop: None,
             error: None,
             note: None,
             over: None,
@@ -311,9 +316,13 @@ impl BranchPicker {
         }
     }
 
-    /// Esc clears the search, then closes.
+    /// Esc stops what can be stopped, or clears the search, then closes.
     fn cancel(&mut self, cx: &mut Context<Self>) {
-        if self.open.as_ref().is_some_and(|open| open.busy.is_some()) {
+        if let Some(open) = self.open.as_ref().filter(|open| open.busy.is_some()) {
+            if let Some(stop) = &open.stop {
+                stop.store(true, Ordering::Relaxed);
+                cx.notify();
+            }
             return;
         }
         if self.search.read(cx).text().is_empty() {
@@ -380,7 +389,9 @@ impl BranchPicker {
 
     fn footer(&self, open: &Opened, theme: &'static Theme) -> impl IntoElement + use<> {
         let show = shortcuts::cmd("Enter");
-        let (text, text_color) = if let Some(doing) = open.busy {
+        let (text, text_color) = if open.stop.as_ref().is_some_and(|stop| stop.load(Ordering::Relaxed)) {
+            ("Cancelling…".into(), theme.weak)
+        } else if let Some(doing) = open.busy {
             (doing.into(), theme.weak)
         } else if let Some(error) = &open.error {
             (error.clone(), theme.palette.deleted)
@@ -401,8 +412,12 @@ impl Render for BranchPicker {
         let theme = Theme::of(window, cx);
         let height = picker::list_height(window, cx);
         let list = if open.rows.is_empty() {
-            let searching = !self.search.read(cx).text().trim().is_empty();
-            parts::hint(if searching { "No branch matches." } else { "This repository has no branches." }, theme).h(height).flex_none()
+            let key = shortcuts::cmd("N");
+            let text = match self.search.read(cx).text().trim() {
+                "" => "This repository has no branches.".into(),
+                name => format!("No branch matches. {key}: new branch {name}"),
+            };
+            parts::hint(text, theme).h(height).flex_none()
         } else {
             let rows = uniform_list(
                 "branches",
@@ -424,6 +439,7 @@ impl Render for BranchPicker {
             .key_context("Dialog Picker Branches")
             .on_action(cx.listener(|this, _: &Confirm, _, cx| this.activate(cx)))
             .on_action(cx.listener(|this, _: &ShowInHistory, _, cx| this.show_in_history(cx)))
+            .on_action(cx.listener(|this, _: &NewBranch, window, cx| this.ask_for_new(window, cx)))
             .on_action(cx.listener(|this, _: &RenameBranch, window, cx| this.act(Act::Rename, window, cx)))
             .on_action(cx.listener(|this, _: &DeleteBranch, window, cx| this.act(Act::Delete, window, cx)))
             .on_action(cx.listener(|this, _: &Cancel, _, cx| this.cancel(cx)))
@@ -435,7 +451,14 @@ impl Render for BranchPicker {
             .on_action(cx.listener(|this, _: &Last, _, cx| this.step(isize::MAX, cx)))
             .on_action(cx.listener(|this, _: &Expand, _, cx| this.fold(true, cx)))
             .on_action(cx.listener(|this, _: &Collapse, _, cx| this.fold(false, cx)))
-            .child(self.search.clone())
+            .child(
+                div().flex().items_center().gap_2().child(div().flex_1().min_w_0().child(self.search.clone())).child(
+                    parts::button("new-branch", "New branch…", open.busy.is_none(), theme)
+                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.ask_for_new(window, cx)))
+                        .tooltip(parts::tip(format!("Make a branch from the selected one ({})", shortcuts::cmd("N"))))
+                        .debug_selector(|| "new-branch".into()),
+                ),
+            )
             .child(list)
             .child(self.footer(open, theme));
         let outside = cx.listener(|this, _: &MouseDownEvent, _, cx| {
@@ -490,10 +513,20 @@ pub mod tests {
         /// The menu's choice or the dialog over the window.
         pub fn over_text(&self) -> Option<String> {
             match self.open.as_ref()?.over.as_ref()? {
-                Over::Menu { at, .. } => Some(Act::menu_label(*at).into()),
+                Over::Menu { at, .. } => Some(Act::menu_label(*at, self.open.as_ref()?.branch()?.2).into()),
+                Over::New { from, checkout } => {
+                    let from = from.as_ref().map_or("HEAD", |from| from.full.as_str());
+                    Some(format!("New from {from}{}", if *checkout { ", checked out" } else { "" }))
+                }
                 Over::Rename { from } => Some(format!("Rename {from}")),
                 Over::Delete(deletion) => Some(deletion.question()),
             }
+        }
+
+        /// Whether a branch of a remote is selected. Only for the pictures, which a Mac draws.
+        #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+        pub fn picks_remote(&self) -> bool {
+            self.open.as_ref().and_then(Opened::branch).is_some_and(|(_, _, branch)| branch.kind == crate::git::RefKind::Remote)
         }
 
         pub fn asks_to_confirm(&self) -> bool {

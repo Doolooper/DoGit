@@ -51,11 +51,14 @@ as they do on the command line.
   only what is staged), see each stash's files and diffs, and apply, pop
   or drop it.
 - **Branches**: a branch window with search, the branch tree and checkout.
-  Right-click a branch to rename or delete it (or a tag, to delete it);
-  before deleting it says how many commits are on no other branch or tag.
+  "New branch…" makes one from the selected branch or tag. Right-click a
+  branch to rename or delete it (or a tag, to delete it), also one on a
+  remote; before deleting it says how many commits are on no other branch
+  or tag.
 - **Repositories**: a repository window with pinned and recent repositories.
 - **Remotes**: fetch, pull and push (or publish a new branch) with progress
-  and Cancel. When a push is refused because commits were amended, rebased or
+  and Cancel. The arrow beside Push asks for the remote and the branch there.
+  When a push is refused because commits were amended, rebased or
   reset, force push with lease, after a question that says how many commits
   it drops.
 - **Keyboard**: arrow keys in every list and tree, and configurable
@@ -189,6 +192,7 @@ Control key.
 | History / Changes / Stashes | ⌘1 / ⌘2 / ⌘3 | Ctrl+1 / Ctrl+2 / Ctrl+3 |
 | Reload | F5, ⌘R | F5, Ctrl+R |
 | Fetch / Pull / Push | ⇧⌘F / ⇧⌘L / ⇧⌘P | Ctrl+Shift+F / L / P |
+| Choose where to push | ⌥⌘P | Ctrl+Alt+P |
 | Stage or unstage the selected file, folder or lines | Space | Space |
 | Stage all / Unstage all | ⇧⌘S / ⇧⌘U | Ctrl+Shift+S / U |
 | Discard the changes of the selected file, folder or lines | Delete (⌦), ⌘⌫ | Delete, Ctrl+Backspace |
@@ -206,8 +210,8 @@ selection, Left/Right close or open folders, and Tab goes from the history
 to a commit's files and back. Esc leaves a search, or a file's history, for the whole
 history.
 
-In the branch window, F2 renames the selected branch and Delete, while the
-search is empty, deletes it after a question.
+In the branch window, ⌘N / Ctrl+N makes a branch from the selected one, F2
+renames it and Delete, while the search is empty, deletes it after a question.
 
 In Changes, Tab goes from the files to the diff and back. There, Up/Down
 pick a hunk, Right goes to single lines and Left back to the hunk, and

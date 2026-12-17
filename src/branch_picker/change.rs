@@ -1,11 +1,17 @@
 //! The right-click menu of a branch or tag in the branch window, and the
-//! dialogs to rename or delete it. What they do is in `branch_ops.rs`.
+//! dialogs to make one from it, rename or delete it. What they do is in
+//! `branch_ops.rs`.
 
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+
+use gix::ObjectId;
 use gpui::{ClickEvent, ClipboardItem, Context, MouseDownEvent, MouseMoveEvent, Pixels, Point, Task, Window, div, prelude::*};
 
 use super::{BranchPicker, Opened, Pick, PickerEvent, pick_of};
 use crate::branch_ops::{self, Deletion};
 use crate::branches::BranchRef;
+use crate::git::RefKind;
 use crate::keys::{Cancel, Confirm, Down, Up};
 use crate::nav;
 use crate::parts;
@@ -16,6 +22,8 @@ use crate::theme::{Theme, color};
 pub(super) enum Over {
     /// `at` is the place in `Act::MENU` the arrow keys are on.
     Menu { at: usize, position: Point<Pixels> },
+    /// A new branch where `from` is, or at HEAD. Its name is in `BranchPicker::name`.
+    New { from: Option<BranchRef>, checkout: bool },
     /// The new name is in `BranchPicker::name`.
     Rename { from: String },
     Delete(Deletion),
@@ -26,24 +34,36 @@ pub(super) enum Act {
     Checkout,
     Show,
     Copy,
+    New,
     Rename,
     Delete,
 }
 
+/// What git did, to show in the list, which stays open except after a checkout.
+enum Outcome {
+    /// A new branch, which is checked out.
+    CheckedOut,
+    New { name: String, at: ObjectId, time: i64 },
+    Renamed { from: String, to: String },
+    Deleted { section: String, name: String },
+}
+
 impl Act {
-    const MENU: [Act; 5] = [Act::Checkout, Act::Show, Act::Copy, Act::Rename, Act::Delete];
+    const MENU: [Act; 6] = [Act::Checkout, Act::Show, Act::Copy, Act::New, Act::Rename, Act::Delete];
 
     #[cfg(test)]
-    pub fn menu_label(at: usize) -> &'static str {
-        Self::MENU[at].label()
+    pub fn menu_label(at: usize, branch: &BranchRef) -> &'static str {
+        Self::MENU[at].label(branch)
     }
 
-    fn label(self) -> &'static str {
+    fn label(self, branch: &BranchRef) -> &'static str {
         match self {
             Act::Checkout => "Check out",
             Act::Show => "Show in history",
             Act::Copy => "Copy name",
+            Act::New => "New branch from here…",
             Act::Rename => "Rename…",
+            Act::Delete if branch.kind == RefKind::Remote => "Delete on the remote…",
             Act::Delete => "Delete…",
         }
     }
@@ -53,6 +73,7 @@ impl Act {
             Act::Checkout => "Enter".into(),
             Act::Show => shortcuts::cmd("Enter"),
             Act::Copy => String::new(),
+            Act::New => shortcuts::cmd("N"),
             Act::Rename => "F2".into(),
             Act::Delete => "Delete".into(),
         }
@@ -62,7 +83,7 @@ impl Act {
         match self {
             Act::Checkout => !branch.is_head,
             Act::Show => branch.target.is_some(),
-            Act::Copy => true,
+            Act::Copy | Act::New => true,
             Act::Rename => branch_ops::can_rename(branch),
             Act::Delete => branch_ops::can_delete(branch),
         }
@@ -73,13 +94,13 @@ impl Act {
 fn refusal(act: Act, branch: &BranchRef) -> String {
     match act {
         Act::Delete if branch.is_head => format!("{} is checked out; check out another branch to delete it.", branch.full),
-        Act::Rename if branch.kind == crate::git::RefKind::Tag => "Tags cannot be renamed.".into(),
-        _ => format!("{} is on a remote; only local branches and tags can be changed here.", branch.full),
+        Act::Rename if branch.kind == RefKind::Tag => "Tags cannot be renamed.".into(),
+        _ => format!("{} is on a remote; only local branches can be renamed here.", branch.full),
     }
 }
 
 impl Opened {
-    fn branch(&self) -> Option<(usize, usize, &BranchRef)> {
+    pub(super) fn branch(&self) -> Option<(usize, usize, &BranchRef)> {
         match self.pick {
             Some(Pick::Ref(section, index)) => Some((section, index, self.catalog.get(section, index))),
             _ => None,
@@ -139,8 +160,31 @@ impl BranchPicker {
                 });
                 open.over = Some(Over::Rename { from: branch.full });
             }
+            Act::New => self.ask_for_new(window, cx),
             Act::Delete => self.ask_to_delete(branch, window, cx),
         }
+    }
+
+    /// Ask for the name of a branch that starts at the selected branch or tag,
+    /// or at HEAD when a folder or nothing is selected. A search that found
+    /// nothing is the name to begin with.
+    pub(super) fn ask_for_new(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_over(window, cx);
+        let searched = self.search.read(cx).text().trim().to_string();
+        let Some(open) = &mut self.open else { return };
+        if open.busy.is_some() {
+            return;
+        }
+        (open.confirm, open.note, open.error) = (None, None, None);
+        let from = open.branch().map(|(_, _, branch)| branch.clone());
+        let name = if open.rows.is_empty() { searched } else { String::new() };
+        self.name.update(cx, |field, cx| {
+            field.set_text(&name, cx);
+            field.take_focus(window, cx);
+        });
+        // A bare repository has no files to check it out to.
+        open.over = Some(Over::New { from, checkout: open.changes.is_some() });
+        cx.notify();
     }
 
     /// Count what would be lost, then ask.
@@ -172,6 +216,10 @@ impl BranchPicker {
         open.busy.is_none() && !open.changes.as_ref().is_some_and(|changes| changes.read(cx).is_busy())
     }
 
+    fn new_problem(&self, open: &Opened, cx: &Context<Self>) -> Option<String> {
+        branch_ops::check_new(&open.catalog, self.name.read(cx).text().trim()).err()
+    }
+
     fn rename_problem(&self, open: &Opened, from: &str, cx: &Context<Self>) -> Option<String> {
         branch_ops::check_rename(&open.catalog, from, self.name.read(cx).text().trim()).err()
     }
@@ -187,41 +235,47 @@ impl BranchPicker {
             }
             // It waits until the other command is done.
             Some(_) if !Self::is_free(open, cx) => {}
+            Some(Over::New { from, checkout }) => {
+                if self.new_problem(open, cx).is_none() {
+                    let (from, checkout) = (from.clone(), *checkout);
+                    let (repo, name) = (open.repo.clone(), self.name.read(cx).text().trim().to_string());
+                    let done = format!("Created {name}");
+                    let job = cx.background_spawn(async move {
+                        let at = branch_ops::create(&repo, &name, from.as_ref(), checkout)?;
+                        Ok(at.map_or(Outcome::CheckedOut, |(at, time)| Outcome::New { name, at, time }))
+                    });
+                    self.change("Creating the branch…", done, job, window, cx);
+                }
+            }
             Some(Over::Rename { from }) => {
                 if self.rename_problem(open, from, cx).is_none() {
-                    let (from, to) = (from.clone(), self.name.read(cx).text().trim().to_string());
-                    let job = {
-                        let (repo, from, to) = (open.repo.clone(), from.clone(), to.clone());
-                        cx.background_spawn(async move { branch_ops::rename(&repo, &from, &to) })
-                    };
+                    let (repo, from, to) = (open.repo.clone(), from.clone(), self.name.read(cx).text().trim().to_string());
                     let done = format!("Renamed {from} to {to}");
-                    self.change("Renaming…", ("local", from), Some(to), done, job, window, cx);
+                    let job = cx.background_spawn(async move { branch_ops::rename(&repo, &from, &to).map(|()| Outcome::Renamed { from, to }) });
+                    self.change("Renaming…", done, job, window, cx);
                 }
             }
             Some(Over::Delete(deletion)) => {
-                let (deletion, repo) = (deletion.clone(), open.repo.clone());
-                let section = if deletion.kind == crate::git::RefKind::Tag { "tags" } else { "local" };
-                let (name, done) = (deletion.name.clone(), deletion.done());
-                let job = cx.background_spawn(async move { deletion.run(&repo) });
-                self.change("Deleting…", (section, name), None, done, job, window, cx);
+                let (deletion, repo, done) = (deletion.clone(), open.repo.clone(), deletion.done());
+                // Only what waits for a remote can take long.
+                let cancel = Arc::new(AtomicBool::new(false));
+                let stop = deletion.is_on_remote().then(|| Arc::clone(&cancel));
+                let doing = if stop.is_some() { "Deleting on the remote…  ·  Esc: cancel" } else { "Deleting…" };
+                let job = cx.background_spawn(async move {
+                    deletion.run(&repo, &cancel)?;
+                    Ok(Outcome::Deleted { section: deletion.section(), name: deletion.name })
+                });
+                self.change(doing, done, job, window, cx);
+                if let Some(open) = &mut self.open {
+                    open.stop = stop;
+                }
             }
             None => {}
         }
     }
 
-    /// Wait for `job`, which gives the ref another name or, with `None`,
-    /// deletes it; then show that in the list, which stays open.
-    #[allow(clippy::too_many_arguments)]
-    fn change(
-        &mut self,
-        doing: &'static str,
-        (section, name): (&'static str, String),
-        to: Option<String>,
-        done: String,
-        job: Task<anyhow::Result<()>>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    /// Wait for `job`, then show what it did.
+    fn change(&mut self, doing: &'static str, done: String, job: Task<anyhow::Result<Outcome>>, window: &mut Window, cx: &mut Context<Self>) {
         self.close_over(window, cx);
         let Some(open) = &mut self.open else { return };
         let changes = open.changes.clone();
@@ -236,12 +290,20 @@ impl BranchPicker {
                 changes.update(cx, |changes, cx| changes.release(cx));
             }
             this.update(cx, |this, cx| {
-                if result.is_ok() {
-                    cx.emit(PickerEvent::Changed);
-                }
                 // It may have been closed, and opened again, meanwhile.
-                if this.open.as_ref().is_some_and(|open| open.repo == repo && open.busy == Some(doing)) {
-                    this.changed(section, &name, to, done, result, cx);
+                let open = this.open.as_ref().is_some_and(|open| open.repo == repo && open.busy == Some(doing));
+                match &result {
+                    Ok(Outcome::CheckedOut) => {
+                        if open {
+                            this.close(cx);
+                        }
+                        return cx.emit(PickerEvent::CheckedOut);
+                    }
+                    Ok(_) => cx.emit(PickerEvent::Changed),
+                    Err(_) => {}
+                }
+                if open {
+                    this.changed(done, result, cx);
                 }
             })
             .ok();
@@ -249,37 +311,63 @@ impl BranchPicker {
         .detach();
     }
 
-    fn changed(&mut self, section: &str, name: &str, to: Option<String>, done: String, result: anyhow::Result<()>, cx: &mut Context<Self>) {
+    fn changed(&mut self, done: String, result: anyhow::Result<Outcome>, cx: &mut Context<Self>) {
         let Some(open) = &mut self.open else { return };
-        open.busy = None;
+        (open.busy, open.stop) = (None, None);
         cx.notify();
-        if let Err(error) = result {
-            open.error = Some(parts::git_said(&format!("{error:#}")));
-            return;
-        }
+        let outcome = match result {
+            Ok(outcome) => outcome,
+            Err(error) => {
+                open.error = Some(parts::git_said(&format!("{error:#}")));
+                return;
+            }
+        };
         open.note = Some(done);
-        let Some((at, index)) = open.catalog.find(section, name) else { return };
-        let row = open.selected().unwrap_or(0);
-        open.catalog.change(at, index, to.as_deref());
-        if to.is_some() {
+        let shown = match outcome {
+            Outcome::CheckedOut => None,
+            Outcome::New { name, at, time } => {
+                // What was searched for would hide it.
+                self.search.update(cx, |search, cx| search.clear(cx));
+                open.catalog.add(&name, at, time)
+            }
+            Outcome::Renamed { from, to } => {
+                let found = open.catalog.find("local", &from);
+                if let Some((at, index)) = found {
+                    open.catalog.change(at, index, Some(&to));
+                }
+                found
+            }
+            Outcome::Deleted { section, name } => {
+                if let Some((at, index)) = open.catalog.find(&section, &name) {
+                    let row = open.selected().unwrap_or(0);
+                    open.catalog.change(at, index, None);
+                    open.pick = None;
+                    self.arrange(cx);
+                    if let Some(open) = &mut self.open {
+                        // The row that is in its place now, or the last one above.
+                        let near = (0..=row).rev().find_map(|i| pick_of(&open.rows, i));
+                        open.pick = pick_of(&open.rows, row).or(near).or(open.pick.take());
+                    }
+                }
+                None
+            }
+        };
+        if let (Some((at, index)), Some(open)) = (shown, &mut self.open) {
             open.pick = Some(Pick::Ref(at, index));
-            // Its new name may be in another folder, or not match the search.
+            // Its name may be in a closed folder, or not match the search.
             self.expanded.entry(open.repo.clone()).or_default().extend(open.catalog.ancestor_keys(at, index));
             self.arrange(cx);
-        } else {
-            open.pick = None;
-            self.arrange(cx);
-            if let Some(open) = &mut self.open {
-                // The row that is in its place now, or the last one above.
-                let near = (0..=row).rev().find_map(|i| pick_of(&open.rows, i));
-                open.pick = pick_of(&open.rows, row).or(near).or(open.pick.take());
-            }
         }
         self.reveal(gpui::ScrollStrategy::Nearest);
     }
 
-    fn step_menu(&mut self, by: isize, cx: &mut Context<Self>) {
+    /// Up and down: in the menu, or between the choices of a new branch.
+    fn step_over(&mut self, by: isize, cx: &mut Context<Self>) {
         let Some(open) = &mut self.open else { return };
+        if let Some(Over::New { checkout, .. }) = &mut open.over {
+            *checkout = by < 0;
+            return cx.notify();
+        }
         let Some((_, _, branch)) = open.branch() else { return };
         let branch = branch.clone();
         if let Some(Over::Menu { at, .. }) = &mut open.over
@@ -293,7 +381,7 @@ impl BranchPicker {
     fn menu(&self, branch: &BranchRef, at: usize, theme: &'static Theme, cx: &mut Context<Self>) -> gpui::Div {
         let rows = Act::MENU.iter().enumerate().map(|(i, act)| {
             let can = act.can(branch);
-            parts::menu_item(i, act.label(), &act.hint(), i == at, can, theme).debug_selector(|| format!("branch-{}", act.label())).when(can, |row| {
+            parts::menu_item(i, act.label(branch), &act.hint(), i == at, can, theme).debug_selector(|| format!("branch-{}", act.label(branch))).when(can, |row| {
                 row.on_mouse_move(cx.listener(move |this, _: &MouseMoveEvent, _, cx| {
                     if let Some(Over::Menu { at, .. }) = this.open.as_mut().and_then(|open| open.over.as_mut())
                         && *at != i
@@ -312,7 +400,7 @@ impl BranchPicker {
     pub(super) fn over(&self, open: &Opened, theme: &'static Theme, window: &mut Window, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         let over = open.over.as_ref()?;
         let warning = |text: String| div().text_color(color(theme.palette.modified)).child(text);
-        let dialog = |title: String, body: gpui::Div, yes: &'static str, ready: bool, cx: &mut Context<Self>| {
+        let dialog = |title: String, body: gpui::Div, yes: String, ready: bool, cx: &mut Context<Self>| {
             let ready = ready && Self::is_free(open, cx);
             parts::dialog_panel(title, theme).child(body.flex().flex_col().gap_2()).child(
                 div()
@@ -325,6 +413,28 @@ impl BranchPicker {
         };
         let (panel, position) = match over {
             Over::Menu { at, position } => (self.menu(open.branch()?.2, *at, theme, cx), Some(*position)),
+            Over::New { from, checkout } => {
+                let problem = self.new_problem(open, cx);
+                let shown = problem.clone().filter(|_| !self.name.read(cx).text().trim().is_empty());
+                let from = match from {
+                    Some(from) => format!("From {}", from.full),
+                    None => "From the commit that is checked out".into(),
+                };
+                let choice = |i: usize, label: &'static str, value: bool, cx: &mut Context<Self>| {
+                    parts::choice(i, label, *checkout == value, theme).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        if let Some(Over::New { checkout, .. }) = this.open.as_mut().and_then(|open| open.over.as_mut()) {
+                            *checkout = value;
+                            cx.notify();
+                        }
+                    }))
+                };
+                let body = div()
+                    .child(parts::cut("from", from).text_color(color(theme.weak)))
+                    .child(self.name.clone())
+                    .child(warning(shown.unwrap_or_else(|| " ".into())))
+                    .child(div().child(choice(0, "Create and check it out", true, cx)).child(choice(1, "Only create it", false, cx)));
+                (dialog("New branch".into(), body, "Create".into(), problem.is_none(), cx), None)
+            }
             Over::Rename { from } => {
                 let problem = self.rename_problem(open, from, cx);
                 // Nothing to say yet about a name that was not touched.
@@ -334,13 +444,13 @@ impl BranchPicker {
                     .child(self.name.clone())
                     .children(upstream.map(|upstream| div().text_color(color(theme.weak)).child(format!("It still follows {upstream}, which keeps its name."))))
                     .child(warning(shown.unwrap_or_else(|| " ".into())));
-                (dialog(format!("Rename {from}"), body, "Rename", problem.is_none(), cx), None)
+                (dialog(format!("Rename {from}"), body, "Rename".into(), problem.is_none(), cx), None)
             }
             Over::Delete(deletion) => {
                 let body = div().child(deletion.question()).when(deletion.loses_commits(), |el| {
                     el.child(warning("They can be found again only by their hash, until git cleans up.".into()))
                 });
-                (dialog(deletion.title(), body, "Delete", true, cx), None)
+                (dialog(deletion.title(), body, deletion.yes(), true, cx), None)
             }
         };
         let panel = panel
@@ -348,8 +458,8 @@ impl BranchPicker {
             .track_focus(&self.over_focus)
             .on_action(cx.listener(|this, _: &Confirm, window, cx| this.confirm_over(window, cx)))
             .on_action(cx.listener(|this, _: &Cancel, window, cx| this.close_over(window, cx)))
-            .on_action(cx.listener(|this, _: &Up, _, cx| this.step_menu(-1, cx)))
-            .on_action(cx.listener(|this, _: &Down, _, cx| this.step_menu(1, cx)));
+            .on_action(cx.listener(|this, _: &Up, _, cx| this.step_over(-1, cx)))
+            .on_action(cx.listener(|this, _: &Down, _, cx| this.step_over(1, cx)));
         let outside = cx.listener(|this, _: &MouseDownEvent, window, cx| this.close_over(window, cx));
         Some(match position {
             Some(position) => parts::menu_over_window(panel, position, outside, window),

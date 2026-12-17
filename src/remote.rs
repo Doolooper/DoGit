@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail};
 
+use crate::push_to::PushTo;
 use crate::worktree::{git_command, run_git};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -25,6 +26,8 @@ pub enum RemoteOp {
     Publish,
     /// Put the branch in the place of its upstream, dropping commits there.
     ForcePush(ForcePush),
+    /// Push it to a remote and a branch there that were chosen.
+    PushTo(PushTo),
 }
 
 impl RemoteOp {
@@ -32,7 +35,7 @@ impl RemoteOp {
         match self {
             RemoteOp::Fetch => "Fetch",
             RemoteOp::Pull => "Pull",
-            RemoteOp::Push => "Push",
+            RemoteOp::Push | RemoteOp::PushTo(_) => "Push",
             RemoteOp::Publish => "Publish",
             RemoteOp::ForcePush(_) => "Force push",
         }
@@ -132,6 +135,7 @@ pub fn run(repo: &Path, op: &RemoteOp, progress: &Sender<String>, cancel: &Arc<A
             vec!["push".into(), "--progress".into(), "--set-upstream".into(), remote, "HEAD".into()]
         }
         RemoteOp::ForcePush(push) => push.args(),
+        RemoteOp::PushTo(push) => push.args(),
     };
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     run_streaming(repo, &args, progress, cancel).map_err(|error| match op {
@@ -152,7 +156,7 @@ fn default_remote(repo: &Path) -> Result<String> {
     match remotes.as_slice() {
         [only] => Ok(only.to_string()),
         [] => bail!("this repository has no remote to push to"),
-        _ => bail!("several remotes and none is called origin; push once from a terminal to choose one"),
+        _ => bail!("several remotes and none is called origin; choose one with Push to"),
     }
 }
 

@@ -1,6 +1,8 @@
 //! Fetch, pull and push in the toolbar: the buttons with the commits behind
 //! and ahead, or git's progress and Cancel while one runs, and how it ended.
-//! Also the question before a force push.
+//! Also the question before a force push; `choose.rs` asks where to push.
+
+mod choose;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -11,6 +13,7 @@ use std::time::Duration;
 use gpui::{ClickEvent, Context, Entity, EventEmitter, FocusHandle, MouseDownEvent, Stateful, Task, Window, div, prelude::*, relative};
 
 use crate::changes::Changes;
+use crate::field::{Changed, Field};
 use crate::icons::{self, Icon};
 use crate::keys::{self, Cancel, Confirm};
 use crate::look::pt;
@@ -18,6 +21,7 @@ use crate::parts;
 use crate::remote::{self, ForcePush, RemoteOp};
 use crate::shortcuts::Action;
 use crate::theme::{Theme, color};
+use choose::Choosing;
 
 /// Git is done; branches and the working copy may have changed, also when it failed.
 pub struct Synced;
@@ -62,6 +66,10 @@ pub struct Remote {
     /// What a force push would do is being read, to be asked about.
     reading: Task<()>,
     asking: Option<ForcePush>,
+    /// Where to push is being chosen.
+    choosing: Option<Choosing>,
+    /// The name of the branch there, while `choosing`.
+    there: Entity<Field>,
     focus: FocusHandle,
 }
 
@@ -69,9 +77,9 @@ impl EventEmitter<Synced> for Remote {}
 
 /// Whether staging, commits and checkouts wait for `op`: a pull changes the
 /// files, and publishing sets the upstream of the branch that is checked out
-/// when it ends. A fetch or a push can take long and leaves both alone.
+/// when it ends, or of the one that is pushed, which must not be renamed before. A fetch or a push can take long and leaves both alone.
 fn holds(op: &RemoteOp) -> bool {
-    matches!(op, RemoteOp::Pull | RemoteOp::Publish)
+    matches!(op, RemoteOp::Pull | RemoteOp::Publish) || matches!(op, RemoteOp::PushTo(push) if push.follow)
 }
 
 fn commits(n: u32, how: &str) -> String {
@@ -82,8 +90,22 @@ impl Remote {
     pub fn new(path: PathBuf, changes: Entity<Changes>, cx: &mut Context<Self>) -> Self {
         // The counts and the upstream are in the status.
         cx.observe(&changes, |_, _, cx| cx.notify()).detach();
-        let focus = cx.focus_handle();
-        Self { path, changes, running: None, last: None, watching: Task::ready(()), refused: None, reading: Task::ready(()), asking: None, focus }
+        let there = cx.new(|cx| Field::new("Branch on the remote", false, cx));
+        // What a push there does is said as it is typed.
+        cx.subscribe(&there, |_, _, _: &Changed, cx| cx.notify()).detach();
+        Self {
+            path,
+            changes,
+            running: None,
+            last: None,
+            watching: Task::ready(()),
+            refused: None,
+            reading: Task::ready(()),
+            asking: None,
+            choosing: None,
+            there,
+            focus: cx.focus_handle(),
+        }
     }
 
     pub fn is_running(&self) -> bool {
@@ -150,10 +172,10 @@ impl Remote {
         });
     }
 
-    /// Close the question. The window gives the keyboard back to its mode.
+    /// Close the question or the choice. The window gives the keyboard back to its mode.
     pub fn close_open(&mut self, cx: &mut Context<Self>) {
         self.reading = Task::ready(());
-        if self.asking.take().is_some() {
+        if self.asking.take().is_some() | self.choosing.take().is_some() {
             cx.notify();
         }
     }
@@ -225,7 +247,8 @@ impl Remote {
                 this.watching = Task::ready(());
                 let running = this.running.take();
                 let cancelled = running.as_ref().is_some_and(|running| running.cancel.load(Ordering::Relaxed));
-                if let (Some(Running { op: RemoteOp::Push, branch, .. }), Err(error)) = (running, &result)
+                if let (Some(Running { op, branch, .. }), Err(error)) = (running, &result)
+                    && (op == RemoteOp::Push || matches!(&op, RemoteOp::PushTo(push) if push.is_upstream))
                     && remote::needs_force(&error.to_string())
                 {
                     this.refused = branch;
@@ -313,11 +336,20 @@ impl Remote {
                 .tooltip(parts::tip(tip))
                 .debug_selector(|| id.into())
         };
+        let choose_tip = if branch.is_some() { keys::tip("Push to: choose the remote and the branch there", Action::PushTo, cx) } else { "Push to: check out a branch to push".into() };
+        let choose = parts::button("push-to", "▾", branch.is_some(), theme)
+            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.choose(window, cx)))
+            .block_mouse_except_scroll()
+            .px_1()
+            .ml(-pt(5.0))
+            .tooltip(parts::tip(choose_tip))
+            .debug_selector(|| "push-to".into());
         let fetch_tip = keys::tip("Fetch: git fetch from every remote, and forget branches deleted there", Action::Fetch, cx);
         div()
             .child(button("fetch", icons::FETCH, String::new(), true, fetch_tip, Self::fetch, cx))
             .child(button("pull", icons::PULL, count(behind), ops.pull.is_some(), pull_tip, Self::pull, cx))
             .child(button("push", push_icon, push_count, ops.push.is_some(), push_tip, Self::push, cx))
+            .child(choose)
             .children(match &self.last {
                 Some((name, Ended::Done(summary))) => Some((format!("✓ {name} done"), summary.clone())),
                 Some((name, Ended::Cancelled)) => Some((format!("{name} cancelled"), String::new())),
@@ -361,7 +393,9 @@ impl Render for Remote {
             Some(running) => self.progress(running, theme, cx).flex_shrink(1.0).min_w_0(),
             None => self.buttons(theme, cx).flex_shrink_0(),
         };
-        controls.flex().items_center().gap_2().children(self.asking.as_ref().map(|push| self.question(push, theme, window, cx)))
+        let question = self.asking.as_ref().map(|push| self.question(push, theme, window, cx));
+        let choice = self.choosing.as_ref().map(|choosing| self.choice(choosing, theme, window, cx));
+        controls.flex().items_center().gap_2().children(question).children(choice)
     }
 }
 
@@ -383,6 +417,12 @@ mod tests {
         /// What is asked before a force push.
         pub fn asks_to_force(&self) -> Option<String> {
             self.asking.as_ref().map(ForcePush::question)
+        }
+
+        /// The choice of where to push: the remote, the branch there, and whether to follow it.
+        pub fn chosen(&self, cx: &Context<Self>) -> Option<(String, String, bool)> {
+            let choosing = self.choosing.as_ref()?;
+            Some((choosing.remote().into(), self.there.read(cx).text().into(), choosing.follow))
         }
 
         /// Show a running fetch that said `line`, to look at.

@@ -201,6 +201,17 @@ impl Catalog {
         *s = Section::new(std::mem::take(&mut s.id), std::mem::take(&mut s.title), refs);
     }
 
+    /// With a new local branch, until the repository is read again. Says where it is.
+    pub fn add(&mut self, name: &str, target: ObjectId, time: i64) -> Option<(usize, usize)> {
+        let at = self.sections.iter().position(|s| s.id == "local")?;
+        let s = &mut self.sections[at];
+        let mut refs = std::mem::take(&mut s.refs);
+        refs.push(BranchRef { full: name.into(), short: name.into(), kind: RefKind::Local, target: Some(target), time: Some(time), is_head: false, upstream: None });
+        let index = refs.len() - 1;
+        *s = Section::new(std::mem::take(&mut s.id), std::mem::take(&mut s.title), refs);
+        Some((at, index))
+    }
+
     pub fn local_names(&self) -> HashSet<&str> {
         self.sections.iter().filter(|s| s.id == "local").flat_map(|s| s.refs.iter().map(|r| r.full.as_str())).collect()
     }
@@ -476,6 +487,9 @@ mod tests {
         catalog.change(section, index, Some("fix/a"));
         assert_eq!(shown(&catalog), "v feature/ (1)   b v fix/ (1)   a main # Tags v1.0");
         let (section, index) = catalog.find("local", "feature/b").unwrap();
+        catalog.change(section, index, None);
+        let (section, index) = catalog.add("fix/new", ObjectId::null(gix::hash::Kind::Sha1), 99).unwrap();
+        assert_eq!((catalog.get(section, index).full.as_str(), catalog.ancestor_keys(section, index)), ("fix/new", vec![folder_key("local", "fix")]));
         catalog.change(section, index, None);
         assert_eq!(shown(&catalog), "v fix/ (1)   a main # Tags v1.0");
         assert_eq!((catalog.find("local", "feature/b"), catalog.find("tags", "main")), (None, None));

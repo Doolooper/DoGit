@@ -13,7 +13,7 @@ actions!(
     [
         Open, Reload, Quit, SwitchBranch, ShowHistory, ShowChanges, ShowStashes, Search, Find, CurrentBranch, CloseSearch, NextMatch, PreviousMatch, Up, Down,
         PageUp, PageDown, First, Last, ExtendUp, ExtendDown, NextList, Expand, Collapse, ToggleStaged, StageAll, UnstageAll, DiscardChanges, Commit, Amend, Confirm, Cancel, ShowInHistory,
-        TogglePin, RemoveRepo, RenameBranch, DeleteBranch, Fetch, Pull, Push, OpenSettings, ShowShortcuts, ZoomIn, ZoomOut, ZoomReset
+        TogglePin, RemoveRepo, NewBranch, RenameBranch, DeleteBranch, Fetch, Pull, Push, PushTo, OpenSettings, ShowShortcuts, ZoomIn, ZoomOut, ZoomReset
     ]
 );
 
@@ -43,6 +43,7 @@ fn meaning(action: Action) -> (Box<dyn gpui::Action>, &'static str) {
         Action::Fetch => (Box::new(Fetch), MAIN),
         Action::Pull => (Box::new(Pull), MAIN),
         Action::Push => (Box::new(Push), MAIN),
+        Action::PushTo => (Box::new(PushTo), MAIN),
         // The lists say which of them the cursor is in. On a conflict it opens the Resolve menu.
         Action::Stage => (Box::new(ToggleStaged), "Unstaged || Conflicts"),
         Action::Unstage => (Box::new(ToggleStaged), "Staged"),
@@ -141,10 +142,12 @@ pub fn apply(entries: &[(String, Vec<String>)], cx: &mut App) -> Vec<String> {
         bind("end", Last, "ShortcutList", cx),
         bind("secondary-enter", ShowInHistory, "Picker", cx),
         bind("secondary-p", TogglePin, "Repositories", cx),
+        bind("secondary-n", NewBranch, "Branches", cx),
         bind("f2", RenameBranch, "Branches", cx),
         bind("enter", NextMatch, "Search", cx),
         bind("shift-enter", PreviousMatch, "Search", cx),
         bind("tab", NextList, "DoGit && !Dialog && !Field", cx),
+        bind("tab", NextList, "PushTo", cx),
         bind("shift-tab", NextList, "DoGit && !Dialog && !Field", cx),
         bind("right", Expand, "Files || Lines", cx),
         bind("left", Collapse, "Files || Lines", cx),
@@ -203,6 +206,7 @@ fn menus() -> [Menu; 3] {
             MenuItem::action("Fetch", Fetch),
             MenuItem::action("Pull", Pull),
             MenuItem::action("Push", Push),
+            MenuItem::action("Push To…", PushTo),
             MenuItem::separator(),
             MenuItem::action("Reload", Reload),
         ]),

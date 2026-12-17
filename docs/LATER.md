@@ -87,11 +87,6 @@ the Windows installer (step 27).
 
 ### 6. Branches, tags and commits
 
-- **Delete a branch on the remote** (`git push --delete`), after a
-  question that names the remote.
-- **New branch from the branch window**; now only from a commit's menu.
-- **Choose where to push**: the remote and the branch there; now the
-  upstream, or Publish when there is none.
 - **Annotated tags**: a message field when making a tag.
 - **Length of the summary**: a hint in the commit box when the first line
   gets long.

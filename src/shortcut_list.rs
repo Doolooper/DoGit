@@ -25,7 +25,7 @@ fn fixed() -> Vec<(&'static str, String)> {
         ("From the history to a commit's files, or from changed files to the diff, and back", "Tab".into()),
         ("In the diff of a changed file: a single line / the whole hunk", "Right / Left".into()),
         ("In the diff of a changed file: pick more", "Shift+Up / Shift+Down".into()),
-        ("In the branch window: rename / delete", "F2 / Delete".into()),
+        ("In the branch window: new / rename / delete", format!("{} / F2 / Delete", shortcuts::cmd("N"))),
         ("Next / previous match, in the search box", "Enter / Shift+Enter".into()),
         ("Settings", shortcuts::cmd(",")),
     ]

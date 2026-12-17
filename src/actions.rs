@@ -14,6 +14,7 @@ pub enum Action {
     Fetch,
     Pull,
     Push,
+    PushTo,
     Stage,
     Unstage,
     StageAll,
@@ -65,6 +66,7 @@ const TABLE: &[Info] = &[
     Info { action: Action::Fetch, name: "fetch", description: "Fetch", scope: Scope::Everywhere, keys: &["Cmd+Shift+F"] },
     Info { action: Action::Pull, name: "pull", description: "Pull", scope: Scope::Everywhere, keys: &["Cmd+Shift+L"] },
     Info { action: Action::Push, name: "push", description: "Push (or Publish)", scope: Scope::Everywhere, keys: &["Cmd+Shift+P"] },
+    Info { action: Action::PushTo, name: "push_to", description: "Choose where to push", scope: Scope::Everywhere, keys: &["Cmd+Alt+P"] },
     Info { action: Action::Stage, name: "stage", description: "Stage the selected file, folder or lines", scope: Scope::UnstagedList, keys: &["Space"] },
     Info { action: Action::Unstage, name: "unstage", description: "Unstage the selected file, folder or lines", scope: Scope::StagedList, keys: &["Space"] },
     Info { action: Action::StageAll, name: "stage_all", description: "Stage all", scope: Scope::Everywhere, keys: &["Cmd+Shift+S"] },
@@ -83,7 +85,7 @@ const TABLE: &[Info] = &[
 ];
 
 impl Action {
-    pub const ALL: [Action; 24] = [
+    pub const ALL: [Action; 25] = [
         Action::OpenRepo,
         Action::SwitchBranch,
         Action::History,
@@ -93,6 +95,7 @@ impl Action {
         Action::Fetch,
         Action::Pull,
         Action::Push,
+        Action::PushTo,
         Action::Stage,
         Action::Unstage,
         Action::StageAll,

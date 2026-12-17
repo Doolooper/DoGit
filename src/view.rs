@@ -978,6 +978,13 @@ impl DoGit {
         self.with_remote(cx, Remote::close_open);
     }
 
+    fn choose_push(&mut self, _: &PushTo, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_open(cx);
+        self.close_pickers(cx);
+        // Once the one that closed has given the keyboard back.
+        cx.defer_in(window, |this, window, cx| this.with_remote(cx, |remote, cx| remote.choose(window, cx)));
+    }
+
     fn close_pickers(&self, cx: &mut Context<Self>) {
         self.branch_picker.update(cx, |picker, cx| picker.close(cx));
         self.repo_picker.update(cx, |picker, cx| picker.close(cx));
@@ -1994,6 +2001,7 @@ impl Render for DoGit {
             .on_action(cx.listener(|this, _: &Fetch, _, cx| this.with_remote(cx, Remote::fetch)))
             .on_action(cx.listener(|this, _: &Pull, _, cx| this.with_remote(cx, Remote::pull)))
             .on_action(cx.listener(|this, _: &Push, _, cx| this.with_remote(cx, Remote::push)))
+            .on_action(cx.listener(Self::choose_push))
             .on_action(cx.listener(|this, _: &Commit, _, cx| {
                 // Only where the message can be seen.
                 if this.mode == Mode::Changes {
@@ -3289,7 +3297,7 @@ mod tests {
         keys(cx, "enter");
         assert_eq!(branches(), "main topic/b");
         assert!(!changes.read_with(cx, |changes, _| changes.is_busy()));
-        // One of a remote stays.
+        // One of a remote keeps its name.
         cx.simulate_input("far");
         keys(cx, "f2");
         assert!(picker.read_with(cx, |p, _| p.error().unwrap().contains("origin/far is on a remote")));
@@ -3317,7 +3325,7 @@ mod tests {
         menu("main", cx);
         assert_eq!((picked(picker, cx), over(picker, cx)), ("[main]".into(), Some("Show in history".into())));
         // Delete is not for the checked-out branch, so this is the last one.
-        keys(cx, "down down down");
+        keys(cx, "down down down down");
         assert_eq!(over(picker, cx).as_deref(), Some("Rename…"));
         keys(cx, "enter");
         assert_eq!(over(picker, cx).as_deref(), Some("Rename main"));
@@ -3350,6 +3358,96 @@ mod tests {
         cx.simulate_input("topb");
         cx.run_until_parked();
         assert_eq!(picked(picker, cx), "[topic/b]");
+    }
+
+    #[gpui::test]
+    fn makes_a_branch_from_the_branch_window(cx: &mut TestAppContext) {
+        let (_tmp, repo) = branched();
+        let (view, picker, cx) = &mut open_picker(&repo, cx);
+        let at = |name: &str| git(&repo, &["rev-parse", name]).trim().to_string();
+        // From the selected one, and only made.
+        keys(cx, "home down");
+        assert_eq!(picked(picker, cx), "[a]");
+        keys(cx, &cmd("n"));
+        assert_eq!(over(picker, cx).as_deref(), Some("New from topic/a, checked out"));
+        keys(cx, "enter");
+        cx.simulate_input("topic/a");
+        keys(cx, "enter");
+        assert!(over(picker, cx).is_some(), "there is one with that name");
+        keys(cx, &cmd("a"));
+        cx.simulate_input("work/new");
+        keys(cx, "down");
+        assert_eq!(over(picker, cx).as_deref(), Some("New from topic/a"));
+        keys(cx, "enter");
+        assert_eq!((head(&repo), at("work/new")), ("main".into(), at("topic/a")));
+        assert_eq!((picked(picker, cx), over(picker, cx)), ("[new]".into(), None));
+        assert_eq!(picker.read_with(cx, |p, _| p.note().map(String::from)).as_deref(), Some("Created work/new"));
+
+        // From a folder it is HEAD; Esc makes nothing.
+        keys(cx, "left");
+        assert_eq!(picked(picker, cx), "[work/]");
+        press_on("new-branch", MouseButton::Left, cx);
+        assert_eq!(over(picker, cx).as_deref(), Some("New from HEAD, checked out"));
+        keys(cx, "escape");
+        assert_eq!((over(picker, cx), picker.read_with(cx, |p, _| p.is_open())), (None, true));
+
+        // A search that finds nothing is the name; that of a remote starts there, and follows nothing.
+        cx.simulate_input("origin/far");
+        cx.run_until_parked();
+        keys(cx, &cmd("n"));
+        assert_eq!(over(picker, cx).as_deref(), Some("New from origin/far, checked out"));
+        keys(cx, "escape");
+        keys(cx, &cmd("a"));
+        cx.simulate_input("zzz");
+        cx.run_until_parked();
+        assert!(picker.read_with(cx, |p, _| p.shown().is_empty()));
+        keys(cx, &cmd("n"));
+        keys(cx, "enter");
+        assert_eq!((head(&repo), picker.read_with(cx, |p, _| p.is_open())), ("zzz".into(), false));
+        assert_eq!(selected_message(view, cx), "third");
+        assert!(!view.read_with(cx, |view, cx| view.changes.as_ref().unwrap().read(cx).is_busy()));
+    }
+
+    #[gpui::test]
+    fn deletes_a_branch_on_the_remote_after_a_question(cx: &mut TestAppContext) {
+        let (tmp, a, _) = cloned();
+        git(&a, &["push", "-q", "origin", "main:old"]);
+        let there = || git(&tmp.0.join("remote.git"), &["for-each-ref", "--format=%(refname:short)", "refs/heads"]).trim().replace('\n', " ");
+        assert_eq!(there(), "main old");
+        let (_view, picker, cx) = &mut open_picker(&a, cx);
+        cx.simulate_input("origin/old");
+        cx.run_until_parked();
+        assert_eq!(picked(picker, cx), "[origin/old]");
+        let position = picker.read_with(cx, |p, _| p.place(1));
+        cx.simulate_mouse_down(position, MouseButton::Right, Modifiers::none());
+        cx.simulate_mouse_up(position, MouseButton::Right, Modifiers::none());
+        cx.run_until_parked();
+        press_on("branch-Delete on the remote…", MouseButton::Left, cx);
+        let asked = over(picker, cx).unwrap();
+        assert!(asked.starts_with("Delete the branch old on origin? It is deleted there for everyone"), "{asked}");
+        keys(cx, "escape");
+        assert_eq!((over(picker, cx), there()), (None, "main old".into()));
+
+        // Someone changes it while it is asked: it stays.
+        keys(cx, "escape end");
+        assert_eq!(picked(picker, cx), "[old]");
+        keys(cx, "delete");
+        assert!(over(picker, cx).is_some());
+        let bare = tmp.0.join("remote.git");
+        let first = git(&bare, &["rev-parse", "old"]).trim().to_string();
+        let other = git(&a, &["commit-tree", "-m", "theirs", "HEAD^{tree}"]).trim().to_string();
+        git(&a, &["push", "-q", "-f", bare.to_str().unwrap(), &format!("{other}:refs/heads/old")]);
+        keys(cx, "enter");
+        let error = picker.read_with(cx, |p, _| p.error().map(String::from)).unwrap();
+        assert!(error.contains("old has changed on origin"), "{error}");
+        assert_eq!((there(), picked(picker, cx)), ("main old".into(), "[old]".into()));
+
+        git(&bare, &["update-ref", "refs/heads/old", &first]);
+        keys(cx, "delete");
+        keys(cx, "enter");
+        assert!(picker.read_with(cx, |p, _| p.note().unwrap().starts_with("Deleted old on origin; it was at ")));
+        assert_eq!((there(), picked(picker, cx)), ("main".into(), "[main]".into()));
+        assert!(picker.read_with(cx, |p, _| !p.shown().contains(&"old".to_string())));
     }
 
     #[gpui::test]
@@ -3908,6 +4006,72 @@ mod tests {
         git(&a, &["checkout", "-q", "--detach"]);
         keys(cx, "f5");
         assert_eq!(offered(cx), [None, None]);
+    }
+
+    #[gpui::test]
+    fn pushes_to_a_chosen_remote_and_branch(cx: &mut TestAppContext) {
+        let (tmp, a, _) = cloned();
+        git(&tmp.0, &["init", "-q", "--bare", "-b", "main", "fork.git"]);
+        git(&a, &["remote", "add", "fork", tmp.0.join("fork.git").to_str().unwrap()]);
+        let there = |name: &str| git(&tmp.0.join(name), &["for-each-ref", "--format=%(refname:short)", "refs/heads"]).trim().replace('\n', " ");
+        let upstream = || git(&a, &["rev-parse", "--abbrev-ref", "main@{upstream}"]).trim().to_string();
+        let (view, remote, cx) = &mut open_remote(&a, cx);
+        let chosen = |cx: &mut VisualTestContext| remote.update(cx, |remote, cx| remote.chosen(cx));
+        let choice = |remote: &str, there: &str, follow: bool| Some((remote.to_string(), there.to_string(), follow));
+
+        // It starts at the upstream. Esc pushes nothing, and the keyboard is the history's again.
+        press_on("push-to", MouseButton::Left, cx);
+        assert_eq!(chosen(cx), choice("origin", "main", false));
+        keys(cx, "escape");
+        assert_eq!((chosen(cx), ended(remote, cx)), (None, String::new()));
+        keys(cx, "home");
+        assert_eq!(selected(view, cx), Some(0));
+
+        // By keyboard: the other remote, another name.
+        keys(cx, &cmd("alt-p"));
+        keys(cx, "down down");
+        cx.simulate_input("a b");
+        keys(cx, "enter");
+        assert_eq!(chosen(cx), choice("fork", "a b", false));
+        keys(cx, &cmd("a"));
+        cx.simulate_input("team/main");
+        keys(cx, "enter");
+        assert_eq!((chosen(cx), ended(remote, cx)), (None, "Push done".into()));
+        assert_eq!((there("fork.git"), there("remote.git"), upstream()), ("team/main".into(), "main".into(), "origin/main".into()));
+
+        // And follow it. That sets the upstream, which waits for another command.
+        keys(cx, &cmd("alt-p"));
+        keys(cx, "down tab");
+        assert_eq!(chosen(cx), choice("fork", "main", true));
+        press_on("follow", MouseButton::Left, cx);
+        press_on("follow", MouseButton::Left, cx);
+        let changes = view.read_with(cx, |view, _| view.changes.clone().unwrap());
+        assert!(changes.update(cx, |changes, cx| changes.hold(cx)));
+        keys(cx, "enter");
+        assert!(chosen(cx).is_some());
+        changes.update(cx, |changes, cx| changes.release(cx));
+        cx.run_until_parked();
+        press_on("confirm-push", MouseButton::Left, cx);
+        assert_eq!((ended(remote, cx), upstream()), ("Push done".into(), "fork/main".into()));
+        assert_eq!(there("fork.git"), "main team/main");
+        keys(cx, &cmd("alt-p"));
+        assert_eq!(chosen(cx), choice("fork", "main", false));
+        press_on("push-remote-origin", MouseButton::Left, cx);
+        assert_eq!(chosen(cx), choice("origin", "main", false));
+        // Another window takes its place, and it takes that of another.
+        cx.update(|window, cx| view.update(cx, |view, cx| view.open_branches(None, window, cx)));
+        cx.run_until_parked();
+        assert_eq!(chosen(cx), None);
+        cx.update(|window, cx| view.update(cx, |view, cx| view.choose_push(&PushTo, window, cx)));
+        cx.run_until_parked();
+        assert!(chosen(cx).is_some() && !view.read_with(cx, |view, cx| view.branch_picker.read(cx).is_open()));
+        keys(cx, "escape");
+
+        // Without a branch there is nothing to push.
+        git(&a, &["checkout", "-q", "--detach"]);
+        keys(cx, "f5");
+        keys(cx, &cmd("alt-p"));
+        assert_eq!(chosen(cx), None);
     }
 
     #[gpui::test]
@@ -4485,9 +4649,9 @@ mod tests {
             cx.simulate_resize(size(width, px(400.0)));
             cx.run_until_parked();
             let mut right = px(0.0);
-            for id in ["repository", "branch", "fetch", "pull", "push", "head-only", "history-mode", "changes-mode", "stashes-mode", "search", "reload", "settings"] {
+            for id in ["repository", "branch", "fetch", "pull", "push", "push-to", "head-only", "history-mode", "changes-mode", "stashes-mode", "search", "reload", "settings"] {
                 let bounds = cx.debug_bounds(id).unwrap();
-                assert!(bounds.left() >= right && bounds.size.width > px(20.0), "zoom {zoom}, {id}: {bounds:?} after {right:?}");
+                assert!(bounds.left() >= right && bounds.size.width > px(16.0), "zoom {zoom}, {id}: {bounds:?} after {right:?}");
                 right = bounds.right();
             }
             assert!(right <= width, "zoom {zoom}: {right:?}");
@@ -4988,7 +5152,7 @@ mod tests {
         // By the window buttons, and on the number of commits.
         assert!(press(point(px(5.0), px(5.0)), cx));
         assert!(press(point(px(640.0), px(19.0)), cx));
-        for id in ["repository", "branch", "fetch", "pull", "push", "head-only", "history-mode", "changes-mode", "stashes-mode", "search", "reload", "settings"] {
+        for id in ["repository", "branch", "fetch", "pull", "push", "push-to", "head-only", "history-mode", "changes-mode", "stashes-mode", "search", "reload", "settings"] {
             let at = cx.debug_bounds(id).unwrap_or_else(|| panic!("no {id}")).center();
             assert!(!press(at, cx), "{id}");
             keys(cx, "escape");
@@ -5235,7 +5399,28 @@ mod tests {
             press(&mut cx, "escape");
             press(&mut cx, &letters("main"));
             shoot(&mut cx, "branches-search");
+            press(&mut cx, "escape");
+            press(&mut cx, &letters("origin/old"));
+            press(&mut cx, &cmd("n"));
+            press(&mut cx, &letters("fix/prices"));
+            shoot(&mut cx, "branch-new");
+            press(&mut cx, "escape escape end");
+            // The last branch of a remote, above the tags.
+            let picked = |cx: &mut gpui::HeadlessAppContext| cx.update(|cx| view.read(cx).branch_picker.read(cx).picks_remote());
+            for _ in 0..50 {
+                if !picked(&mut cx) {
+                    press(&mut cx, "up");
+                }
+            }
+            press(&mut cx, "delete");
+            shoot(&mut cx, "branch-delete-remote");
+            press(&mut cx, "escape");
+            press(&mut cx, &letters("fix-prices"));
+            shoot(&mut cx, "branches-none");
             press(&mut cx, "escape escape");
+            press(&mut cx, &cmd("alt-p"));
+            shoot(&mut cx, "push-to");
+            press(&mut cx, "escape");
             press(&mut cx, &cmd("o"));
             press(&mut cx, "down");
             shoot(&mut cx, "repositories");

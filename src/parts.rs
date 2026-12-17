@@ -384,7 +384,7 @@ pub fn menu_line(theme: &Theme) -> Div {
 }
 
 /// One of the options of a dialog, with its circle; give it its `on_click`.
-pub fn choice(id: usize, label: &'static str, on: bool, theme: &Theme) -> Stateful<Div> {
+pub fn choice(id: usize, label: impl Into<SharedString>, on: bool, theme: &Theme) -> Stateful<Div> {
     let hover = color(theme.hover);
     div()
         .id(("choice", id))
@@ -396,7 +396,7 @@ pub fn choice(id: usize, label: &'static str, on: bool, theme: &Theme) -> Statef
         .rounded(pt(4.0))
         .hover(move |el| el.bg(hover))
         .child(radio(on, theme))
-        .child(label)
+        .child(label.into())
 }
 
 /// What git said, without our "git push failed: " before it: a title says that.
@@ -433,8 +433,8 @@ impl Render for Tip {
 }
 
 /// A line of weak text where a list would be.
-pub fn hint(text: &'static str, theme: &Theme) -> Div {
-    div().flex_1().px_3().text_color(color(theme.weak)).child(text)
+pub fn hint(text: impl Into<SharedString>, theme: &Theme) -> Div {
+    div().flex_1().px_3().text_color(color(theme.weak)).child(text.into())
 }
 
 /// The most of a mode that its side panel and its lower panel take.
