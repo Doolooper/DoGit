@@ -146,6 +146,12 @@ pub fn apply(entries: &[(String, Vec<String>)], cx: &mut App) -> Vec<String> {
         bind("secondary-n", NewBranch, "Branches", cx),
         bind("f2", RenameBranch, "Branches", cx),
         bind("enter", NextMatch, "Search", cx),
+        // The list under the search box, while it shows.
+        bind("up", Up, "Suggesting", cx),
+        bind("down", Down, "Suggesting", cx),
+        bind("tab", NextList, "Suggesting", cx),
+        bind("enter", Confirm, "Suggesting", cx),
+        bind("escape", Cancel, "Suggesting", cx),
         bind("shift-enter", PreviousMatch, "Search", cx),
         bind("tab", NextList, "DoGit && !Dialog && !Field", cx),
         bind("tab", NextList, "PushTo", cx),

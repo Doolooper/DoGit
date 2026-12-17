@@ -105,6 +105,23 @@ impl Messages {
         use gix::objs::FindExt;
         self.repo.objects.find_commit(&id, &mut self.buf).ok().map(|commit| commit.message.to_str_lossy())
     }
+
+    /// The author's email, if the commit can be read.
+    pub fn author_email(&mut self, id: ObjectId) -> Option<String> {
+        use gix::objs::FindExt;
+        let commit = self.repo.objects.find_commit(&id, &mut self.buf).ok()?;
+        commit.author().ok().map(|author| author.email.to_str_lossy().into_owned())
+    }
+}
+
+/// Every file in the tree of `commit`, with `/` between folders. For the
+/// suggestions of `path:` in the search.
+pub fn tree_files(handle: &gix::ThreadSafeRepository, commit: ObjectId) -> Result<Vec<String>> {
+    let repo = handle.to_thread_local();
+    let tree = repo.find_commit(commit)?.tree()?;
+    let mut recorder = gix::traverse::tree::Recorder::default();
+    tree.traverse().breadthfirst(&mut recorder)?;
+    Ok(recorder.records.into_iter().filter(|entry| !entry.mode.is_tree()).map(|entry| entry.filepath.to_str_lossy().into_owned()).collect())
 }
 
 /// How many threads read commits.
@@ -435,7 +452,7 @@ pub fn format_time(seconds: i64, offset: i32) -> String {
 }
 
 /// Days since 1970-01-01 to a (year, month, day) date. Howard Hinnant's algorithm.
-fn civil_from_days(days: i64) -> (i64, u32, u32) {
+pub fn civil_from_days(days: i64) -> (i64, u32, u32) {
     let z = days + 719_468;
     let era = z.div_euclid(146_097);
     let doe = z.rem_euclid(146_097);
@@ -451,6 +468,22 @@ fn civil_from_days(days: i64) -> (i64, u32, u32) {
 #[cfg(test)]
 mod tests {
     use super::{format_time, message_body};
+
+    #[test]
+    fn lists_the_files_of_a_tree() {
+        use crate::worktree::tests_support::{git, temp_repo};
+        let (_tmp, repo) = temp_repo();
+        std::fs::create_dir_all(repo.join("src/deep")).unwrap();
+        for file in ["a.txt", "src/b.rs", "src/deep/c.rs"] {
+            std::fs::write(repo.join(file), "x").unwrap();
+        }
+        git(&repo, &["add", "-A"]);
+        git(&repo, &["commit", "-q", "-m", "files"]);
+        let data = super::load(&repo).unwrap();
+        let mut files = super::tree_files(&data.handle, data.head_id.unwrap()).unwrap();
+        files.sort();
+        assert_eq!(files, ["a.txt", "src/b.rs", "src/deep/c.rs"]);
+    }
 
     #[test]
     fn message_body_drops_the_summary() {

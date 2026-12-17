@@ -26,7 +26,10 @@ as they do on the command line.
   nowhere is looked for by its letters: "tlbr" finds "toolbar". Enter and
   Shift+Enter go through them; Esc shows the whole history again at the
   commit you found. "Full messages" looks in the whole commit messages, not
-  only their first line.
+  only their first line. Filters go among the words: `author:` (name or
+  email), `after:` and `before:` (`2024`, `2024-03` or `2024-03-15`) and
+  `path:` (a file or folder); quote a value with spaces. A list under the
+  box offers them, then authors, files and dates: Tab or a click takes one.
 - **Find in a diff or blame** (⌥⌘F / Ctrl+Alt+F, the magnifying glass above
   it, or ⌘F / Ctrl+F after a click into it): marks every match, and Enter and
   Shift+Enter go through them.

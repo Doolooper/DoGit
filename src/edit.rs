@@ -71,6 +71,7 @@ impl Edit {
 
     /// Put the cursor at `offset`, or stretch the selection to it.
     pub fn move_to(&mut self, offset: usize, extend: bool) {
+        let offset = self.fit(offset..offset).start;
         self.typed_to = None;
         if !extend {
             self.selection = offset..offset;
@@ -83,6 +84,7 @@ impl Edit {
     }
 
     pub fn select(&mut self, range: Range<usize>) {
+        let range = self.fit(range);
         self.typed_to = None;
         self.selection = range;
         self.reversed = false;
@@ -124,8 +126,30 @@ impl Edit {
         self.replace(range, "");
     }
 
+    /// `at`, or the end of the text when it is past it, or the start of the
+    /// character it is in.
+    pub fn inside(&self, at: usize) -> usize {
+        let mut at = at.min(self.text.len());
+        while !self.text.is_char_boundary(at) {
+            at -= 1;
+        }
+        at
+    }
+
+    /// `range` inside the text and on character boundaries. One that is
+    /// not would be a mistake elsewhere: it is written to the error log
+    /// rather than closing the app.
+    fn fit(&self, range: Range<usize>) -> Range<usize> {
+        let fitted = self.inside(range.start)..self.inside(range.end.max(range.start));
+        if fitted != range {
+            crate::errlog::error("a text range outside the text", &format!("{range:?} in {} bytes, cursor at {}", self.text.len(), self.cursor()));
+        }
+        fitted
+    }
+
     /// Replace `range` with `new` and put the cursor after it.
     pub fn replace(&mut self, range: Range<usize>, new: &str) {
+        let range = self.fit(range);
         if range.is_empty() && new.is_empty() {
             return;
         }
@@ -145,11 +169,12 @@ impl Edit {
 
     /// As `replace`, for text an input method is still composing; `selection` is within it.
     pub fn replace_marked(&mut self, range: Range<usize>, new: &str, selection: Option<Range<usize>>) {
+        let range = self.fit(range);
         let start = range.start;
         self.replace(range, new);
         self.marked = (!new.is_empty()).then(|| start..start + new.len());
         if let Some(selection) = selection {
-            self.selection = start + selection.start..start + selection.end;
+            self.selection = self.fit(start + selection.start..start + selection.end);
         }
         self.typed_to = None;
     }
@@ -237,6 +262,22 @@ mod tests {
         for c in text.chars() {
             edit.replace(edit.target(), &c.to_string());
         }
+    }
+
+    #[test]
+    fn a_range_past_the_text_is_cut_to_it() {
+        let mut short = edit("ab");
+        short.replace(1..9, "x");
+        assert_eq!((short.text(), short.cursor()), ("ax", 2));
+        let mut empty = edit("");
+        empty.replace(31..31, "path:");
+        assert_eq!(empty.text(), "path:");
+        // Inside a character: before it.
+        let mut wide = edit("é");
+        wide.move_to(1, false);
+        assert_eq!(wide.cursor(), 0);
+        wide.select(0..7);
+        assert_eq!(wide.selection(), 0..2);
     }
 
     #[test]

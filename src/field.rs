@@ -166,6 +166,17 @@ impl Field {
         cx.notify();
     }
 
+    /// Where the cursor is, in bytes.
+    pub fn cursor(&self) -> usize {
+        self.edit.cursor()
+    }
+
+    /// Put `text` in place of `range` as if it was typed, with the cursor
+    /// after it: a `Changed` follows.
+    pub fn replace(&mut self, range: Range<usize>, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.act(window, cx, |edit| edit.replace(range, text));
+    }
+
     /// Take the keyboard, with the text selected.
     pub fn take_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.edit.select_all();
@@ -192,7 +203,7 @@ impl Field {
         let Some(layout) = &self.layout else { return };
         let at = layout.position(self.edit.cursor());
         let y = at.y + layout.line_height * (by + 0.5);
-        let to = if y < px(0.0) { 0 } else { layout.offset(point(at.x, y)) };
+        let to = if y < px(0.0) { 0 } else { self.edit.inside(layout.offset(point(at.x, y))) };
         self.act(window, cx, |edit| edit.move_to(to, extend));
     }
 
@@ -226,8 +237,10 @@ impl Field {
         }
     }
 
+    /// The character under `at`. The layout is the text as last drawn, which
+    /// may be longer than it is now, until the next frame.
     fn offset_at(&self, at: Point<Pixels>) -> usize {
-        self.layout.as_ref().map_or(0, |layout| layout.offset(at - layout.bounds.origin + self.scroll))
+        self.edit.inside(self.layout.as_ref().map_or(0, |layout| layout.offset(at - layout.bounds.origin + self.scroll)))
     }
 
     fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {

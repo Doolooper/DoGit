@@ -3,16 +3,17 @@
 //! Stashes (`stashes.rs`) modes. Git work runs on GPUI's background threads.
 
 use std::collections::HashMap;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::mpsc::Receiver;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use gix::ObjectId;
 use gpui::{
     AnyWindowHandle, App, ClickEvent, Context, DragMoveEvent, Entity, FocusHandle, Focusable, MouseButton, MouseDownEvent, Pixels, Point, ScrollHandle, ScrollStrategy,
-    SharedString, Task, UniformListScrollHandle, Window, div, prelude::*, px, relative, uniform_list,
+    SharedString, Task, UniformListScrollHandle, Window, anchored, deferred, div, prelude::*, px, relative, uniform_list,
 };
 
 use crate::badges::{BadgeRules, RowBadges};
@@ -41,7 +42,9 @@ use crate::parts::{self, EdgeAt};
 use crate::remote_view::{Remote, Synced};
 use crate::repos;
 use crate::repo_picker::{RepoEvent, RepoPicker, Source};
+use crate::filters;
 use crate::search::{self, Query};
+use crate::suggest::{self, Sources, Suggestion};
 use crate::settings::{self, Settings, SettingsEvent};
 use crate::shortcut_list::{Closed, ShortcutList};
 use crate::shortcuts::{self, Action};
@@ -289,6 +292,16 @@ pub struct DoGit {
     /// Counts the lines of the commit's files.
     counting: Task<()>,
     searching: Option<Task<()>>,
+    /// Offered under the search box: the bytes a picked row replaces, and the rows.
+    suggestions: (Range<usize>, Vec<Suggestion>),
+    /// The row of them chosen with the arrows.
+    suggested: Option<usize>,
+    /// Esc put them away until the text changes.
+    suggestions_closed: bool,
+    /// What they are taken from, and the repository that was for.
+    sources: Sources,
+    sources_of: Option<usize>,
+    reading_paths: Task<()>,
     started: Instant,
     timings: bool,
 }
@@ -298,8 +311,13 @@ impl DoGit {
     /// window to choose one opens.
     pub fn new(path: Option<PathBuf>, repos: Source, config: Config, started: Instant, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let diff_focus = cx.focus_handle();
-        let search_field = cx.new(|cx| Field::new("Summary, author, hash, branch or tag", false, cx));
-        cx.subscribe(&search_field, |this, _, _: &Changed, cx| this.search(cx)).detach();
+        let search_field = cx.new(|cx| Field::new("Search, or author:, after:, before:, path:", false, cx));
+        cx.subscribe(&search_field, |this, _, _: &Changed, cx| {
+            this.suggestions_closed = false;
+            this.suggest(cx);
+            this.search(cx);
+        })
+        .detach();
         // Files change while another program has the keyboard.
         cx.observe_window_activation(window, |this, window, cx| {
             if window.is_window_active() {
@@ -436,6 +454,12 @@ impl DoGit {
             blaming: Task::ready(()),
             counting: Task::ready(()),
             searching: None,
+            suggestions: (0..0, Vec::new()),
+            suggested: None,
+            suggestions_closed: false,
+            sources: Sources::default(),
+            sources_of: None,
+            reading_paths: Task::ready(()),
             started,
             timings: std::env::var_os("DOGIT_TIMINGS").is_some(),
         };
@@ -1226,7 +1250,7 @@ impl DoGit {
             return;
         };
         let rows = loaded.unsearched().map(|view| &view.commits[..]);
-        if !self.search_messages && rows.map_or(loaded.repo.commits.len(), <[usize]>::len) <= search::INLINE_ROWS {
+        if !query.reads() && rows.map_or(loaded.repo.commits.len(), <[usize]>::len) <= search::INLINE_ROWS {
             let mut query = query;
             let commits = query.run(&loaded.repo, rows, &Stop::default());
             self.show_found(query, commits, again, cx);
@@ -1271,7 +1295,87 @@ impl DoGit {
         self.show_mode(Mode::History, window, cx);
         self.search_open = true;
         self.search_field.update(cx, |field, cx| field.take_focus(window, cx));
+        self.suggestions_closed = false;
+        self.suggest(cx);
         self.search(cx);
+    }
+
+    /// What to offer under the search box for the word at its cursor. The
+    /// authors are counted, and the files read, when first asked for.
+    fn suggest(&mut self, cx: &mut Context<Self>) {
+        self.suggested = None;
+        let State::Ready(loaded) = &self.state else {
+            // Nothing to offer from: none of the old rows may stay for a text that changed.
+            self.suggestions = (0..0, Vec::new());
+            return;
+        };
+        let (text, at) = {
+            let field = self.search_field.read(cx);
+            (field.text().to_string(), field.cursor())
+        };
+        let repo = Arc::as_ptr(&loaded.repo) as usize;
+        if self.sources_of != Some(repo) {
+            self.sources = Sources::default();
+            self.sources_of = Some(repo);
+            self.reading_paths = Task::ready(());
+        }
+        let days = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_secs() as i64 / 86_400);
+        self.sources.today = days;
+        match filters::at_cursor(&text, at).filter {
+            Some("author") if self.sources.authors.is_empty() => self.sources.authors = suggest::authors(&loaded.repo.commits),
+            Some("path") if self.sources.paths.is_none() && self.reading_paths.is_ready() => {
+                if let Some(head) = loaded.repo.head_id {
+                    let handle = loaded.repo.handle.clone();
+                    let job = cx.background_spawn(async move { git::tree_files(&handle, head).map(suggest::with_folders).unwrap_or_default() });
+                    self.reading_paths = cx.spawn(async move |this, cx| {
+                        let paths = job.await;
+                        this.update(cx, |this, cx| {
+                            if this.sources_of == Some(repo) {
+                                this.sources.paths = Some(paths);
+                                this.suggest(cx);
+                            }
+                        })
+                        .ok();
+                    });
+                } else {
+                    self.sources.paths = Some(Vec::new());
+                }
+            }
+            _ => {}
+        }
+        self.suggestions = suggest::suggest(&text, at, &self.sources);
+        cx.notify();
+    }
+
+    /// Put the row's filter or value in the box in place of the word.
+    fn pick_suggestion(&mut self, row: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let (range, rows) = &self.suggestions;
+        let Some(insert) = rows.get(row).and_then(|row| row.insert.clone()) else { return };
+        let range = range.clone();
+        // Only for the text they were made for: else offer again for this one.
+        let current = {
+            let field = self.search_field.read(cx);
+            filters::at_cursor(field.text(), field.cursor()).range
+        };
+        if current != range {
+            self.suggest(cx);
+            return;
+        }
+        self.search_field.update(cx, |field, cx| field.replace(range, &insert, window, cx));
+    }
+
+    /// Up or down the rows that can be picked; up from the first leaves them.
+    fn move_suggestion(&mut self, back: bool, cx: &mut Context<Self>) {
+        let pickable: Vec<usize> = self.suggestions.1.iter().enumerate().filter(|(_, row)| row.insert.is_some()).map(|(i, _)| i).collect();
+        let at = self.suggested.and_then(|row| pickable.iter().position(|&i| i == row));
+        self.suggested = match (at, back) {
+            (None, false) => pickable.first().copied(),
+            (None, true) => None,
+            (Some(0), true) => None,
+            (Some(at), true) => Some(pickable[at - 1]),
+            (Some(at), false) => Some(pickable[(at + 1).min(pickable.len() - 1)]),
+        };
+        cx.notify();
     }
 
     /// The one of the current mode.
@@ -1587,7 +1691,7 @@ impl DoGit {
     }
 
     /// The bar above the history.
-    fn search_bar(&self, loaded: &Loaded, theme: &'static Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn search_bar(&self, loaded: &Loaded, typing: bool, theme: &'static Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let at = self.selected.as_ref().and_then(|s| loaded.row_of(s.commit));
         let found = match (&self.searching, &loaded.found) {
             (Some(_), _) => "Searching…".into(),
@@ -1614,7 +1718,7 @@ impl DoGit {
             .py_1()
             .border_b_1()
             .border_color(color(theme.line))
-            .child(div().flex_1().max_w(pt(420.0)).child(self.search_field.clone()))
+            .child(self.search_box(typing, theme, cx))
             .child(div().flex_1().min_w_0().truncate().text_color(color(theme.weak)).child(found))
             .child(
                 parts::check("search-messages", "Full messages", self.search_messages, true, theme)
@@ -1634,6 +1738,75 @@ impl DoGit {
                     .debug_selector(|| "close-search".into())
                     .tooltip(parts::tip("Back to the history (Esc)")),
             )
+    }
+
+    /// The search field, with what it offers under it while typing.
+    fn search_box(&self, typing: bool, theme: &'static Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let rows = &self.suggestions.1;
+        let shown = typing && !self.suggestions_closed && !rows.is_empty();
+        let hover = color(theme.hover);
+        let list = rows.iter().enumerate().map(|(i, row)| {
+            let pickable = row.insert.is_some();
+            div()
+                .id(("suggestion", i))
+                .debug_selector(move || format!("suggestion-{i}"))
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_4()
+                .h(pt(24.0))
+                .px_2()
+                .rounded(pt(3.0))
+                .when(!pickable, |el| el.text_color(color(theme.weak)))
+                .when(pickable && self.suggested == Some(i), |el| el.bg(color(theme.selection)))
+                .when(pickable && self.suggested != Some(i), |el| el.hover(move |el| el.bg(hover)).cursor_pointer())
+                .child(div().min_w_0().truncate().child(row.label.clone()))
+                .child(div().flex_shrink_0().text_color(color(theme.weak)).child(row.hint.clone()))
+                .when(pickable, |el| el.on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.pick_suggestion(i, window, cx))))
+        });
+        let panel = div()
+            .occlude()
+            .flex()
+            .flex_col()
+            .w(pt(420.0))
+            .mt_1()
+            .p_1()
+            .rounded(pt(6.0))
+            .border_1()
+            .border_color(color(theme.line))
+            .bg(color(theme.panel))
+            .shadow_lg()
+            .children(list);
+        div()
+            .relative()
+            .flex_1()
+            .max_w(pt(420.0))
+            .when(shown, |el| {
+                el.key_context("Suggesting")
+                    .on_action(cx.listener(|this, _: &Up, _, cx| this.move_suggestion(true, cx)))
+                    .on_action(cx.listener(|this, _: &Down, _, cx| this.move_suggestion(false, cx)))
+                    .on_action(cx.listener(|this, _: &NextList, window, cx| {
+                        let first = this.suggestions.1.iter().position(|row| row.insert.is_some());
+                        if let Some(row) = this.suggested.or(first) {
+                            this.pick_suggestion(row, window, cx);
+                        }
+                    }))
+                    .on_action(cx.listener(|this, _: &Confirm, window, cx| match this.suggested {
+                        Some(row) => this.pick_suggestion(row, window, cx),
+                        None => this.next_match(false, cx),
+                    }))
+                    .on_action(cx.listener(|this, _: &Cancel, window, cx| {
+                        // Over an empty box the list only explains: Esc goes on as without it.
+                        if this.search_field.read(cx).text().trim().is_empty() {
+                            this.close_search(&CloseSearch, window, cx);
+                        } else {
+                            this.suggestions_closed = true;
+                            cx.notify();
+                        }
+                    }))
+            })
+            .child(self.search_field.clone())
+            .when(shown, |el| el.child(div().absolute().top_full().left_0().child(deferred(anchored().child(panel)))))
     }
 
     /// The bar above the history while it is one file's.
@@ -1893,7 +2066,7 @@ impl DoGit {
             .child(parts::splitter("diff-edge", EdgeAt::Top, || Split::Diff))
     }
 
-    fn history_mode(&self, loaded: &Loaded, theme: &'static Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn history_mode(&self, loaded: &Loaded, typing: bool, theme: &'static Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         div()
             .flex()
             .size_full()
@@ -1912,7 +2085,7 @@ impl DoGit {
                     .flex_1()
                     .min_w_0()
                     .when_some(self.following.as_ref(), |el, following| el.child(self.file_history_bar(following, loaded, theme, cx)))
-                    .when(self.search_open, |el| el.child(self.search_bar(loaded, theme, cx)))
+                    .when(self.search_open, |el| el.child(self.search_bar(loaded, typing, theme, cx)))
                     .child(self.history(loaded, theme, cx))
                     .when_some(self.selected.as_ref(), |el, selected| el.child(self.diff(loaded, selected, theme, cx))),
             )
@@ -1995,11 +2168,12 @@ impl Render for DoGit {
         self.timing("drawing");
         let centered = |text: String| div().size_full().flex().items_center().justify_center().text_color(color(theme.weak)).child(text).into_any_element();
         let working_copy = self.changes.as_ref().zip(self.stashes.as_ref());
+        let typing = self.search_field.focus_handle(cx).is_focused(window);
         let body = match (&self.state, self.mode, working_copy) {
             (State::Empty, ..) => self.no_repository("No repository open".into(), theme, cx).into_any_element(),
             (State::Loading(_), ..) => centered("Reading the history…".into()),
             (State::Failed(error), ..) => self.no_repository(error.clone(), theme, cx).into_any_element(),
-            (State::Ready(loaded), Mode::History, _) => self.history_mode(loaded, theme, cx).into_any_element(),
+            (State::Ready(loaded), Mode::History, _) => self.history_mode(loaded, typing, theme, cx).into_any_element(),
             (State::Ready(_), _, None) => centered("This repository has no working copy.".into()),
             (State::Ready(_), Mode::Changes, Some((changes, _))) => changes.clone().into_any_element(),
             (State::Ready(_), Mode::Stashes, Some((_, stashes))) => stashes.clone().into_any_element(),
@@ -2322,6 +2496,73 @@ mod tests {
         assert_eq!(rows(view, cx), 1);
         press_on("search-messages", MouseButton::Left, cx);
         assert_eq!(rows(view, cx), 0);
+    }
+
+    fn search_text(view: &Entity<DoGit>, cx: &mut VisualTestContext) -> String {
+        view.read_with(cx, |view, cx| view.search_field.read(cx).text().to_string())
+    }
+
+    fn suggestions(view: &Entity<DoGit>, cx: &mut VisualTestContext) -> Vec<String> {
+        view.read_with(cx, |view, _| view.suggestions.1.iter().map(|row| row.label.clone()).collect())
+    }
+
+    #[gpui::test]
+    fn search_filters_are_offered_and_picked(cx: &mut TestAppContext) {
+        let (_tmp, repo) = temp_repo();
+        let commit = |summary: &str, author: &str, file: &str| {
+            std::fs::create_dir_all(repo.join(file).parent().unwrap()).unwrap();
+            std::fs::write(repo.join(file), summary).unwrap();
+            git(&repo, &["add", "-A"]);
+            git(&repo, &["commit", "-q", "-m", summary, &format!("--author={author}")]);
+        };
+        commit("one", "Ada Lovelace <ada@x.invalid>", "src/a.rs");
+        commit("two", "Grace <grace@y.invalid>", "docs/b.md");
+        commit("three", "Grace <grace@y.invalid>", "src/c.rs");
+        let (view, cx) = &mut open(&repo, cx);
+        keys(cx, &cmd("f"));
+        // An empty box: every filter, under it.
+        assert_eq!(suggestions(view, cx), ["author:", "after:", "before:", "path:"]);
+        assert!(cx.debug_bounds("suggestion-0").is_some());
+        // Esc over the empty box leaves the search, as without the list.
+        keys(cx, "escape");
+        assert!(!view.read_with(cx, |view, _| view.search_open));
+        keys(cx, &cmd("f"));
+        cx.simulate_input("au");
+        cx.run_until_parked();
+        assert_eq!(suggestions(view, cx), ["author:"]);
+        // Tab takes the first; then the authors, most commits first.
+        keys(cx, "tab");
+        assert_eq!(search_text(view, cx), "author:");
+        assert_eq!(suggestions(view, cx), ["Grace", "Ada Lovelace"]);
+        keys(cx, "down down enter");
+        cx.run_until_parked();
+        assert_eq!(search_text(view, cx), "author:\"Ada Lovelace\" ");
+        assert_eq!(shown(view, cx), ["one"]);
+        assert!(suggestions(view, cx).is_empty(), "between words");
+        // A folder leads on to what is in it; a click picks.
+        keys(cx, "backspace");
+        cx.simulate_input(" path:");
+        cx.run_until_parked();
+        assert_eq!(suggestions(view, cx), ["docs/", "src/"]);
+        press_on("suggestion-1", MouseButton::Left, cx);
+        cx.run_until_parked();
+        assert_eq!((search_text(view, cx).as_str(), suggestions(view, cx)), ("author:\"Ada Lovelace\" path:src/", vec!["src/a.rs".to_string(), "src/c.rs".to_string()]));
+        assert_eq!(shown(view, cx), ["one"]);
+        // Esc puts the list away, and only the next Esc leaves the search.
+        keys(cx, "escape");
+        assert!(cx.debug_bounds("suggestion-0").is_none());
+        assert_eq!(shown(view, cx), ["one"]);
+        // A list made for another text picks nothing in this one.
+        view.read_with(cx, |view, _| view.search_field.clone()).update(cx, |field, cx| field.set_text("x", cx));
+        view.update_in(cx, |view, window, cx| view.pick_suggestion(0, window, cx));
+        assert_eq!(search_text(view, cx), "x");
+        view.read_with(cx, |view, _| view.search_field.clone()).update(cx, |field, cx| field.set_text("author:\"Ada Lovelace\" path:src/", cx));
+        // Words and filters together.
+        cx.simulate_input("x");
+        cx.run_until_parked();
+        assert_eq!(rows(view, cx), 0);
+        keys(cx, "escape escape");
+        assert_eq!(rows(view, cx), 3);
     }
 
     /// The line of the match that was gone to, and how many there are.

@@ -30,11 +30,9 @@ The Windows installer is step 27; what is left of it is in that step's
 
 The history search (Ctrl+F: summary, author, hash, branch and tag names)
 is step 28, finding text in a diff or blame step 35, whole messages step
-36. Not covered yet:
+36, the filters `author:`, `after:`, `before:` and `path:` with the
+list that offers them step 43. Not covered yet:
 
-- **More about a commit**: the author's email, a date range, and commits
-  that touch a path (`git log -- <path>`, which already backs file
-  history).
 - **Code changes**: commits that add or remove a string (`git log -S`) or
   match a regex in their diff (`-G`), the slow ones, so cancellable and
   shown as they come.

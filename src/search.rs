@@ -5,12 +5,15 @@
 //! in the commit's summary, its author's name, one of its branch and tag
 //! names, or at the start of its hash; if asked, also in the rest of its
 //! message, which is not in memory. Only a word that is nowhere like that is
-//! looked for by its letters ("tlbr" for "toolbar"). UI-free.
+//! looked for by its letters ("tlbr" for "toolbar"). Filters (`author:`,
+//! `after:`, `before:`, `path:`, in `filters.rs`) narrow the commits first.
+//! UI-free.
 
 use std::collections::HashSet;
 
 use gix::ObjectId;
 
+use crate::filters::Filters;
 use crate::fuzzy::similar;
 use crate::git::{self, CommitInfo, Messages, RepoData};
 use crate::stop::Stop;
@@ -32,6 +35,7 @@ pub struct Query {
     words: Vec<Word>,
     /// Look in whole messages.
     messages: bool,
+    filters: Filters,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -86,8 +90,14 @@ impl Query {
     /// `None` when there is nothing to look for. With `messages` it looks in
     /// whole messages, which have to be read: not for a search in a frame.
     pub fn parse(text: &str, messages: bool) -> Option<Query> {
-        let words: Vec<Word> = text.split_whitespace().map(|word| Word { text: word.to_lowercase(), by: By::Text }).collect();
-        (!words.is_empty()).then_some(Query { words, messages })
+        let (filters, words) = Filters::parse(text);
+        let words: Vec<Word> = words.iter().flat_map(|words| words.split_whitespace()).map(|word| Word { text: word.to_lowercase(), by: By::Text }).collect();
+        (!words.is_empty() || !filters.is_empty()).then_some(Query { words, messages, filters })
+    }
+
+    /// Whether it reads commits or asks git, which is not for a frame.
+    pub fn reads(&self) -> bool {
+        self.messages || !self.filters.authors.is_empty() || !self.filters.paths.is_empty()
     }
 
     /// Indices into `repo.commits` of the matching commits, in history order.
@@ -98,6 +108,16 @@ impl Query {
     ///
     /// Once `stop` is set nobody waits for the answer, which is then any.
     pub fn run(&mut self, repo: &RepoData, rows: Option<&[usize]>, stop: &Stop) -> Vec<usize> {
+        let filtered;
+        let rows = if self.filters.is_empty() {
+            rows
+        } else {
+            filtered = self.filtered(repo, rows, stop);
+            if self.words.is_empty() {
+                return filtered;
+            }
+            Some(&filtered[..])
+        };
         let found = self.matching(repo, rows, stop);
         if !found.is_empty() {
             return found;
@@ -105,7 +125,7 @@ impl Query {
         let messages = self.messages;
         let anywhere = |word: &Word| {
             if messages && word.by == By::Text {
-                return !Query { words: vec![word.clone()], messages }.matching(repo, rows, stop).is_empty();
+                return !Query { words: vec![word.clone()], messages, filters: Filters::default() }.matching(repo, rows, stop).is_empty();
             }
             let named = word.named(repo);
             let has = |i: usize| named.contains(&i) || word.is_in_commit(&repo.commits[i]);
@@ -156,23 +176,37 @@ impl Query {
     /// On all cores, as the commits are read again for this.
     fn matching_messages(&self, repo: &RepoData, rows: &[usize], stop: &Stop) -> Vec<usize> {
         let named: Vec<HashSet<usize>> = self.words.iter().map(|word| word.named(repo)).collect();
-        let search = |rows: &[usize]| {
-            let mut messages = Messages::new(&repo.handle);
-            let mut matches = |i: usize| {
-                let commit = &repo.commits[i];
-                let mut left = self.words.iter().zip(&named).filter(|(word, named)| !word.is_in_commit(commit) && !named.contains(&i)).map(|(word, _)| word).peekable();
-                if left.peek().is_none() {
-                    return true;
-                }
-                let Some(message) = messages.read(commit.id) else { return false };
-                left.all(|word| word.by == By::Text && word.is_in(&message))
-            };
-            rows.iter().copied().take_while(|_| !stop.is_set()).filter(|&i| matches(i)).collect::<Vec<usize>>()
+        reading(repo, rows, stop, |messages, i| {
+            let commit = &repo.commits[i];
+            let mut left = self.words.iter().zip(&named).filter(|(word, named)| !word.is_in_commit(commit) && !named.contains(&i)).map(|(word, _)| word).peekable();
+            if left.peek().is_none() {
+                return true;
+            }
+            let Some(message) = messages.read(commit.id) else { return false };
+            left.all(|word| word.by == By::Text && word.is_in(&message))
+        })
+    }
+
+    /// Of `rows` (else every commit), those the filters let through, in order.
+    /// An author's email is read only when the name does not have it.
+    fn filtered(&self, repo: &RepoData, rows: Option<&[usize]>, stop: &Stop) -> Vec<usize> {
+        let filters = &self.filters;
+        // A failed git is in the error log; nothing then changed the paths.
+        let paths = filters.path_commits(repo).unwrap_or_else(|_| Some(HashSet::new()));
+        let quick = |&i: &usize| {
+            let commit = &repo.commits[i];
+            filters.dated(commit.time_seconds, commit.time_offset) && paths.as_ref().is_none_or(|paths| paths.contains(&i))
         };
-        let chunk = rows.len().div_ceil(git::threads()).max(1);
-        std::thread::scope(|scope| {
-            let workers: Vec<_> = rows.chunks(chunk).map(|part| scope.spawn(move || search(part))).collect();
-            workers.into_iter().flat_map(|worker| worker.join().expect("search thread panicked")).collect()
+        let quick: Vec<usize> = match rows {
+            Some(rows) => rows.iter().copied().filter(quick).collect(),
+            None => (0..repo.commits.len()).filter(quick).collect(),
+        };
+        if filters.authors.is_empty() {
+            return quick;
+        }
+        reading(repo, &quick, stop, |messages, i| {
+            let commit = &repo.commits[i];
+            filters.name_has_author(&commit.author_name) || messages.author_email(commit.id).is_some_and(|email| filters.authors.iter().any(|author| find(&email, author, 0).is_some()))
         })
     }
 
@@ -197,6 +231,21 @@ impl Query {
         let longest = self.words.iter().map(|word| word.text.as_str()).filter(|word| hash_starts_with(id, word)).map(str::len).max();
         (0..longest.unwrap_or(0).min(shown)).collect()
     }
+}
+
+/// The `rows` for which `keep` says yes, in order, reading commits on all
+/// cores. Once `stop` is set the answer is any.
+fn reading(repo: &RepoData, rows: &[usize], stop: &Stop, keep: impl Fn(&mut Messages, usize) -> bool + Sync) -> Vec<usize> {
+    let keep = &keep;
+    let search = |rows: &[usize]| {
+        let mut messages = Messages::new(&repo.handle);
+        rows.iter().copied().take_while(|_| !stop.is_set()).filter(|&i| keep(&mut messages, i)).collect::<Vec<usize>>()
+    };
+    let chunk = rows.len().div_ceil(git::threads()).max(1);
+    std::thread::scope(|scope| {
+        let workers: Vec<_> = rows.chunks(chunk).map(|part| scope.spawn(move || search(part))).collect();
+        workers.into_iter().flat_map(|worker| worker.join().expect("search thread panicked")).collect()
+    })
 }
 
 /// The row Enter goes to from `at` among `len` matches: the next one, or the
@@ -346,6 +395,49 @@ mod tests {
     }
 
     #[test]
+    fn filters_by_author_dates_and_path() {
+        let (_tmp, repo) = temp_repo();
+        let commit = |summary: &str, author: &str, date: &str, file: Option<&str>| {
+            if let Some(file) = file {
+                std::fs::create_dir_all(repo.join(file).parent().unwrap()).unwrap();
+                std::fs::write(repo.join(file), summary).unwrap();
+                git(&repo, &["add", "-A"]);
+            }
+            let author = format!("--author={author}");
+            let date = format!("--date={date}");
+            git(&repo, &["commit", "-q", "--allow-empty", "-m", summary, &author, &date]);
+        };
+        commit("one", "Ada Lovelace <ada@math.invalid>", "2023-12-31T23:30:00+01:00", Some("src/a.rs"));
+        commit("two", "Grace <g@navy.invalid>", "2024-03-15T10:00:00+00:00", Some("docs/b.md"));
+        commit("three", "Grace <g@navy.invalid>", "2024-07-01T10:00:00+00:00", Some("src/c.rs"));
+        commit("fix four", "Ada Lovelace <ada@math.invalid>", "2025-01-01T00:00:00-05:00", None);
+        let data = crate::git::load(&repo).unwrap();
+        let found = |text: &str| -> Vec<&str> {
+            let query = query(text);
+            assert!(query.reads() || !text.contains("author:") && !text.contains("path:"));
+            run(query, &data, None).into_iter().map(|i| data.commits[i].summary.as_str()).collect()
+        };
+        assert_eq!(found("author:grace"), ["three", "two"]);
+        assert_eq!(found("author:navy"), ["three", "two"], "by email");
+        assert_eq!(found(r#"author:"ada lovelace" fix"#), ["fix four"]);
+        assert_eq!(found("author:grace author:math.inv"), ["fix four", "three", "two", "one"], "either author");
+        // Dates as each commit shows them: "one" is on the 31st of December.
+        assert_eq!(found("after:2024"), ["fix four", "three", "two"]);
+        assert_eq!(found("before:2024"), ["one"]);
+        assert_eq!(found("after:2024-03 before:2024-04"), ["two"]);
+        assert_eq!(found("after:2024-03-16 before:2025"), ["three"]);
+        assert_eq!(found("before:2025-01-01"), ["three", "two", "one"], "the 1st of January at -05:00");
+        assert_eq!(found("path:src/"), ["three", "one"]);
+        assert_eq!(found("path:docs/b.md path:src/a.rs"), ["two", "one"]);
+        assert_eq!(found("path:src author:grace"), ["three"]);
+        assert_eq!(found("path:nowhere"), [""; 0]);
+        // Only on the rows shown.
+        assert_eq!(run(query("author:grace"), &data, Some(&[0, 1])), [1]);
+        // Still being typed: no filter yet, so nothing to look for.
+        assert!(Query::parse("author: after:20", false).is_none());
+    }
+
+    #[test]
     fn searches_whole_messages_when_asked() {
         let (_tmp, repo) = temp_repo();
         let commit = |message: &str| git(&repo, &["commit", "-q", "--allow-empty", "-m", message]);
@@ -405,6 +497,22 @@ mod tests {
                 (run(Query::parse(text, true).unwrap(), &repo, None).len(), start.elapsed())
             });
             println!("    in whole messages: {:?}", times.min_by_key(|(_, time)| *time).unwrap());
+        }
+        // The filters, and what their suggestions are read from.
+        let best = |work: &dyn Fn() -> usize| (0..3).map(|_| {
+            let start = std::time::Instant::now();
+            (work(), start.elapsed())
+        }).min_by_key(|(_, time)| *time).unwrap();
+        let authors = best(&|| crate::suggest::authors(&repo.commits).len());
+        let files = best(&|| crate::git::tree_files(&repo.handle, repo.head_id.unwrap()).unwrap().len());
+        println!("  authors to offer: {authors:?}; files of HEAD: {files:?}");
+        let top = crate::suggest::authors(&repo.commits)[0].split_whitespace().next().unwrap().to_lowercase();
+        let year = crate::git::format_time(repo.commits[repo.commits.len() / 2].time_seconds, 0)[..4].to_string();
+        let path = std::env::var("DOGIT_TEST_FILE").unwrap_or_else(|_| "README.md".into());
+        let next = year.parse::<i32>().unwrap() + 1;
+        for text in [format!("author:{top}"), "author:zzzzzz".into(), format!("fix author:{top}"), format!("after:{year}"), format!("after:{year} before:{next}"), format!("path:{path}"), format!("path:{path} author:{top}")] {
+            let (found, time) = best(&|| run(query(&text), &repo, None).len());
+            println!("  {text:?}: {found} matches, {time:?}");
         }
     }
 }

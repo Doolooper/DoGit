@@ -58,7 +58,9 @@ from egui cheap: no Git or layout code had to change for it.
 | `src/errlog.rs` | The error log: failed git commands, load failures and panics appended to `dogit.log` with the time, moved aside past 1 MB (tested) | No |
 | `src/file_history.rs` | One file's commits across renames and copies, a name at a time and newer names first, and its blame (`git blame --porcelain`), parsed (tested) | No |
 | `src/find.rs` | Where a text is in the lines of a diff or blame, and the match after a place (tested) | No |
-| `src/search.rs` | History search: words of a query matched in summary, author, hash start and ref names, ignoring case, and in whole messages if asked, with the offsets to highlight (tested) | No |
+| `src/search.rs` | History search: words of a query matched in summary, author, hash start and ref names, ignoring case, and in whole messages if asked, with the offsets to highlight; the filters narrow the commits first (tested) | No |
+| `src/filters.rs` | The search's filters (`author:`, `after:`, `before:`, `path:`): the text split into words and filters, quotes kept together, dates, and the commits a path's log lists (tested) | No |
+| `src/suggest.rs` | What the search box offers while typing: the filters, then authors, files and folders, or dates for the one being typed (tested) | No |
 | `src/conflicts.rs` | A merge, cherry-pick, revert or rebase in progress (gix), conflict kinds, take a side, mark resolved, continue, abort, merge tool (tested) | No |
 | `src/stash.rs` | Stash list from the `refs/stash` reflog, a stash's files, `git stash push/apply/pop/drop` (tested) | No |
 | `src/commit_ops.rs` | The history's right-click operations: git arguments, which ask first and their text, ref-name check (tested) | No |
@@ -1667,6 +1669,67 @@ UI work (steps 23–25) is closed for now.
       (same commits and names; its commits share a second, so git's order
       by date is not kept); a window test of a file renamed twice.
     - Binary on Windows 9,716,224 → 9,726,976 bytes (+10,752); tests 285.
+      Tried by hand on Windows on the same repository.
+
+43. ✅ **Search filters, offered while typing** (the first part of "More
+    search" in LATER.md). Typed in the history's search box, among the
+    words; a commit must pass every filter and have every word.
+    - `author:dana`: the name or email has it. Names are in memory; an
+      email is read (`gix`, on all cores, in the background) only for a
+      commit whose name does not have it, so no memory is added for them.
+    - `after:2024-03` and `before:2024-03`: from, or before, the start of
+      that year, month or day, as each commit shows its date (in its own
+      time zone). `after:2024 before:2025` is all of 2024. Several of a kind
+      take the narrowest.
+    - `path:src/` or `path:src/view.rs`: one `git log --format=%H --stdin
+      -- <paths>`, with every branch, tag and HEAD on stdin (there may be
+      thousands, too many for a command line).
+    - A value with spaces is quoted: `author:"Dana Smith"`. Several authors
+      or paths are either one. A filter still being typed (no value, or not
+      yet a date) does nothing.
+    - A list under the box offers what fits the word at the cursor: over an
+      empty box every filter with a line on it; the filters whose name the
+      word starts (from two letters); after `author:` the authors, most
+      commits first; after `path:` the files and folders of HEAD, a folder
+      at a time (a picked folder offers what is in it), else wherever the
+      text is; after `after:`/`before:` how to write a date and today, a
+      week, a month and a year ago. The authors are counted, and HEAD's
+      files read in the background, when first asked for, once per load.
+    - Tab takes the chosen row or the first; Up/Down choose; Enter takes
+      the chosen one, else goes to the next match as before; a click takes
+      one. Esc puts the list away until the text changes, and over an empty
+      box leaves the search as before.
+    - The box says "Search, or author:, after:, before:, path:".
+
+    Measured on Windows, on a repository of 252,610 commits
+    (`search_real_repo`), best of 3:
+
+    | Query | Matches | Time |
+    |---|---|---|
+    | `after:2020` | 128,790 | 1.3 ms |
+    | `after:2020 before:2021` | 14,704 | 1.1 ms |
+    | `author:` + the most frequent author's first name | 14,872 | 108 ms |
+    | `author:zzzzzz` (every email read) | 0 | 116 ms |
+    | `fix author:…` | 2,112 | 112 ms |
+    | `path:` one file | 517 | 331 ms |
+    | `path:` one file `author:…` | 26 | 331 ms |
+    | Authors to offer (169) | | 4.9 ms |
+    | HEAD's files to offer (28,018) | | 15 ms |
+
+    - Tests: the splitting, dates and time zones, the filters on a
+      repository, the offers, the tree's files, and a window test that
+      types, picks with Tab, the arrows, Enter and the mouse, and closes the
+      list with Esc; the editing, with ranges past the text.
+    - Found by hand: the app closed while picking a path. A field finds the
+      character under the mouse from the text as last drawn, and after a
+      change that is longer than the text until the next frame: the cursor
+      went past the end, and the next edit panicked. The field now keeps
+      such a place inside the text, and `edit.rs` fits every range and
+      place to the text, writing one that did not fit to the error log
+      instead of closing the app. Picking a suggestion also checks that the
+      list was made for the text in the box, and there is no list while no
+      history is loaded.
+    - Binary on Windows 9,726,976 → 9,792,000 bytes (+65,024); tests 300.
       Tried by hand on Windows on the same repository.
 
 Check timings on any repo with (`DOGIT_TEST_FILE` adds one file's
