@@ -25,7 +25,8 @@ as they do on the command line.
   author, hash, branch or tag, with the matches highlighted. A word that is
   nowhere is looked for by its letters: "tlbr" finds "toolbar". Enter and
   Shift+Enter go through them; Esc shows the whole history again at the
-  commit you found.
+  commit you found. "Full messages" looks in the whole commit messages, not
+  only their first line.
 - **Find in a diff or blame** (⌥⌘F / Ctrl+Alt+F, the magnifying glass above
   it, or ⌘F / Ctrl+F after a click into it): marks every match, and Enter and
   Shift+Enter go through them.

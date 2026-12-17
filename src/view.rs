@@ -6,6 +6,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
@@ -111,6 +112,16 @@ impl Found {
         let mut commits: Vec<usize> = self.view.commits.iter().filter_map(|&i| new.index_of.get(&old.commits[i].id).copied()).collect();
         commits.sort_unstable();
         Self::new(self.query, commits)
+    }
+}
+
+/// Tells a search on other threads that nobody waits for it any more.
+#[derive(Default)]
+struct StopOnDrop(Arc<AtomicBool>);
+
+impl Drop for StopOnDrop {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
     }
 }
 
@@ -250,6 +261,8 @@ pub struct DoGit {
     selected: Option<Selected>,
     search_open: bool,
     search_field: Entity<Field>,
+    /// Search whole messages, not only their first line.
+    search_messages: bool,
     history: UniformListScrollHandle,
     diff_scroll: UniformListScrollHandle,
     /// The diff or blame, once it was clicked.
@@ -402,6 +415,7 @@ impl DoGit {
             head_only: false,
             selected: None,
             search_open: false,
+            search_messages: false,
             search_field,
             history: UniformListScrollHandle::new(),
             diff_scroll: UniformListScrollHandle::new(),
@@ -1150,7 +1164,7 @@ impl DoGit {
 
     fn run_search(&mut self, again: bool, cx: &mut Context<Self>) {
         self.searching = None;
-        let query = if self.search_open { Query::parse(self.search_field.read(cx).text()) } else { None };
+        let query = if self.search_open { Query::parse(self.search_field.read(cx).text(), self.search_messages) } else { None };
         let State::Ready(loaded) = &mut self.state else { return };
         let Some(query) = query else {
             if loaded.found.take().is_some() {
@@ -1160,18 +1174,22 @@ impl DoGit {
             return;
         };
         let rows = loaded.unsearched().map(|view| &view.commits[..]);
-        if rows.map_or(loaded.repo.commits.len(), <[usize]>::len) <= search::INLINE_ROWS {
+        if !self.search_messages && rows.map_or(loaded.repo.commits.len(), <[usize]>::len) <= search::INLINE_ROWS {
             let mut query = query;
-            let commits = query.run(&loaded.repo, rows);
+            let commits = query.run(&loaded.repo, rows, &AtomicBool::new(false));
             self.show_found(query, commits, again, cx);
             return;
         }
         let (repo, mut query, rows) = (Arc::clone(&loaded.repo), query, rows.map(<[usize]>::to_vec));
+        let stop = StopOnDrop::default();
+        let stopped = Arc::clone(&stop.0);
         let job = cx.background_spawn(async move {
-            let commits = query.run(&repo, rows.as_deref());
+            let commits = query.run(&repo, rows.as_deref(), &stopped);
             (query, commits)
         });
         self.searching = Some(cx.spawn(async move |this, cx| {
+            // Typing on drops this task, and then the search stops too.
+            let _stop = stop;
             let (query, commits) = job.await;
             this.update(cx, |this, cx| {
                 this.searching = None;
@@ -1545,7 +1563,18 @@ impl DoGit {
             .border_b_1()
             .border_color(color(theme.line))
             .child(div().flex_1().max_w(pt(420.0)).child(self.search_field.clone()))
-            .child(div().flex_1().text_color(color(theme.weak)).child(found))
+            .child(div().flex_1().min_w_0().truncate().text_color(color(theme.weak)).child(found))
+            .child(
+                parts::check("search-messages", "Full messages", self.search_messages, true, theme)
+                    .debug_selector(|| "search-messages".into())
+                    .tooltip(parts::tip("Search the whole commit messages, not only their first line"))
+                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                        this.search_messages = !this.search_messages;
+                        this.search(cx);
+                        // Typing goes on where it was.
+                        this.search_field.focus_handle(cx).focus(window, cx);
+                    })),
+            )
             .child(
                 parts::button("close-search", "", true, theme)
                     .icon(icons::CLOSE)
@@ -1606,6 +1635,7 @@ impl DoGit {
         let commit = &loaded.repo.commits[selected.commit];
         let email = selected.text.as_ref().map(|t| format!(" <{}>", t.author_email)).unwrap_or_default();
         let body: SharedString = selected.text.as_ref().map(|t| git::message_body(&t.message).to_owned()).unwrap_or_default().into();
+        let marks = loaded.found.as_ref().map(|found| found.query.message_marks(&body)).unwrap_or_default();
         let weak = color(theme.weak);
         let field = |name: &'static str, value: String| div().flex().gap_2().child(div().w(pt(52.0)).flex_shrink_0().text_color(weak).child(name)).child(value);
         let parents = commit.parents.iter().enumerate().map(|(n, parent)| {
@@ -1665,7 +1695,7 @@ impl DoGit {
             .child(field("Author", format!("{}{email}", commit.author_name)))
             .child(field("Date", git::format_time(commit.time_seconds, commit.time_offset)))
             .child(div().flex().gap_2().child(div().w(pt(52.0)).text_color(weak).child("Parents")).children(parents))
-            .when(!body.is_empty(), |el| el.child(body));
+            .when(!body.is_empty(), |el| el.child(parts::marked(&body, &marks, theme)));
         div()
             .relative()
             .flex()
@@ -2179,6 +2209,33 @@ mod tests {
         cx.update(|_, cx| view.update(cx, |view, cx| view.reload_history(cx)));
         cx.run_until_parked();
         assert_eq!((rows(view, cx), by_letters(cx).as_deref()), (1, Some("")));
+    }
+
+    #[gpui::test]
+    fn searches_whole_messages_when_ticked(cx: &mut TestAppContext) {
+        let (_tmp, repo) = temp_repo();
+        git(&repo, &["commit", "-q", "--allow-empty", "-m", "first\n\nAbout the gearbox."]);
+        git(&repo, &["commit", "-q", "--allow-empty", "-m", "second"]);
+        let (view, cx) = &mut open(&repo, cx);
+        keys(cx, &cmd("f"));
+        cx.simulate_input("gearbox");
+        cx.run_until_parked();
+        assert_eq!(rows(view, cx), 0);
+        press_on("search-messages", MouseButton::Left, cx);
+        assert_eq!((rows(view, cx), selected(view, cx)), (1, Some(1)));
+        // The keyboard is still in the field, and typing on searches messages too.
+        cx.simulate_input("es");
+        cx.run_until_parked();
+        assert_eq!(rows(view, cx), 0);
+        keys(cx, "backspace backspace");
+        assert_eq!(rows(view, cx), 1);
+        // It stays ticked while the bar is closed.
+        keys(cx, "escape");
+        assert_eq!(rows(view, cx), 2);
+        keys(cx, &cmd("f"));
+        assert_eq!(rows(view, cx), 1);
+        press_on("search-messages", MouseButton::Left, cx);
+        assert_eq!(rows(view, cx), 0);
     }
 
     /// The line of the match that was gone to, and how many there are.
@@ -5052,6 +5109,15 @@ mod tests {
             press(&mut cx, &cmd("a"));
             press(&mut cx, &letters("tlbr"));
             shoot(&mut cx, "search-similar");
+            let messages = |cx: &mut gpui::HeadlessAppContext, on: bool| {
+                cx.update(|cx| view.update(cx, |view, cx| (view.search_messages = on, view.search(cx))));
+                cx.run_until_parked();
+            };
+            press(&mut cx, &cmd("a"));
+            press(&mut cx, &letters("scanner"));
+            messages(&mut cx, true);
+            shoot(&mut cx, "search-messages");
+            messages(&mut cx, false);
             press(&mut cx, &cmd("a"));
             press(&mut cx, &letters("step diff"));
             press(&mut cx, &cmd("alt-f"));

@@ -55,7 +55,7 @@ from egui cheap: no Git or layout code had to change for it.
 | `src/errlog.rs` | The error log: failed git commands, load failures and panics appended to `dogit.log` with the time, moved aside past 1 MB (tested) | No |
 | `src/file_history.rs` | One file's commits across renames (`git log --follow`) and its blame (`git blame --porcelain`), parsed (tested) | No |
 | `src/find.rs` | Where a text is in the lines of a diff or blame, and the match after a place (tested) | No |
-| `src/search.rs` | History search: words of a query matched in summary, author, hash start and ref names, ignoring case, with the offsets to highlight (tested) | No |
+| `src/search.rs` | History search: words of a query matched in summary, author, hash start and ref names, ignoring case, and in whole messages if asked, with the offsets to highlight (tested) | No |
 | `src/conflicts.rs` | A merge, cherry-pick, revert or rebase in progress (gix), conflict kinds, take a side, mark resolved, continue, abort, merge tool (tested) | No |
 | `src/stash.rs` | Stash list from the `refs/stash` reflog, a stash's files, `git stash push/apply/pop/drop` (tested) | No |
 | `src/commit_ops.rs` | The history's right-click operations: git arguments, which ask first and their text, ref-name check (tested) | No |
@@ -1451,6 +1451,34 @@ UI work (steps 23–25) is closed for now.
       app, or on Windows and Linux.
     - Still to do: match case or whole words; tabs and wide characters make
       the sideways place a bit off.
+
+36. ✅ **Search whole commit messages** (from LATER.md). A box "Full
+    messages" in the search bar of the history, off at first.
+    - Each word may be in the summary, author, hash, names or anywhere in
+      the message. What matches is marked in the message beside the list.
+    - The messages are not kept in memory: each search reads the commits
+      again with `gix` on all cores, in the background, and stops when the
+      text changes. `git log --grep` was not used, as a word may also be in
+      a branch name or an author, which are here already.
+    - By letters (step 34) only in what is in memory: in whole messages
+      nearly any few letters are found somewhere.
+    - The box is not kept in the settings.
+
+    Measured on macOS (Apple silicon) on 250,000 generated commits with
+    messages of 0 to 10 lines (an 81 MB repository), best of 3
+    (`search_real_repo`), files already in the system's cache:
+
+    | Query | First lines only | Whole messages |
+    |---|---|---|
+    | `fix` | 28 ms | 183 ms |
+    | part of a hash | 25 ms | 237 ms |
+    | `tlbr` (by letters) | 80 ms | 491 ms |
+    | `zzzzzz` (nothing) | 57 ms | 484 ms |
+    | `updt deps` (two words, by letters) | 236 ms | 1,013 ms |
+
+    Binary on macOS 7,749,872 → 7,749,904 bytes (+32); tests 262. Looked
+    at in drawn pictures; not tried by hand in the app, or on Windows and
+    Linux.
 
 Check timings on any repo with (`DOGIT_TEST_FILE` adds one file's
 history, blame and highlighting):

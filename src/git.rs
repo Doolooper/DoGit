@@ -3,6 +3,7 @@
 //! This module knows nothing about the UI. It turns a repository into plain
 //! data (`RepoData`) for the views to show.
 
+use std::borrow::Cow;
 use std::collections::{BinaryHeap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
@@ -86,6 +87,29 @@ pub fn commit_text(repo: &gix::Repository, id: ObjectId) -> Result<CommitText> {
     let message = commit.message_raw_sloppy().to_str_lossy().into_owned();
     let author_email = commit.author().map(|a| a.email.to_str_lossy().into_owned()).unwrap_or_default();
     Ok(CommitText { message, author_email })
+}
+
+/// Reads the messages of many commits, one after the other.
+pub struct Messages {
+    repo: gix::Repository,
+    buf: Vec<u8>,
+}
+
+impl Messages {
+    pub fn new(handle: &gix::ThreadSafeRepository) -> Self {
+        Self { repo: handle.to_thread_local(), buf: Vec::new() }
+    }
+
+    /// The whole message, if the commit can be read.
+    pub fn read(&mut self, id: ObjectId) -> Option<Cow<'_, str>> {
+        use gix::objs::FindExt;
+        self.repo.objects.find_commit(&id, &mut self.buf).ok().map(|commit| commit.message.to_str_lossy())
+    }
+}
+
+/// How many threads read commits.
+pub fn threads() -> usize {
+    std::thread::available_parallelism().map_or(4, |n| n.get()).min(16)
 }
 
 /// Open the repository at or above `path` and read its refs and full history.
@@ -332,8 +356,7 @@ fn fill_summary(c: &mut CommitInfo, commit: &gix::objs::CommitRef<'_>) -> Result
 /// Fill in summary, author name and author time of every commit, splitting the
 /// list across threads.
 fn read_summaries(handle: &gix::ThreadSafeRepository, commits: &mut [CommitInfo]) -> Result<()> {
-    let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).min(16);
-    let chunk = commits.len().div_ceil(threads).max(1);
+    let chunk = commits.len().div_ceil(threads()).max(1);
     std::thread::scope(|scope| {
         let workers: Vec<_> = commits
             .chunks_mut(chunk)
