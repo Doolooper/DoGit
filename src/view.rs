@@ -124,6 +124,8 @@ struct Following {
     /// Back from this commit, or from HEAD wherever it goes.
     from: Option<ObjectId>,
     error: Option<String>,
+    /// The commits of its older names are still being read.
+    more: bool,
 }
 
 impl Loaded {
@@ -863,7 +865,7 @@ impl DoGit {
         }
         self.in_files = false;
         self.focus_mode(window, cx);
-        self.following = Some(Following { path, from, error: None });
+        self.following = Some(Following { path, from, error: None, more: false });
         self.read_file_history(true, cx);
         cx.notify();
     }
@@ -873,16 +875,27 @@ impl DoGit {
         let (State::Ready(loaded), Some(following)) = (&self.state, &self.following) else { return };
         let Some(from) = following.from.or(loaded.repo.head_id) else { return };
         let (repo, path) = (loaded.repo.path.clone(), following.path.clone());
-        let job = cx.background_spawn(async move { file_history::log(&repo, from, &path) });
+        // The newer names' commits come first, while the older names are read.
+        let (parts, arrive) = async_channel::unbounded();
+        let job = cx.background_spawn(async move { file_history::log_in_parts(&repo, from, &path, |so_far| parts.try_send(so_far.to_vec()).is_ok()) });
         self.tracing = cx.spawn(async move |this, cx| {
+            let mut opened = opened;
+            while let Ok(part) = arrive.recv().await {
+                if this.update(cx, |this, cx| this.file_history_read(Ok(part), opened, true, cx)).is_err() {
+                    return;
+                }
+                opened = false;
+            }
             let result = job.await;
-            this.update(cx, |this, cx| this.file_history_read(result, opened, cx)).ok();
+            this.update(cx, |this, cx| this.file_history_read(result, opened, false, cx)).ok();
         });
     }
 
-    fn file_history_read(&mut self, result: anyhow::Result<Vec<(ObjectId, String)>>, opened: bool, cx: &mut Context<Self>) {
+    /// `more` when these are the commits of its newer names only.
+    fn file_history_read(&mut self, result: anyhow::Result<Vec<(ObjectId, String)>>, opened: bool, more: bool, cx: &mut Context<Self>) {
         let (State::Ready(loaded), Some(following)) = (&mut self.state, &mut self.following) else { return };
         cx.notify();
+        following.more = more;
         let paths = match result {
             Ok(commits) => commits.into_iter().collect(),
             Err(error) => {
@@ -1632,6 +1645,7 @@ impl DoGit {
             (None, Some(file)) if file.view.commits.len() == 1 => ("1 commit".into(), weak),
             (None, Some(file)) => (format!("{} commits", file.view.commits.len()), weak),
         };
+        let state = if following.more && following.error.is_none() { format!("{state} · following renames…") } else { state };
         div()
             .flex()
             .flex_shrink_0()
@@ -4758,6 +4772,30 @@ mod tests {
         press_on("all-commits", MouseButton::Left, cx);
         assert_eq!(shown(view, cx), LINE);
         assert_eq!(selected_message(view, cx), "merge");
+    }
+
+    #[gpui::test]
+    fn a_files_history_goes_back_through_its_renames(cx: &mut TestAppContext) {
+        let (_tmp, repo) = temp_repo();
+        let commit = |message: &str| {
+            git(&repo, &["add", "-A"]);
+            git(&repo, &["commit", "-q", "-m", message]);
+        };
+        std::fs::write(repo.join("a.txt"), "one\ntwo\nthree\n").unwrap();
+        commit("add a");
+        git(&repo, &["mv", "a.txt", "b.txt"]);
+        commit("to b");
+        std::fs::write(repo.join("other.txt"), "x\n").unwrap();
+        commit("unrelated");
+        git(&repo, &["mv", "b.txt", "c.txt"]);
+        commit("to c");
+        let (view, cx) = &mut open(&repo, cx);
+        view.update_in(cx, |view, window, cx| view.show_file_history("c.txt".into(), None, window, cx));
+        cx.run_until_parked();
+        assert_eq!(shown(view, cx), ["to c", "to b", "add a"]);
+        // Nothing is still being read.
+        assert_eq!(view.read_with(cx, |view, _| view.following.as_ref().map(|f| (f.more, f.error.clone()))), Some((false, None)));
+        assert_eq!(selected_message(view, cx), "to c");
     }
 
     fn git_id(repo: &Path, name: &str) -> ObjectId {

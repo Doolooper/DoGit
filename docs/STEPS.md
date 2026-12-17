@@ -56,7 +56,7 @@ from egui cheap: no Git or layout code had to change for it.
 | `src/nav.rs` | The fixed list keys (arrows, Page Up/Down, Home/End): list and folder-tree moves, stepping over headers | No |
 | `src/highlight.rs` | Syntax highlighting: languages by file name, a scanner per line with the state carried between lines (tested) | No |
 | `src/errlog.rs` | The error log: failed git commands, load failures and panics appended to `dogit.log` with the time, moved aside past 1 MB (tested) | No |
-| `src/file_history.rs` | One file's commits across renames (`git log --follow`) and its blame (`git blame --porcelain`), parsed (tested) | No |
+| `src/file_history.rs` | One file's commits across renames and copies, a name at a time and newer names first, and its blame (`git blame --porcelain`), parsed (tested) | No |
 | `src/find.rs` | Where a text is in the lines of a diff or blame, and the match after a place (tested) | No |
 | `src/search.rs` | History search: words of a query matched in summary, author, hash start and ref names, ignoring case, and in whole messages if asked, with the offsets to highlight (tested) | No |
 | `src/conflicts.rs` | A merge, cherry-pick, revert or rebase in progress (gix), conflict kinds, take a side, mark resolved, continue, abort, merge tool (tested) | No |
@@ -113,7 +113,7 @@ math in a UI-free module with tests, and keep the views to drawing and input.
 Status: ✅ done · 🔄 in progress · ⬜ not started
 
 Ideas not yet scheduled as a step (packaging for macOS and Linux and
-updates, faster file history, more search, Homebrew; more custom theming, on
+updates, more search, Homebrew; more custom theming, on
 hold) are in [LATER.md](LATER.md). The
 UI work (steps 23–25) is closed for now.
 
@@ -1135,7 +1135,8 @@ UI work (steps 23–25) is closed for now.
     11,347,832 bytes (+384). Not measured: Windows and macOS, the
     252k-commit repository (all of the above is on rust-lang/rust).
     Left for later: file history that shows the log without `--follow`
-    first and the renamed past when it arrives (see LATER.md).
+    first and the renamed past when it arrives (done in step 42, without
+    `--follow`).
 
 27. ✅ **Windows installer and releases.** An Inno Setup installer
     (`packaging/windows/dogit.iss`) and a workflow that builds it
@@ -1618,6 +1619,55 @@ UI work (steps 23–25) is closed for now.
       Windows. Tried by hand on Windows 11: the toolbar's buttons, the
       window buttons and moving the window. The macOS part only changed in
       its signature, and was compiled only by CI.
+
+42. ✅ **Faster file history** (from LATER.md). `git log --follow` cannot
+    use the changed-path filters of the commit-graph: on a repository of
+    78,802 commits that has them, it took 2 to 12 seconds, where a log of
+    one name takes 0.1 to 0.5.
+    - A log of one name at a time (`file_history::log`), with
+      `--full-history --no-merges`: `--follow` prunes no side branch, as the
+      name changes on the way, and shows no merge. A plain log hid a move
+      away and back on a branch, and a second life of an old name.
+    - Each commit of the log that added the name is asked, newest first,
+      whether it renamed or copied the file from somewhere: `--follow` on
+      that one commit, 0.1 s. Copies too, as `--follow` takes them.
+    - At a rename, the old name goes on from the rename's parent. Of the new
+      name's other commits, those the rename was made on are an earlier
+      life of the name and left out: by ancestry (`merge-base
+      --is-ancestor`, or a log when there are more than six), not by place
+      in the log, as that repository has commits dated before the commits
+      they were made on.
+    - The newer names' commits are shown first, after one log, and the
+      older names added as they come; the bar says "following renames…"
+      meanwhile (`log_in_parts`).
+    - Measured on Windows against `git log --follow`, whole history from
+      HEAD (the `as_git_log_follow_on_a_real_repository` test, with
+      `DOGIT_TEST_REPO` and `DOGIT_TEST_FILE`, several files split by `;`):
+
+      | File | Commits | Names | Now | `--follow` |
+      |---|---|---|---|---|
+      | BartUnitTest.cs | 8 | 3 | 3.4 s | 6.8 s |
+      | Startup.cs | 309 | 2 | 1.5 s | 11.6 s |
+      | UserController.cs | 267 | 2 | 1.9 s | 12.1 s |
+      | DevicesManager.cs | 249 | 3 | 1.5 s | 8.5 s |
+      | BusEncoderManagerService.cs | 518 | 2 | 1.1 s | 2.1 s |
+      | ShardManager.cs | 139 | 1 | 0.6 s | 4.7 s |
+
+      With the commit-graph off (`core.commitGraph=false`): 1.0 to 5.3 s,
+      against 2.5 to 12.2 s.
+    - The same commits under the same names, in the same order, for four
+      of them. For the other two all that is shown is in `--follow` too, in
+      its order, and `--follow` has more: 148 commits of another file that
+      lived beside UserController.cs on parallel branches, with no rename
+      leading there (it wanders in branched history), and an edit of the
+      file DevicesManager.cs was copied from, made after the copy.
+    - Tests: the parsing, the parts, and a repository with two renames, a
+      merge, a move away and back on a side branch, a file gone and back,
+      and an earlier life of the last name, against `git log --follow`
+      (same commits and names; its commits share a second, so git's order
+      by date is not kept); a window test of a file renamed twice.
+    - Binary on Windows 9,716,224 → 9,726,976 bytes (+10,752); tests 285.
+      Tried by hand on Windows on the same repository.
 
 Check timings on any repo with (`DOGIT_TEST_FILE` adds one file's
 history, blame and highlighting):
