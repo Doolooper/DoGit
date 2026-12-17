@@ -57,7 +57,8 @@ as they do on the command line.
 - **Conflicts**: when a merge, pull, cherry-pick, revert or rebase stops on
   conflicts, Changes shows what is in progress and each conflicted file:
   mark it resolved, take our or their version, open it in your editor or
-  merge tool, then Continue or Abort.
+  merge tool, then Continue or Abort. A cherry-pick, revert or rebase can
+  also Skip the commit it stopped on, after a question.
 - **Stashes**: stash the working copy from Changes or Stashes (with or
   without untracked files, or only what is staged), see each stash's files
   and diffs, and apply, pop or drop it.

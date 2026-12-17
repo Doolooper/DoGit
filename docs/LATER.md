@@ -73,12 +73,7 @@ the Windows installer (step 27).
 - **Blame of the working copy**: for the files in Changes, with the lines
   not committed yet shown as such.
 
-### 5. Branches, tags and commits
-
-- **Skip** a step of a stopped rebase or cherry-pick (`--skip`), beside
-  Continue and Abort.
-
-### 6. Stashes
+### 5. Stashes
 
 - New branch from a stash (`git stash branch`).
 

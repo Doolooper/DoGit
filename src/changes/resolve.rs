@@ -1,5 +1,5 @@
 //! Conflicts, above the file lists of the Changes mode: the merge,
-//! cherry-pick, revert or rebase that stopped, Continue and Abort, and the
+//! cherry-pick, revert or rebase that stopped, Continue, Skip and Abort, and the
 //! conflicted files, each with a menu to resolve it. Git work is in
 //! `conflicts.rs`. Also the questions asked before aborting, discarding and stashing.
 
@@ -26,6 +26,8 @@ pub enum Popup {
     Resolve { path: String, choices: Vec<Choice>, at: usize, position: Point<Pixels> },
     /// Yes or no before aborting.
     Abort(OpKind),
+    /// Yes or no before skipping the commit being applied.
+    Skip(OpKind),
     /// Yes or no before discarding changes.
     Discard(Discard),
     /// The same for some lines of a file.
@@ -106,7 +108,7 @@ impl Changes {
         }
         let stale = match &self.popup {
             Some(Popup::Resolve { path, .. }) => self.conflicted(path).is_none(),
-            Some(Popup::Abort(kind)) => self.operation() != Some(*kind),
+            Some(Popup::Abort(kind) | Popup::Skip(kind)) => self.operation() != Some(*kind),
             Some(Popup::Lines(partial)) => !self.list(Side::Unstaged).entries.iter().any(|e| e.path == partial.entry.path),
             Some(Popup::Stash) => self.status.as_ref().is_some_and(|status| status.cannot_stash().is_some()),
             Some(Popup::Discard(_)) | None => false,
@@ -146,6 +148,14 @@ impl Changes {
     fn ask_abort(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let (false, Some(kind)) = (self.busy, self.operation()) {
             self.popup = Some(Popup::Abort(kind));
+            self.popup_focus.focus(window, cx);
+            cx.notify();
+        }
+    }
+
+    fn ask_skip(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let (false, Some(kind)) = (self.busy, self.operation().filter(|kind| kind.skip_args().is_some())) {
+            self.popup = Some(Popup::Skip(kind));
             self.popup_focus.focus(window, cx);
             cx.notify();
         }
@@ -200,6 +210,9 @@ impl Changes {
             Some(Popup::Resolve { path, choices, at, .. }) => self.resolve(path, choices[at].act, cx),
             Some(Popup::Abort(kind)) => {
                 self.run(cx, Moves::Head, move |repo| conflicts::abort(repo, kind).map(|()| Outcome::Finished(format!("Aborted {}", kind.noun()))));
+            }
+            Some(Popup::Skip(kind)) => {
+                self.run(cx, Moves::Head, move |repo| conflicts::skip(repo, kind).map(|()| Outcome::Finished(format!("Skipped {}", kind.skipped()))));
             }
             Some(Popup::Discard(discard)) => {
                 // A single file, or a folder: the cursor goes to the next one.
@@ -318,6 +331,14 @@ impl Changes {
                                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.continue_op(cx)))
                                     .tooltip(parts::tip(if n > 0 { "Resolve every file first" } else { "Finish it with the files as they are staged" })),
                             )
+                            .when(op.is_some_and(|op| op.kind.skip_args().is_some()), |el| {
+                                el.child(
+                                    parts::button("skip", "Skip…", !self.busy, theme)
+                                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.ask_skip(window, cx)))
+                                        .debug_selector(|| "skip".into())
+                                        .tooltip(parts::tip("Leave this commit out and go on with the next")),
+                                )
+                            })
                             .child(
                                 parts::button("abort", "Abort…", !self.busy, theme)
                                     .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.ask_abort(window, cx)))
@@ -429,6 +450,10 @@ impl Changes {
                 parts::menu_over_window(with_keys(parts::menu_panel(theme), cx).children(rows), *position, outside, window)
             }
             Popup::Abort(kind) => question(format!("Abort {}?", kind.noun()), "Its changes and the resolutions made so far are lost.".into_any_element(), "Abort", cx),
+            Popup::Skip(kind) => {
+                let text = format!("{} is left out, with the resolutions made for it. Git goes on with the next commit, if there is one.", capitalized(kind.skipped()));
+                question(format!("Skip {}?", kind.skipped()), text.into_any_element(), "Skip", cx)
+            }
             Popup::Discard(discard) => {
                 let asked = discard.question();
                 question(asked.title.into(), asked.text.into_any_element(), asked.confirm, cx)
@@ -447,6 +472,12 @@ impl Changes {
             }
         })
     }
+}
+
+/// The text with its first letter in upper case.
+fn capitalized(text: &str) -> String {
+    let mut chars = text.chars();
+    chars.next().map_or_else(String::new, |first| first.to_uppercase().chain(chars).collect())
 }
 
 #[cfg(test)]
@@ -469,6 +500,10 @@ mod tests {
 
         pub fn asks_to_abort(&self) -> bool {
             matches!(self.popup, Some(Popup::Abort(_)))
+        }
+
+        pub fn asks_to_skip(&self) -> bool {
+            matches!(self.popup, Some(Popup::Skip(_)))
         }
 
         /// What is asked before discarding.

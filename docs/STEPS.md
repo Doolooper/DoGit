@@ -1812,6 +1812,24 @@ UI work (steps 23–25) is closed for now.
     - Binary on Windows 9,811,968 → 9,815,552 bytes (+3,584); tests 305.
       Tried by hand on Windows.
 
+47. ✅ **Skip** (the last item of "Branches, tags and commits" in
+    LATER.md). When a cherry-pick, revert, rebase or `git am` stops on
+    conflicts, the box above the files has "Skip…" between Continue and
+    Abort; a merge has none (it has one commit to apply).
+    - It asks first ("Skip the commit being cherry-picked?"): the commit
+      is left out, with the resolutions made for it. Then
+      `git cherry-pick|revert|rebase|am --skip` (the rebase with
+      `core.editor=true`, as Continue), and git goes on with the next
+      commit; if that one stops too, the box shows it again.
+    - `conflicts::skip` and `OpKind::skip_args`; Popup::Skip in
+      `changes/resolve.rs`, closed when the operation is no longer the same.
+    - Tests: a cherry-pick of two commits whose first is skipped and second
+      applies, a rebase of one skipped commit, no skip for a merge; in the
+      window, the question (Esc keeps the cherry-pick, Enter skips) and no
+      Skip button during a merge.
+    - Binary on Windows 9,815,552 → 9,822,208 bytes (+6,656); tests 307.
+      Tried by hand on Windows.
+
 Check timings on any repo with (`DOGIT_TEST_FILE` adds one file's
 history, blame and highlighting):
 

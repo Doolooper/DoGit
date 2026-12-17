@@ -1,6 +1,6 @@
 //! A merge, cherry-pick, revert or rebase that stopped on conflicts: which
 //! one is in progress (read with `gix`), what each conflicted file is, and
-//! resolving, continuing or aborting through the `git` CLI. UI-free;
+//! resolving, continuing, skipping or aborting through the `git` CLI. UI-free;
 //! `worktree_view.rs` draws it in the Changes mode.
 
 use std::path::Path;
@@ -65,6 +65,30 @@ impl OpKind {
             OpKind::Revert => vec!["revert", "--abort"],
             OpKind::Rebase => vec!["rebase", "--abort"],
             OpKind::Am => vec!["am", "--abort"],
+        }
+    }
+
+    /// The git command that leaves out the commit being applied, with the
+    /// resolutions made for it, and goes on with the next one. A merge has
+    /// one commit to apply: none.
+    pub fn skip_args(self) -> Option<Vec<&'static str>> {
+        match self {
+            OpKind::Merge => None,
+            OpKind::CherryPick => Some(vec!["cherry-pick", "--skip"]),
+            OpKind::Revert => Some(vec!["revert", "--skip"]),
+            OpKind::Rebase => Some(vec!["-c", "core.editor=true", "rebase", "--skip"]),
+            OpKind::Am => Some(vec!["am", "--skip"]),
+        }
+    }
+
+    /// The commit that skipping leaves out: "the commit being cherry-picked", ...
+    pub fn skipped(self) -> &'static str {
+        match self {
+            OpKind::Merge => "the merge",
+            OpKind::CherryPick => "the commit being cherry-picked",
+            OpKind::Revert => "the commit being reverted",
+            OpKind::Rebase => "the commit being replayed",
+            OpKind::Am => "the patch being applied",
         }
     }
 
@@ -219,6 +243,15 @@ pub fn continue_op(repo: &Path, kind: OpKind) -> Result<()> {
     run_git(repo, &kind.continue_args(), None).map(drop)
 }
 
+/// Leave out the commit being applied and go on with the next; git stops
+/// again (an error) if that one has conflicts too.
+pub fn skip(repo: &Path, kind: OpKind) -> Result<()> {
+    match kind.skip_args() {
+        Some(args) => run_git(repo, &args, None).map(drop),
+        None => anyhow::bail!("A merge cannot be skipped"),
+    }
+}
+
 /// Go back to before the operation, dropping its changes and any resolutions.
 pub fn abort(repo: &Path, kind: OpKind) -> Result<()> {
     run_git(repo, &kind.abort_args(), None).map(drop)
@@ -289,6 +322,8 @@ mod tests {
         assert_eq!(take_side_commands("a", ConflictKind::BothDeleted, false)[0].join(" "), "rm -q -- a");
         assert_eq!(OpKind::Merge.continue_args().join(" "), "commit --no-edit --cleanup=strip");
         assert_eq!(OpKind::Rebase.abort_args().join(" "), "rebase --abort");
+        assert_eq!(OpKind::CherryPick.skip_args().map(|args| args.join(" ")).as_deref(), Some("cherry-pick --skip"));
+        assert_eq!(OpKind::Merge.skip_args(), None);
     }
 
     #[test]
@@ -353,6 +388,33 @@ mod tests {
         assert_eq!(in_progress(dir), None);
         assert_eq!(git(dir, &["rev-parse", "HEAD"]), before);
         assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "ours\n");
+    }
+
+    #[test]
+    fn skip_leaves_the_commit_out() {
+        let (_tmp, dir) = temp_repo();
+        let dir = dir.as_path();
+        conflicting_branches(dir);
+        let ours = git(dir, &["rev-parse", "HEAD"]);
+        // A cherry-pick of two commits: the first conflicts and is skipped, the second applies.
+        git(dir, &["switch", "-q", "other"]);
+        commit(dir, "c.txt", "c\n", "add c");
+        git(dir, &["switch", "-q", "main"]);
+        assert!(run_git(dir, &["cherry-pick", "other~1", "other"], None).is_err());
+        assert_eq!(in_progress(dir).map(|op| op.kind), Some(OpKind::CherryPick));
+        skip(dir, OpKind::CherryPick).unwrap();
+        assert_eq!(in_progress(dir), None);
+        assert_eq!(git(dir, &["log", "-1", "--format=%s"]).trim(), "add c");
+        assert_eq!(git(dir, &["rev-parse", "HEAD~1"]), ours, "other side left out");
+        assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "ours\n");
+
+        // A rebase of one commit that is skipped: the branch ends on the other one.
+        git(dir, &["reset", "-q", "--hard", ours.trim()]);
+        assert!(run_git(dir, &["rebase", "other~1"], None).is_err());
+        skip(dir, OpKind::Rebase).unwrap();
+        assert_eq!(in_progress(dir), None);
+        assert_eq!(git(dir, &["rev-parse", "HEAD"]), git(dir, &["rev-parse", "other~1"]));
+        assert!(skip(dir, OpKind::Merge).is_err());
     }
 
     #[test]

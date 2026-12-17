@@ -3616,6 +3616,7 @@ mod tests {
         let (_tmp, repo) = conflicted();
         let (_view, changes, cx) = &mut open_changes(&repo, cx);
         let asks = |cx: &mut VisualTestContext| changes.read_with(cx, |c, _| c.asks_to_abort());
+        assert!(cx.debug_bounds("skip").is_none(), "a merge has nothing to skip");
         for answer in ["escape", "enter"] {
             assert!(repo.join(".git/MERGE_HEAD").exists());
             cx.update(|window, cx| changes.update(cx, |changes, cx| changes.press_abort(window, cx)));
@@ -3627,6 +3628,28 @@ mod tests {
         assert!(!repo.join(".git/MERGE_HEAD").exists());
         changes.read_with(cx, |c, _| assert_eq!((c.info(), c.needs_attention()), (Some("Aborted the merge"), false)));
         assert_eq!(std::fs::read_to_string(repo.join("d.txt")).unwrap(), "mine\n");
+    }
+
+    #[gpui::test]
+    fn skip_leaves_out_a_picked_commit_after_a_question(cx: &mut TestAppContext) {
+        let (_tmp, repo) = conflicted();
+        git(&repo, &["merge", "--abort"]);
+        git(&repo, &["switch", "-q", "other"]);
+        std::fs::write(repo.join("e.txt"), "e\n").unwrap();
+        git(&repo, &["add", "e.txt"]);
+        git(&repo, &["commit", "-q", "-m", "add e"]);
+        git(&repo, &["switch", "-q", "main"]);
+        assert!(crate::worktree::run_git(&repo, &["cherry-pick", "other~1", "other"], None).is_err());
+        let (_view, changes, cx) = &mut open_changes(&repo, cx);
+        let asks = |cx: &mut VisualTestContext| changes.read_with(cx, |c, _| c.asks_to_skip());
+        press_on("skip", MouseButton::Left, cx);
+        assert!(asks(cx));
+        keys(cx, "escape");
+        assert!(!asks(cx) && repo.join(".git/CHERRY_PICK_HEAD").exists());
+        press_on("skip", MouseButton::Left, cx);
+        keys(cx, "enter");
+        changes.read_with(cx, |c, _| assert_eq!((c.info(), c.needs_attention()), (Some("Skipped the commit being cherry-picked"), false)));
+        assert_eq!(git(&repo, &["log", "-2", "--format=%s"]).trim(), "add e\nours");
     }
 
     #[gpui::test]
