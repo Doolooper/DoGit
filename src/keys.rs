@@ -155,6 +155,8 @@ pub fn apply(entries: &[(String, Vec<String>)], cx: &mut App) -> Vec<String> {
         bind("shift-enter", PreviousMatch, "Search", cx),
         bind("tab", NextList, "DoGit && !Dialog && !Field", cx),
         bind("tab", NextList, "PushTo", cx),
+        bind("tab", NextList, "TwoFields", cx),
+        bind("shift-tab", NextList, "TwoFields", cx),
         bind("shift-tab", NextList, "DoGit && !Dialog && !Field", cx),
         bind("right", Expand, "Files || Lines", cx),
         bind("left", Collapse, "Files || Lines", cx),

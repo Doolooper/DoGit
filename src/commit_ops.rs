@@ -57,8 +57,9 @@ pub enum CommitOp {
     Checkout,
     /// `git branch <name> <commit>`, or `git switch -c` to check it out too.
     NewBranch { name: String, checkout: bool },
-    /// `git tag <name> <commit>` (a lightweight tag).
-    NewTag { name: String },
+    /// `git tag <name> <commit>`: a lightweight tag, or with a message an
+    /// annotated one (`-a -m`).
+    NewTag { name: String, message: String },
     /// `git cherry-pick <commit>` onto the current branch.
     CherryPick,
     /// `git revert --no-edit <commit>`: a new commit undoing it.
@@ -82,7 +83,8 @@ impl CommitOp {
             CommitOp::Checkout => vec!["switch".into(), "--detach".into(), id],
             CommitOp::NewBranch { name, checkout: false } => vec!["branch".into(), "--".into(), name.clone(), id],
             CommitOp::NewBranch { name, checkout: true } => vec!["switch".into(), "-c".into(), name.clone(), id],
-            CommitOp::NewTag { name } => vec!["tag".into(), "--".into(), name.clone(), id],
+            CommitOp::NewTag { name, message } if message.trim().is_empty() => vec!["tag".into(), "--".into(), name.clone(), id],
+            CommitOp::NewTag { name, message } => vec!["tag".into(), "-a".into(), "-m".into(), message.trim().into(), "--".into(), name.clone(), id],
             CommitOp::CherryPick => {
                 let mut args = mainline(vec!["cherry-pick".into()]);
                 args.push(id);
@@ -117,7 +119,7 @@ impl CommitOp {
         match self {
             CommitOp::Checkout => format!("Checking out {short}…"),
             CommitOp::NewBranch { name, .. } => format!("Creating branch {name}…"),
-            CommitOp::NewTag { name } => format!("Creating tag {name}…"),
+            CommitOp::NewTag { name, .. } => format!("Creating tag {name}…"),
             CommitOp::CherryPick => format!("Cherry-picking {short}…"),
             CommitOp::Revert => format!("Reverting {short}…"),
             CommitOp::Reset(mode) => format!("Resetting ({}) to {short}…", mode.name().to_lowercase()),
@@ -130,7 +132,7 @@ impl CommitOp {
             CommitOp::Checkout => format!("Checked out {short}"),
             CommitOp::NewBranch { name, checkout: true } => format!("Created and checked out {name}"),
             CommitOp::NewBranch { name, checkout: false } => format!("Created branch {name}"),
-            CommitOp::NewTag { name } => format!("Created tag {name}"),
+            CommitOp::NewTag { name, .. } => format!("Created tag {name}"),
             CommitOp::CherryPick => format!("Cherry-picked {short}"),
             CommitOp::Revert => format!("Reverted {short}"),
             CommitOp::Reset(mode) => format!("Reset ({}) to {short}", mode.name().to_lowercase()),
@@ -190,7 +192,8 @@ mod tests {
         assert_eq!(args(CommitOp::Checkout, false), format!("switch --detach {A}"));
         assert_eq!(args(CommitOp::NewBranch { name: "x".into(), checkout: false }, false), format!("branch -- x {A}"));
         assert_eq!(args(CommitOp::NewBranch { name: "x".into(), checkout: true }, false), format!("switch -c x {A}"));
-        assert_eq!(args(CommitOp::NewTag { name: "v1".into() }, false), format!("tag -- v1 {A}"));
+        assert_eq!(args(CommitOp::NewTag { name: "v1".into(), message: " ".into() }, false), format!("tag -- v1 {A}"));
+        assert_eq!(args(CommitOp::NewTag { name: "v1".into(), message: "First -release ".into() }, false), format!("tag -a -m First -release -- v1 {A}"));
         assert_eq!(args(CommitOp::CherryPick, false), format!("cherry-pick {A}"));
         assert_eq!(args(CommitOp::CherryPick, true), format!("cherry-pick -m 1 {A}"));
         assert_eq!(args(CommitOp::Revert, true), format!("revert --no-edit -m 1 {A}"));
@@ -204,8 +207,8 @@ mod tests {
         assert!(hard.contains("branch main") && hard.contains("dropped"));
         assert!(CommitOp::Reset(ResetMode::Soft).confirmation("1a2b", None).unwrap().starts_with("Reset HEAD"));
         assert!(CommitOp::CherryPick.confirmation("1a2b", Some("main")).is_none());
-        assert!(CommitOp::NewTag { name: "v1".into() }.confirmation("1a2b", None).is_none());
-        assert!(!CommitOp::NewTag { name: "v1".into() }.moves_head());
+        assert!(CommitOp::NewTag { name: "v1".into(), message: String::new() }.confirmation("1a2b", None).is_none());
+        assert!(!CommitOp::NewTag { name: "v1".into(), message: String::new() }.moves_head());
         assert!(CommitOp::NewBranch { name: "x".into(), checkout: true }.moves_head());
     }
 
@@ -238,8 +241,13 @@ mod tests {
         let first = commit(dir, "a.txt", "one\n", "first");
         let second = commit(dir, "b.txt", "two\n", "second");
 
-        run(dir, &CommitOp::NewTag { name: "v1".into() }, first, false).unwrap();
+        run(dir, &CommitOp::NewTag { name: "v1".into(), message: String::new() }, first, false).unwrap();
         assert_eq!(git(dir, &["rev-parse", "v1"]).trim(), first.to_string());
+        assert_eq!(git(dir, &["cat-file", "-t", "v1"]).trim(), "commit", "lightweight");
+        run(dir, &CommitOp::NewTag { name: "v2".into(), message: "The second release\n".into() }, second, false).unwrap();
+        assert_eq!(git(dir, &["cat-file", "-t", "v2"]).trim(), "tag", "annotated");
+        assert_eq!(git(dir, &["rev-parse", "v2^{commit}"]).trim(), second.to_string());
+        assert_eq!(git(dir, &["tag", "-l", "--format=%(contents)", "v2"]).trim(), "The second release");
         run(dir, &CommitOp::NewBranch { name: "old".into(), checkout: false }, first, false).unwrap();
         assert_eq!(git(dir, &["rev-parse", "old"]).trim(), first.to_string());
         assert!(run(dir, &CommitOp::NewBranch { name: "old".into(), checkout: false }, first, false).is_err(), "exists");

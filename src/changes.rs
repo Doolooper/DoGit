@@ -841,6 +841,7 @@ impl Changes {
             .debug_selector(|| "stash".into())
             .tooltip(parts::tip(cannot_stash.unwrap_or_else(|| keys::tip("Put the uncommitted changes aside", Action::Stash, cx))));
         let pushed = self.amend.is_some() && self.status.as_ref().is_some_and(|status| status.pushed);
+        let hint = worktree::summary_hint(self.message.read(cx).text());
         let message = |text: &String, color: Hsla| div().id("message").max_h(pt(90.0)).overflow_y_scroll().text_color(color).child(text.clone());
         div()
             .flex()
@@ -862,11 +863,11 @@ impl Changes {
                     .gap_2()
                     .items_center()
                     .child(parts::button("commit", label, self.can_commit(cx), theme).on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.commit(cx))).tooltip(parts::tip(self.about_commit(cx))))
-                    .child(div().flex_1().min_w_0().truncate().text_color(color(theme.weak)).child(if self.busy {
-                        "Running git…".into()
-                    } else {
-                        keys::labels(Action::Commit, cx).into_iter().next().unwrap_or_default()
-                    }))
+                    .child(match (self.busy, hint) {
+                        (true, _) => parts::cut("beside-commit", "Running git…").text_color(color(theme.weak)),
+                        (false, Some((text, warn))) => parts::cut("summary-hint", text).debug_selector(|| "summary-hint".into()).text_color(color(if warn { theme.palette.modified } else { theme.weak })),
+                        (false, None) => parts::cut("beside-commit", keys::labels(Action::Commit, cx).into_iter().next().unwrap_or_default()).text_color(color(theme.weak)),
+                    }.flex_1())
                     .child(stash),
             )
             .when_some(self.error.as_ref(), |el, text| el.child(message(text, color(theme.palette.deleted))))

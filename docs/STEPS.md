@@ -1790,6 +1790,28 @@ UI work (steps 23–25) is closed for now.
       Nothing is slower: the same search, drawn differently.
       Tried by hand on Windows.
 
+46. ✅ **Annotated tags, and the length of the summary** (from "Branches,
+    tags and commits" in LATER.md).
+    - **Annotated tags**: "New tag here…" has a second field, "Message
+      (optional)". With a message the tag is annotated (`git tag -a -m
+      <message> -- <name> <commit>`), without one lightweight as before.
+      Tab and Shift+Tab go between the name and the message, keeping what
+      is typed (a key context `TwoFields`); the message starts empty each
+      time.
+    - **Length of the summary**: beside the Commit button, where the
+      shortcut is shown, `worktree::summary_hint` says "Summary: N
+      characters; 50 reads best" past 50 characters, and in the warning
+      colour "…; keep it to 72" past 72, counting characters, not bytes;
+      also a warning when the second line is not empty, as git would join
+      it to the summary. In place of the shortcut, so the box does not
+      move while typing.
+    - Tests: the git arguments, a lightweight and an annotated tag made in
+      a repository, the hint's rules; in the window, an annotated tag
+      through the dialog with Tab both ways, and the hint showing and
+      going as a summary is typed.
+    - Binary on Windows 9,811,968 → 9,815,552 bytes (+3,584); tests 305.
+      Tried by hand on Windows.
+
 Check timings on any repo with (`DOGIT_TEST_FILE` adds one file's
 history, blame and highlighting):
 

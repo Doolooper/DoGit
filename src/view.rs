@@ -2897,7 +2897,14 @@ mod tests {
         assert_eq!(git(&repo, &["rev-list", "--count", "HEAD"]).trim(), "1");
         let message = changes.read_with(cx, |c, _| c.message().clone());
         cx.update(|window, cx| message.update(cx, |message, cx| message.take_focus(window, cx)));
+        // A long summary is pointed out beside the button.
+        cx.simulate_input(&"x".repeat(51));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("summary-hint").is_some());
+        keys(cx, &cmd("a"));
         cx.simulate_input("Second commit");
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("summary-hint").is_none());
         keys(cx, "enter enter");
         cx.simulate_input("With details.");
         keys(cx, &cmd("enter"));
@@ -4895,6 +4902,26 @@ mod tests {
         assert!(error.as_ref().is_some_and(|error| error.starts_with("New tag: ") && error.contains("already exists")), "{error:?}");
         press_on("dismiss", MouseButton::Left, cx);
         assert!(view.read_with(cx, |view, cx| view.commit_menu.read(cx).error().is_none()));
+
+        // With a message, an annotated tag; Tab goes to the message and back.
+        choose(view, "second", "New tag here…", cx);
+        keys(cx, "enter");
+        cx.simulate_input("v1");
+        keys(cx, "tab");
+        cx.simulate_input("First release");
+        keys(cx, "shift-tab");
+        cx.simulate_input(".0");
+        keys(cx, "enter");
+        assert_eq!(at("v1.0"), "second");
+        assert_eq!(git(&repo, &["cat-file", "-t", "v1.0"]).trim(), "tag");
+        assert_eq!(git(&repo, &["tag", "-l", "--format=%(contents:subject)", "v1.0"]).trim(), "First release");
+        assert_eq!(git(&repo, &["cat-file", "-t", "v2"]).trim(), "commit", "without one, lightweight");
+        // The message is not kept for the next tag.
+        choose(view, "third", "New tag here…", cx);
+        keys(cx, "enter");
+        cx.simulate_input("v3");
+        keys(cx, "enter");
+        assert_eq!(git(&repo, &["cat-file", "-t", "v3"]).trim(), "commit");
     }
 
     #[gpui::test]

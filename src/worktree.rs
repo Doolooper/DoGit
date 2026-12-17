@@ -353,6 +353,20 @@ pub fn commit(repo: &Path, message: &str) -> Result<String> {
     Ok(last_commit(repo).unwrap_or(out))
 }
 
+/// Advice on a commit message's summary (its first line), as it is typed:
+/// the text, and whether it is a warning. 50 characters read best; past 72
+/// git's tools cut it. A second line that is not empty joins the summary.
+pub fn summary_hint(message: &str) -> Option<(String, bool)> {
+    let mut lines = message.trim_start_matches(['\n', '\r']).lines();
+    let length = lines.next()?.trim_end().chars().count();
+    match length {
+        73.. => Some((format!("Summary: {length} characters; keep it to 72, 50 reads best"), true)),
+        51.. => Some((format!("Summary: {length} characters; 50 reads best"), false)),
+        _ if lines.next().is_some_and(|line| !line.trim().is_empty()) => Some(("Leave the second line empty: else it joins the summary".into(), true)),
+        _ => None,
+    }
+}
+
 /// Put what is staged into the last commit, with `message` as its message.
 /// Only if that is `head` still: it may have moved since the message was read.
 pub fn amend(repo: &Path, head: &str, message: &str) -> Result<String> {
@@ -483,6 +497,17 @@ fn read_worktree(workdir: &Path, path: &str) -> Result<Option<Vec<u8>>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hints_at_a_long_summary() {
+        assert_eq!(summary_hint(""), None);
+        assert_eq!(summary_hint(&"a".repeat(50)), None);
+        assert_eq!(summary_hint(&format!("{}\n\nlonger details {}", "a".repeat(50), "b".repeat(100))), None, "only the first line");
+        assert_eq!(summary_hint(&"é".repeat(51)), Some(("Summary: 51 characters; 50 reads best".into(), false)), "characters, not bytes");
+        assert_eq!(summary_hint(&format!("\n\n{}", "a".repeat(73))), Some(("Summary: 73 characters; keep it to 72, 50 reads best".into(), true)));
+        assert!(summary_hint("Fix it\nand more").is_some_and(|(_, warn)| warn));
+        assert_eq!(summary_hint("Fix it\n  \nDetails"), None);
+    }
 
     #[test]
     fn says_the_state_of_the_working_copy() {

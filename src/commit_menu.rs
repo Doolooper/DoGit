@@ -5,13 +5,13 @@
 use std::sync::Arc;
 
 use gix::ObjectId;
-use gpui::{ClickEvent, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, MouseDownEvent, MouseMoveEvent, Pixels, Point, Task, Window, div, prelude::*};
+use gpui::{ClickEvent, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable, MouseDownEvent, MouseMoveEvent, Pixels, Point, Task, Window, div, prelude::*};
 
 use crate::changes::Changes;
 use crate::commit_ops::{self, CommitOp, ResetMode, check_name};
 use crate::field::{Changed, Field};
 use crate::git::{self, RepoData};
-use crate::keys::{Cancel, Confirm, Down, Up};
+use crate::keys::{Cancel, Confirm, Down, NextList, Up};
 use crate::parts;
 use crate::theme::{Theme, color};
 
@@ -117,7 +117,8 @@ impl Target {
 enum Open {
     /// `at` is the place in `Act::MENU` the arrow keys are on.
     Menu { at: usize, position: Point<Pixels> },
-    /// The name is in `CommitMenu::name`. `checkout` is for a branch.
+    /// The name is in `CommitMenu::name`, a tag's message in `message`.
+    /// `checkout` is for a branch.
     Name { tag: bool, checkout: bool },
     Ask { op: CommitOp, text: String },
 }
@@ -127,6 +128,8 @@ pub struct CommitMenu {
     /// `None` while nothing is open.
     open: Option<(Target, Open)>,
     name: Entity<Field>,
+    /// A tag's message: with one, the tag is annotated.
+    message: Entity<Field>,
     /// What the running command is doing.
     running: Option<String>,
     /// The last command's result, shown until dismissed: what it did, or its
@@ -143,7 +146,8 @@ impl CommitMenu {
         let name = cx.new(|cx| Field::new("Name", false, cx));
         // Whether the name will do is said as it is typed.
         cx.subscribe(&name, |_, _, _: &Changed, cx| cx.notify()).detach();
-        Self { focus: cx.focus_handle(), open: None, name, running: None, result: None, job: Task::ready(()) }
+        let message = cx.new(|cx| Field::new("Message (optional): makes it an annotated tag", false, cx));
+        Self { focus: cx.focus_handle(), open: None, name, message, running: None, result: None, job: Task::ready(()) }
     }
 
     pub fn is_open(&self) -> bool {
@@ -230,12 +234,21 @@ impl CommitMenu {
             Open::Name { tag, checkout } => {
                 let name = self.name.read(cx).text().trim().to_string();
                 if check_name(&name).is_ok() {
-                    let op = if *tag { CommitOp::NewTag { name } } else { CommitOp::NewBranch { name, checkout: *checkout } };
+                    let message = self.message.read(cx).text().to_string();
+                    let op = if *tag { CommitOp::NewTag { name, message } } else { CommitOp::NewBranch { name, checkout: *checkout } };
                     self.run(op, target, cx);
                 }
             }
             Open::Ask { op, .. } => self.run(op.clone(), target, cx),
         }
+    }
+
+    /// From the tag's name to its message, or back.
+    fn other_field(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let to = if self.name.focus_handle(cx).is_focused(window) { &self.message } else { &self.name };
+        // Its text stays as it was, not selected.
+        to.focus_handle(cx).focus(window, cx);
+        cx.notify();
     }
 
     fn pick(&mut self, act: Act, target: Target, window: &mut Window, cx: &mut Context<Self>) {
@@ -252,6 +265,7 @@ impl CommitMenu {
             }
             Act::NewBranch | Act::NewTag => {
                 self.open = Some((target, Open::Name { tag: act == Act::NewTag, checkout: true }));
+                self.message.update(cx, |message, cx| message.clear(cx));
                 self.name.update(cx, |name, cx| {
                     name.clear(cx);
                     name.take_focus(window, cx);
@@ -357,6 +371,8 @@ impl CommitMenu {
                     .child(parts::cut("at", format!("At {} {}", target.short(), target.repo.commits[target.commit].summary)).text_color(color(theme.weak)))
                     .child(self.name.clone())
                     .child(div().text_color(color(theme.palette.modified)).child(shown))
+                    // Tab goes between the two fields.
+                    .when(*tag, |el| el.key_context("TwoFields").on_action(cx.listener(|this, _: &NextList, window, cx| this.other_field(window, cx))).child(self.message.clone()))
                     .when(!tag, |el| el.child(div().child(choice(0, "Create and check it out", true, cx)).child(choice(1, "Only create it", false, cx))));
                 (if *tag { "New tag" } else { "New branch" }, "Create", body, problem.is_none())
             }

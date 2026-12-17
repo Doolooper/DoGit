@@ -75,9 +75,6 @@ the Windows installer (step 27).
 
 ### 5. Branches, tags and commits
 
-- **Annotated tags**: a message field when making a tag.
-- **Length of the summary**: a hint in the commit box when the first line
-  gets long.
 - **Skip** a step of a stopped rebase or cherry-pick (`--skip`), beside
   Continue and Abort.
 

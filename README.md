@@ -19,8 +19,9 @@ as they do on the command line.
   repositories with hundreds of thousands of commits scroll smoothly;
   "Current branch only" view (⇧⌘B / Ctrl+Shift+B); commit details with the changed files as a
   folder tree, and a diff for each file. Right-click a commit to copy its
-  hash or message, check it out, put a branch or tag on it, cherry-pick or
-  revert it, or reset the current branch to it.
+  hash or message, check it out, put a branch or tag on it (a tag with a
+  message is an annotated one), cherry-pick or revert it, or reset the
+  current branch to it.
 - **Search** (⌘F / Ctrl+F): filters the history as you type, by summary,
   author, hash, branch or tag, with the matches highlighted. A word that is
   nowhere is looked for by its letters: "tlbr" finds "toolbar". Enter and
@@ -48,7 +49,9 @@ as they do on the command line.
 - **Changes**: unstaged and staged files as folder trees, with a line
   between them that can be dragged; stage or unstage
   a file, a folder or everything, or single hunks and lines of the diff;
-  commit with a summary and details, or amend the last commit. Discard the
+  commit with a summary and details (a summary over 50 characters, or a
+  second line that is not empty, is pointed out beside the Commit button),
+  or amend the last commit. Discard the
   changes of a file, a folder, a hunk, some lines or everything that is not
   staged, after a question.
 - **Conflicts**: when a merge, pull, cherry-pick, revert or rebase stops on
