@@ -9,10 +9,12 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 
 use anyhow::{Context, Result, bail};
+use gix::ObjectId;
 use gix::bstr::ByteSlice;
 
 use crate::conflicts::{self, ConflictKind, Operation};
-use crate::diff::{self, ChangeKind, FileDiff};
+use crate::diff::{self, ChangeKind, FileDiff, Lines, small_blob};
+use crate::stop::Stop;
 
 #[derive(Clone, Debug, Default)]
 pub struct WorkingStatus {
@@ -381,6 +383,31 @@ pub fn entry_diff(repo: &gix::Repository, entry: &StatusEntry, staged: bool) -> 
     Ok(diff::diff_file(&entry.path, &sides.old, &sides.new))
 }
 
+/// How many lines each entry adds and removes, staged (`true`) or not, as
+/// `entry_diff` has it; `None` for conflicts and what is not text.
+pub fn count_lines(handle: &gix::ThreadSafeRepository, entries: &[(StatusEntry, bool)], stop: &Stop) -> Result<Vec<Option<Lines>>> {
+    // Read once, not for every file.
+    let index = handle.to_thread_local().open_index()?;
+    Ok(diff::count_lines(handle, entries, stop, |repo, (entry, staged)| entry_lines(repo, &index, entry, *staged)))
+}
+
+fn entry_lines(repo: &gix::Repository, index: &gix::index::File, entry: &StatusEntry, staged: bool) -> Option<Lines> {
+    if entry.conflict.is_some() || entry.nested {
+        return None;
+    }
+    if staged {
+        let old = head_id(repo, entry.orig_path.as_deref().unwrap_or(&entry.path)).ok()?;
+        return diff::lines_between(&small_blob(repo, old)?, &small_blob(repo, index_id(index, &entry.path))?);
+    }
+    let file = repo.workdir()?.join(&entry.path);
+    if std::fs::metadata(&file).is_ok_and(|data| !data.is_file() || data.len() > diff::MAX_DIFF_BYTES as u64) {
+        return None;
+    }
+    let old = if entry.untracked { None } else { index_id(index, &entry.path) };
+    let sides = without_crlf(small_blob(repo, old)?, read_worktree(repo.workdir()?, &entry.path).ok()?.unwrap_or_default());
+    diff::lines_between(&sides.old, &sides.new)
+}
+
 /// The two texts whose diff is shown.
 pub struct Sides {
     pub old: Vec<u8>,
@@ -412,22 +439,26 @@ fn without_crlf(old: Vec<u8>, new: Vec<u8>) -> Sides {
 }
 
 fn head_blob(repo: &gix::Repository, path: &str) -> Result<Option<Vec<u8>>> {
+    head_id(repo, path)?.map(|id| Ok(repo.find_blob(id)?.detach().data)).transpose()
+}
+
+fn head_id(repo: &gix::Repository, path: &str) -> Result<Option<ObjectId>> {
     let Ok(tree) = repo.head_tree() else {
         // No commits yet.
         return Ok(None);
     };
     match tree.lookup_entry_by_path(path)? {
-        Some(entry) if entry.mode().is_blob_or_symlink() => Ok(Some(repo.find_blob(entry.object_id())?.detach().data)),
+        Some(entry) if entry.mode().is_blob_or_symlink() => Ok(Some(entry.object_id())),
         _ => Ok(None),
     }
 }
 
 fn index_blob(repo: &gix::Repository, path: &str) -> Result<Option<Vec<u8>>> {
-    let index = repo.open_index()?;
-    match index.entry_by_path(path.as_bytes().as_bstr()) {
-        Some(entry) if !entry.mode.is_submodule() => Ok(Some(repo.find_blob(entry.id)?.detach().data)),
-        _ => Ok(None),
-    }
+    index_id(&repo.open_index()?, path).map(|id| Ok(repo.find_blob(id)?.detach().data)).transpose()
+}
+
+fn index_id(index: &gix::index::File, path: &str) -> Option<ObjectId> {
+    index.entry_by_path(path.as_bytes().as_bstr()).filter(|entry| !entry.mode.is_submodule()).map(|entry| entry.id)
 }
 
 fn read_worktree(workdir: &Path, path: &str) -> Result<Option<Vec<u8>>> {

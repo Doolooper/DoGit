@@ -5,7 +5,7 @@
 mod lines;
 mod resolve;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -15,7 +15,7 @@ use gpui::{
     ScrollStrategy, Task, UniformListScrollHandle, Window, div, prelude::*, relative, uniform_list,
 };
 
-use crate::diff::ChangeKind;
+use crate::diff::{ChangeKind, Lines};
 use crate::diff_view;
 use crate::discard;
 use crate::field::{Changed, Field};
@@ -29,10 +29,15 @@ use crate::nav::{self, TreeMove};
 use crate::partial::Pick;
 use crate::parts;
 use crate::shortcuts::Action;
+use crate::stop::Stop;
 use crate::theme::{Theme, color};
 use crate::worktree::{self, StatusEntry, WorkingStatus};
 
 const ROW: f32 = 22.0;
+
+/// With more changed files than this their lines are not counted: they are
+/// all read for it, each time something changes.
+const MAX_COUNTED: usize = 5_000;
 
 /// HEAD moved, so the history must be read again.
 pub struct Committed;
@@ -123,6 +128,8 @@ pub struct Changes {
     focus: FocusHandle,
     status: Option<WorkingStatus>,
     lists: [List; 3],
+    /// How many lines each file adds and removes, as last counted.
+    lines: HashMap<(Side, String), Lines>,
     collapsed: HashSet<(Side, String)>,
     cursor: Option<(Side, Place)>,
     /// The file whose diff is shown: the cursor's, or the last it was on.
@@ -155,6 +162,7 @@ pub struct Changes {
     /// Replacing one drops the older answer.
     reading: Task<()>,
     diffing: Task<()>,
+    counting: Task<()>,
     /// Reads the message to amend.
     recalling: Task<()>,
 }
@@ -183,6 +191,7 @@ impl Changes {
             focus: cx.focus_handle(),
             status: None,
             lists: Default::default(),
+            lines: HashMap::new(),
             collapsed: HashSet::new(),
             cursor: None,
             shown: None,
@@ -206,6 +215,7 @@ impl Changes {
             back_to_lines: false,
             reading: Task::ready(()),
             diffing: Task::ready(()),
+            counting: Task::ready(()),
             recalling: Task::ready(()),
         };
         this.refresh(cx);
@@ -292,6 +302,34 @@ impl Changes {
             self.diff_scroll.scroll_to_item_strict(0, ScrollStrategy::Top);
         }
         self.read_diff(cx);
+        self.count_lines(cx);
+    }
+
+    /// Count the lines of every file; the last counts stay until then.
+    fn count_lines(&mut self, cx: &mut Context<Self>) {
+        let of = |side: Side| self.list(side).entries.iter().map(move |entry| (entry.clone(), side == Side::Staged));
+        let entries: Vec<_> = of(Side::Unstaged).chain(of(Side::Staged)).collect();
+        if entries.is_empty() || entries.len() > MAX_COUNTED {
+            self.lines.clear();
+            self.counting = Task::ready(());
+            return;
+        }
+        let (handle, stop) = (self.handle.clone(), Stop::default());
+        let on_drop = stop.on_drop();
+        let job = cx.background_spawn(async move {
+            let lines = worktree::count_lines(&handle, &entries, &stop).unwrap_or_default();
+            let side = |staged| if staged { Side::Staged } else { Side::Unstaged };
+            entries.into_iter().zip(lines).filter_map(|((entry, staged), lines)| Some(((side(staged), entry.path), lines?))).collect()
+        });
+        self.counting = cx.spawn(async move |this, cx| {
+            let _on_drop = on_drop;
+            let lines = job.await;
+            this.update(cx, |this, cx| {
+                this.lines = lines;
+                cx.notify();
+            })
+            .ok();
+        });
     }
 
     /// Lay out the folder trees again. The conflicts are a plain list.
@@ -667,6 +705,10 @@ impl Changes {
         let on_cursor = self.cursor.as_ref().is_some_and(|(at, here)| *at == side && *here == place);
         let sign = if side == Side::Staged { "−" } else { "+" };
         let (hover, weak) = (color(theme.hover), color(theme.weak));
+        let lines = match &place {
+            Place::File(path) => self.lines.get(&(side, path.clone())).copied(),
+            Place::Folder(_) => None,
+        };
         let label = match &list.rows[row] {
             TreeRow::Folder { name, depth, expanded, files, .. } => parts::folder_label(*depth, *expanded, name, files.len(), theme),
             TreeRow::File { index, depth, name } => {
@@ -722,6 +764,7 @@ impl Changes {
                 .map(|el| if on_cursor { el.bg(color(theme.selection)) } else { el.hover(move |el| el.bg(hover)) })
                 .child(stage)
                 .child(label)
+                .when(lines.is_some(), |el| el.child(parts::line_counts(lines, theme).pl_1()))
                 .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                     this.focus.focus(window, cx);
                     if let Place::Folder(key) = &place {
@@ -868,6 +911,11 @@ pub mod tests {
     use super::*;
 
     impl Changes {
+        /// The file's counted lines, added and removed.
+        pub fn counted(&self, side: Side, path: &str) -> Option<(u32, u32)> {
+            self.lines.get(&(side, path.to_string())).map(|lines| (lines.added, lines.removed))
+        }
+
         /// The paths in a list, for the window's tests.
         pub fn paths(&self, side: Side) -> Vec<&str> {
             self.list(side).entries.iter().map(|e| e.path.as_str()).collect()

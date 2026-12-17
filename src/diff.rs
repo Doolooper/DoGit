@@ -3,18 +3,24 @@
 //! Like `git.rs` and `graph.rs`, this module has no UI code: it produces plain
 //! data (`FileChange`, `FileDiff`) for the views to draw.
 
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
 use anyhow::{Context, Result};
 use gix::ObjectId;
 use gix::bstr::ByteSlice;
 use gix::diff::blob::{Algorithm, Diff, InternedInput, sources::byte_lines};
 use gix::object::tree::diff::ChangeDetached;
 
+use crate::git;
 use crate::highlight::{self, Language, State};
+use crate::stop::Stop;
+use crate::words::{self, Places};
 
 /// Lines of unchanged text shown around each change, like `git diff`.
 pub const CONTEXT_LINES: u32 = 3;
 /// Files larger than this are not diffed.
-const MAX_DIFF_BYTES: usize = 20 * 1024 * 1024;
+pub const MAX_DIFF_BYTES: usize = 20 * 1024 * 1024;
 /// Git treats a file as binary when it has a NUL byte in its first 8000 bytes.
 const BINARY_PROBE_BYTES: usize = 8000;
 const TAB: &str = "    ";
@@ -86,6 +92,15 @@ pub struct FileDiff {
     pub note: Option<String>,
     /// The file's language, when it is highlighted.
     pub lang: Option<&'static Language>,
+    /// The changed words of the lines that have some, by their index.
+    pub words: HashMap<usize, Places>,
+}
+
+/// How many lines a change adds and removes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Lines {
+    pub added: u32,
+    pub removed: u32,
 }
 
 impl FileDiff {
@@ -216,10 +231,62 @@ pub fn file_diff(repo: &gix::Repository, change: &FileChange) -> Result<FileDiff
     Ok(diff_file(&change.path, &old, &new))
 }
 
-/// `diff_bytes`, highlighted as code of `path`'s language.
+/// The lines of each of `items`, in their order, counted on all cores by
+/// `count`; `None` for what has none, as a binary file. Empty once stopped.
+pub fn count_lines<T: Sync>(handle: &gix::ThreadSafeRepository, items: &[T], stop: &Stop, count: impl Fn(&gix::Repository, &T) -> Option<Lines> + Sync) -> Vec<Option<Lines>> {
+    let next = AtomicUsize::new(0);
+    let work = || {
+        let repo = handle.to_thread_local();
+        let mut lines = Vec::new();
+        while !stop.is_set() {
+            let i = next.fetch_add(1, Ordering::Relaxed);
+            let Some(item) = items.get(i) else { break };
+            lines.push((i, count(&repo, item)));
+        }
+        lines
+    };
+    let mut lines = vec![None; items.len()];
+    std::thread::scope(|scope| {
+        let workers: Vec<_> = (0..git::threads().min(items.len())).map(|_| scope.spawn(work)).collect();
+        for (i, count) in workers.into_iter().flat_map(|worker| worker.join().expect("a counting thread panicked")) {
+            lines[i] = count;
+        }
+    });
+    if stop.is_set() { Vec::new() } else { lines }
+}
+
+/// For `count_lines`: the same numbers as the file's diff has.
+pub fn file_lines(repo: &gix::Repository, change: &FileChange) -> Option<Lines> {
+    if change.is_submodule {
+        return None;
+    }
+    lines_between(&small_blob(repo, change.old_id)?, &small_blob(repo, change.new_id)?)
+}
+
+/// A file to count lines in; `None` if it is too large, which is found out
+/// before it is read, as many are read at once.
+pub fn small_blob(repo: &gix::Repository, id: Option<ObjectId>) -> Option<Vec<u8>> {
+    let Some(id) = id else { return Some(Vec::new()) };
+    let small = repo.find_header(id).ok()?.size() <= MAX_DIFF_BYTES as u64;
+    small.then(|| repo.find_blob(id).ok().map(|blob| blob.detach().data))?
+}
+
+/// How many lines differ, if they are shown as text and some do.
+pub fn lines_between(old: &[u8], new: &[u8]) -> Option<Lines> {
+    if old.len().max(new.len()) > MAX_DIFF_BYTES || is_binary(old) || is_binary(new) || old == new {
+        return None;
+    }
+    let input = InternedInput::new(byte_lines(old), byte_lines(new));
+    let diff = Diff::compute(Algorithm::Histogram, &input);
+    Some(Lines { added: diff.count_additions(), removed: diff.count_removals() })
+}
+
+/// `diff_bytes`, highlighted as code of `path`'s language, with the changed
+/// words of its lines.
 pub fn diff_file(path: &str, old: &[u8], new: &[u8]) -> FileDiff {
     let mut diff = diff_bytes(old, new);
     diff.highlight(path, old, new);
+    diff.words = words::changed(&diff.lines);
     diff
 }
 
@@ -383,6 +450,43 @@ mod tests {
         let new = old.replace("\n3\n", "\nthree\n").replace("\n27\n", "\ntwenty-seven\n");
         let diff = diff_bytes(old.as_bytes(), new.as_bytes());
         assert_eq!(diff.lines.iter().filter(|l| l.kind == LineKind::Hunk).count(), 2);
+    }
+
+    #[test]
+    fn counts_the_lines_of_every_file_as_its_diff_does() {
+        use crate::worktree::tests_support::{git, temp_repo};
+        let (_tmp, dir) = temp_repo();
+        let write = |name: &str, text: &[u8]| std::fs::write(dir.join(name), text).unwrap();
+        for name in ["changed", "gone", "old-name"] {
+            write(name, format!("{name}\none\ntwo\nthree\nfour\n").as_bytes());
+        }
+        git(&dir, &["add", "."]);
+        git(&dir, &["commit", "-q", "-m", "first"]);
+        write("changed", b"changed\none\n2\nthree\nfour\nfive\n");
+        std::fs::remove_file(dir.join("gone")).unwrap();
+        git(&dir, &["mv", "old-name", "same-text"]);
+        write("new", b"a\nb");
+        write("picture", b"\0\x01\n");
+        git(&dir, &["add", "-A"]);
+        git(&dir, &["commit", "-q", "-m", "second"]);
+
+        let handle = gix::open(&dir).unwrap().into_sync();
+        let repo = handle.to_thread_local();
+        let files = commit_changes(&repo, repo.head_id().unwrap().detach()).unwrap();
+        let count = |stop: &Stop| count_lines(&handle, &files, stop, file_lines);
+        let lines = count(&Stop::default());
+        let of = |name: &str| files.iter().position(|file| file.path == name).and_then(|i| lines[i]).map(|lines| (lines.added, lines.removed));
+        assert_eq!((files.len(), lines.len()), (5, 5));
+        assert_eq!((of("changed"), of("gone"), of("new")), (Some((2, 1)), Some((0, 5)), Some((2, 0))));
+        assert_eq!((of("same-text"), of("picture")), (None, None));
+        for (file, lines) in files.iter().zip(&lines) {
+            let diff = file_diff(&repo, file).unwrap();
+            let shown = diff.note.is_none().then_some(Lines { added: diff.additions, removed: diff.deletions });
+            assert_eq!(*lines, shown, "{}", file.path);
+        }
+        let stopped = Stop::default();
+        stopped.set();
+        assert!(count(&stopped).is_empty());
     }
 
     #[test]

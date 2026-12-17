@@ -8,7 +8,7 @@
 use crate::diff::ChangeKind;
 use crate::highlight::Token;
 
-/// Colours are `0xrrggbb`, but those of the diff rows `0xrrggbbaa`, until
+/// Colours are `0xrrggbb`, but those of the diff rows and words `0xrrggbbaa`, until
 /// `theme.rs` makes them GPUI's.
 #[derive(Clone)]
 pub struct Palette<C = u32> {
@@ -21,6 +21,9 @@ pub struct Palette<C = u32> {
     pub diff_added_bg: C,
     pub diff_removed_bg: C,
     pub diff_hunk_bg: C,
+    /// Painted over the two above, behind the words that changed.
+    pub diff_added_word: C,
+    pub diff_removed_word: C,
     /// Filled badge of the checked-out branch; its text is white.
     pub badge_current: C,
     /// Outline of local-branch badges.
@@ -68,6 +71,8 @@ pub const DARK: Palette = Palette {
     diff_added_bg: 0x2ea0432d,
     diff_removed_bg: 0xf851492d,
     diff_hunk_bg: 0x388bfd1e,
+    diff_added_word: 0x2ea04338,
+    diff_removed_word: 0xf8514938,
     badge_current: 0x2f6fd6,
     badge_local: 0x3fb950,
     badge_tag: 0xd29922,
@@ -84,6 +89,8 @@ pub const LIGHT: Palette = Palette {
     diff_added_bg: 0xdafbe1ff,
     diff_removed_bg: 0xffebe9ff,
     diff_hunk_bg: 0xddf4ffff,
+    diff_added_word: 0x2da44e38,
+    diff_removed_word: 0xff6a6938,
     badge_current: 0x2f6fd6,
     badge_local: 0x1a7f37,
     badge_tag: 0x9a6700,
@@ -100,6 +107,8 @@ pub const PAPER: Palette = Palette {
     diff_added_bg: 0xe3ebccff,
     diff_removed_bg: 0xf5dcd3ff,
     diff_hunk_bg: 0xdfe5ecff,
+    diff_added_word: 0x5f9a2a38,
+    diff_removed_word: 0xe0653f38,
     badge_current: 0x8f5a1e,
     badge_local: 0x2f6b14,
     badge_tag: 0x865a00,
@@ -116,6 +125,8 @@ pub const DIM: Palette = Palette {
     diff_added_bg: 0x57ab5a20,
     diff_removed_bg: 0xe5534b20,
     diff_hunk_bg: 0x4184e41a,
+    diff_added_word: 0x57ab5a2e,
+    diff_removed_word: 0xe5534b38,
     badge_current: 0x316dca,
     badge_local: 0x57ab5a,
     badge_tag: 0xc69026,
@@ -191,6 +202,16 @@ pub(crate) mod tests {
             least("text on a diff row", text, row, diff_text);
             for code in palette.code {
                 least("code on a diff row", code, row, diff_text);
+            }
+        }
+        // Enough to be seen, and less for coloured code there: it is a few words.
+        for (word, row) in [(palette.diff_added_word, palette.diff_added_bg), (palette.diff_removed_word, palette.diff_removed_bg)] {
+            let row = over(row, bg);
+            let word = over(word, row);
+            least("a changed word", word, row, 1.2);
+            least("text of a changed word", text, word, 4.5);
+            for code in palette.code {
+                least("code of a changed word", code, word, 3.2);
             }
         }
         for code in palette.code {

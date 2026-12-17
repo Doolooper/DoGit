@@ -515,13 +515,28 @@ mod tests {
         let mut slowest = (std::time::Duration::ZERO, String::new());
         // The app diffs one file when it is selected: the slowest of those.
         let mut slowest_file = (std::time::Duration::ZERO, String::new());
+        let mut slowest_count = (std::time::Duration::ZERO, String::new());
+        let mut slowest_words = (std::time::Duration::ZERO, String::new());
         for c in repo.commits.iter().take(50) {
             let start = std::time::Instant::now();
             let files = crate::diff::commit_changes(&handle, c.id).unwrap();
+            let one = std::time::Instant::now();
+            std::hint::black_box(crate::diff::count_lines(&repo.handle, &files, &Default::default(), crate::diff::file_lines));
+            if one.elapsed() > slowest_count.0 {
+                slowest_count = (one.elapsed(), format!("{} files", files.len()));
+            }
+            let start = start + one.elapsed();
             let mut lines = 0;
             for f in &files {
                 let one = std::time::Instant::now();
-                lines += crate::diff::file_diff(&handle, f).unwrap().lines.len();
+                let diff = crate::diff::file_diff(&handle, f).unwrap();
+                lines += diff.lines.len();
+                let words = std::time::Instant::now();
+                std::hint::black_box(crate::words::changed(&diff.lines));
+                if words.elapsed() > slowest_words.0 {
+                    slowest_words = (words.elapsed(), format!("{} ({} lines, {} marked)", f.path, diff.lines.len(), diff.words.len()));
+                }
+                let one = one + words.elapsed();
                 if one.elapsed() > slowest_file.0 {
                     slowest_file = (one.elapsed(), f.path.clone());
                 }
@@ -533,6 +548,8 @@ mod tests {
         }
         println!("  slowest full diff of the newest 50 commits: {:?} for {}", slowest.0, slowest.1);
         println!("  slowest single file of those: {:?} for {}", slowest_file.0, slowest_file.1);
+        println!("  slowest count of a commit's lines: {:?} for {}", slowest_count.0, slowest_count.1);
+        println!("  slowest changed words of a file: {:?} for {}", slowest_words.0, slowest_words.1);
 
         let start = std::time::Instant::now();
         let again = super::reload(&repo).unwrap();
@@ -546,7 +563,11 @@ mod tests {
         // and the merge tool (step 19).
         let start = std::time::Instant::now();
         let status = crate::worktree::status(&repo.path);
-        println!("  status: {:?} ({} entries)", start.elapsed(), status.map_or(0, |s| s.entries.len()));
+        println!("  status: {:?} ({} entries)", start.elapsed(), status.as_ref().map_or(0, |s| s.entries.len()));
+        let entries: Vec<_> = status.iter().flat_map(|status| status.unstaged().map(|e| (e.clone(), false)).chain(status.staged().map(|e| (e.clone(), true)))).collect();
+        let start = std::time::Instant::now();
+        let counted = crate::worktree::count_lines(&repo.handle, &entries, &Default::default()).map_or(0, |lines| lines.iter().flatten().count());
+        println!("  counting the lines of those: {:?} ({counted} counted)", start.elapsed());
         // The Stashes mode's list (step 18).
         let start = std::time::Instant::now();
         let stashes = crate::stash::list(&handle).map_or(0, |s| s.len());

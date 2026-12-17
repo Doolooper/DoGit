@@ -11,6 +11,7 @@ use gpui::{
 };
 
 use crate::badges::{Badge, RowBadges};
+use crate::diff::Lines;
 use crate::git::RefKind;
 use crate::graph::{GraphRow, Y};
 use crate::highlight::{self, Language, State};
@@ -100,20 +101,18 @@ fn one_badge(badge: &Badge, theme: &Theme) -> Div {
         .when(badge.synced_with.is_some(), |el| el.child(div().ml_1().text_color(prefix).child("✓")))
 }
 
-/// `text` in its highlighting colours, with the places in `found` standing
-/// out, one of them (`true`) more than the others.
-pub fn code_line(text: &str, lang: Option<&Language>, state: State, found: &[(Range<usize>, bool)], theme: &Theme) -> StyledText {
+/// `text` in its highlighting colours, with the places in `changed` on their
+/// colour, and over it those in `found` standing out, one of them (`true`)
+/// more than the others.
+pub fn code_line(text: &str, lang: Option<&Language>, state: State, changed: (&[Range<usize>], Hsla), found: &[(Range<usize>, bool)], theme: &Theme) -> StyledText {
     let spans = lang.map(|lang| highlight::line(lang, text, state).0).unwrap_or_default();
     let styles = spans.into_iter().map(|(range, token)| (range, Hsla::into(theme.token(token))));
     let text = StyledText::new(SharedString::from(text.to_owned()));
-    if found.is_empty() {
-        return text.with_highlights(styles);
-    }
-    let mark = |&(ref range, at): &(Range<usize>, bool)| {
-        let background = color(theme.palette.modified).opacity(if at { 0.6 } else { 0.25 });
-        (range.clone(), HighlightStyle { background_color: Some(background), ..Default::default() })
-    };
-    text.with_highlights(gpui::combine_highlights(styles, found.iter().map(mark)))
+    let on = |range: &Range<usize>, background: Hsla| (range.clone(), HighlightStyle { background_color: Some(background), ..Default::default() });
+    let (changed, hue) = changed;
+    let changed = changed.iter().map(|range| on(range, hue));
+    let found = found.iter().map(|(range, at)| on(range, color(theme.palette.modified).opacity(if *at { 0.6 } else { 0.25 })));
+    text.with_highlights(gpui::combine_highlights(gpui::combine_highlights(styles, changed), found))
 }
 
 /// `text` with the characters at the byte offsets in `marks` standing out.
@@ -236,6 +235,19 @@ pub fn tree_label(depth: usize, mark: &'static str, mark_color: Hsla, name: Stri
         .gap_1()
         .child(div().ml(pt(depth as f32 * 14.0)).w(pt(14.0)).flex_shrink_0().text_center().text_color(mark_color).child(mark))
         .child(cut("name", name).flex_1())
+}
+
+/// How many lines a file's change adds and removes, at the end of its row.
+pub fn line_counts(lines: Option<Lines>, theme: &Theme) -> Div {
+    let count = |sign: char, n: u32, hue: u32| (n > 0).then(|| div().text_color(color(hue)).child(format!("{sign}{n}")));
+    let lines = lines.unwrap_or(Lines { added: 0, removed: 0 });
+    div()
+        .flex()
+        .flex_shrink_0()
+        .gap_1()
+        .text_size(pt(12.0))
+        .children(count('+', lines.added, theme.palette.added))
+        .children(count('−', lines.removed, theme.palette.deleted))
 }
 
 pub fn folder_label(depth: usize, open: bool, name: &str, files: usize, theme: &Theme) -> Div {

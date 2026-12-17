@@ -6,7 +6,6 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
@@ -47,6 +46,7 @@ use crate::settings::{self, Settings, SettingsEvent};
 use crate::shortcut_list::{Closed, ShortcutList};
 use crate::shortcuts::{self, Action};
 use crate::stashes::Stashes;
+use crate::stop::Stop;
 use crate::theme::{Theme, color};
 use crate::title_bar;
 use crate::tray::{Tray, TrayCommand};
@@ -112,16 +112,6 @@ impl Found {
         let mut commits: Vec<usize> = self.view.commits.iter().filter_map(|&i| new.index_of.get(&old.commits[i].id).copied()).collect();
         commits.sort_unstable();
         Self::new(self.query, commits)
-    }
-}
-
-/// Tells a search on other threads that nobody waits for it any more.
-#[derive(Default)]
-struct StopOnDrop(Arc<AtomicBool>);
-
-impl Drop for StopOnDrop {
-    fn drop(&mut self) {
-        self.0.store(true, Ordering::Relaxed);
     }
 }
 
@@ -292,6 +282,8 @@ pub struct DoGit {
     reading: Task<()>,
     tracing: Task<()>,
     blaming: Task<()>,
+    /// Counts the lines of the commit's files.
+    counting: Task<()>,
     searching: Option<Task<()>>,
     started: Instant,
     timings: bool,
@@ -438,6 +430,7 @@ impl DoGit {
             reading: Task::ready(()),
             tracing: Task::ready(()),
             blaming: Task::ready(()),
+            counting: Task::ready(()),
             searching: None,
             started,
             timings: std::env::var_os("DOGIT_TIMINGS").is_some(),
@@ -1040,6 +1033,7 @@ impl DoGit {
         self.details_scroll.set_offset(Point::default());
         self.files_scroll.scroll_to_item_strict(0, ScrollStrategy::Top);
         self.blaming = Task::ready(());
+        self.counting = Task::ready(());
         let job = cx.background_spawn(async move {
             let repo = handle.to_thread_local();
             (git::commit_text(&repo, id), diff::commit_changes(&repo, id))
@@ -1057,12 +1051,33 @@ impl DoGit {
                 {
                     let at = files.all().iter().position(is_it).unwrap_or(0);
                     this.select_file(at, cx);
+                    this.count_lines(cx);
                 }
                 cx.notify();
             })
             .ok();
         });
         cx.notify();
+    }
+
+    fn count_lines(&mut self, cx: &mut Context<Self>) {
+        let (State::Ready(loaded), Some(selected)) = (&self.state, &self.selected) else { return };
+        let Some(Ok(files)) = &selected.files else { return };
+        let stop = Stop::default();
+        let on_drop = stop.on_drop();
+        let count = files.count(loaded.repo.handle.clone(), stop);
+        let job = cx.background_spawn(async move { count() });
+        self.counting = cx.spawn(async move |this, cx| {
+            let _on_drop = on_drop;
+            let lines = job.await;
+            this.update(cx, |this, cx| {
+                if let Some(Ok(files)) = this.selected.as_mut().and_then(|selected| selected.files.as_mut()) {
+                    files.show_lines(lines);
+                    cx.notify();
+                }
+            })
+            .ok();
+        });
     }
 
     fn select_file(&mut self, index: usize, cx: &mut Context<Self>) {
@@ -1176,20 +1191,20 @@ impl DoGit {
         let rows = loaded.unsearched().map(|view| &view.commits[..]);
         if !self.search_messages && rows.map_or(loaded.repo.commits.len(), <[usize]>::len) <= search::INLINE_ROWS {
             let mut query = query;
-            let commits = query.run(&loaded.repo, rows, &AtomicBool::new(false));
+            let commits = query.run(&loaded.repo, rows, &Stop::default());
             self.show_found(query, commits, again, cx);
             return;
         }
         let (repo, mut query, rows) = (Arc::clone(&loaded.repo), query, rows.map(<[usize]>::to_vec));
-        let stop = StopOnDrop::default();
-        let stopped = Arc::clone(&stop.0);
+        let stop = Stop::default();
+        let on_drop = stop.on_drop();
         let job = cx.background_spawn(async move {
-            let commits = query.run(&repo, rows.as_deref(), &stopped);
+            let commits = query.run(&repo, rows.as_deref(), &stop);
             (query, commits)
         });
         self.searching = Some(cx.spawn(async move |this, cx| {
             // Typing on drops this task, and then the search stops too.
-            let _stop = stop;
+            let _on_drop = on_drop;
             let (query, commits) = job.await;
             this.update(cx, |this, cx| {
                 this.searching = None;
@@ -2298,6 +2313,49 @@ mod tests {
         assert!(!finding(view, cx) && view.read_with(cx, |view, _| view.search_open));
         keys(cx, "escape");
         assert!(!view.read_with(cx, |view, _| view.search_open));
+    }
+
+    #[gpui::test]
+    fn every_file_list_counts_lines(cx: &mut TestAppContext) {
+        let (_tmp, repo) = temp_repo();
+        let write = |name: &str, text: &str| std::fs::write(repo.join(name), text).unwrap();
+        write("a.txt", "one\ntwo\n");
+        write("b.txt", "one\ntwo\n");
+        git(&repo, &["add", "."]);
+        git(&repo, &["commit", "-q", "-m", "first"]);
+        write("a.txt", "one\n2\n3\n");
+        git(&repo, &["rm", "-q", "b.txt"]);
+        git(&repo, &["commit", "-q", "-am", "second"]);
+        let (view, cx) = &mut open(&repo, cx);
+        let counted = |cx: &mut VisualTestContext| view.read_with(cx, |view, _| view.selected.as_ref().unwrap().files.as_ref().unwrap().as_ref().unwrap().counted());
+        assert_eq!(counted(cx), ["a.txt +2 -1", "b.txt +0 -2"]);
+        keys(cx, "down");
+        assert_eq!(counted(cx), ["a.txt +2 -0", "b.txt +2 -0"]);
+
+        // The same file staged and changed again, and one git does not know.
+        write("a.txt", "one\n2\n3\n4\n");
+        git(&repo, &["add", "."]);
+        write("a.txt", "2\n3\n4\n");
+        write("new.txt", "a\nb\nc");
+        keys(cx, &cmd("2"));
+        keys(cx, "f5");
+        cx.run_until_parked();
+        let changes = view.read_with(cx, |view, _| view.changes.clone().unwrap());
+        let of = |side, path: &str, cx: &mut VisualTestContext| changes.read_with(cx, |changes, _| changes.counted(side, path));
+        assert_eq!((of(Side::Unstaged, "a.txt", cx), of(Side::Staged, "a.txt", cx)), (Some((0, 1)), Some((1, 0))));
+        assert_eq!(of(Side::Unstaged, "new.txt", cx), Some((3, 0)));
+        // Counted again when they are read again.
+        write("new.txt", "a\n");
+        git(&repo, &["add", "."]);
+        keys(cx, "f5");
+        cx.run_until_parked();
+        assert_eq!((of(Side::Unstaged, "new.txt", cx), of(Side::Staged, "new.txt", cx)), (None, Some((1, 0))));
+
+        git(&repo, &["stash", "-q"]);
+        keys(cx, &cmd("3"));
+        cx.run_until_parked();
+        let stashes = view.read_with(cx, |view, _| view.stashes.clone().unwrap());
+        assert_eq!(stashes.read_with(cx, |stashes, _| stashes.files().counted()), ["a.txt +1 -1", "new.txt +1 -0"], "against the commit it was made on");
     }
 
     #[gpui::test]

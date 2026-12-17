@@ -21,6 +21,7 @@ use crate::look::{self, pt};
 use crate::nav::{self, TreeCursor};
 use crate::parts::{self, EdgeAt};
 use crate::stash::{self, Include, Stash, StashOp};
+use crate::stop::Stop;
 use crate::theme::{Theme, color};
 use crate::{branches, diff_view, git};
 
@@ -85,6 +86,8 @@ pub struct Stashes {
     /// Replacing one drops the older answer.
     listing: Task<()>,
     reading: Task<()>,
+    /// Counts the lines of `files`.
+    counting: Task<()>,
 }
 
 /// The borders that can be dragged.
@@ -131,6 +134,7 @@ impl Stashes {
             places: look::Places::new(cx),
             listing: Task::ready(()),
             reading: Task::ready(()),
+            counting: Task::ready(()),
         };
         this.refresh(cx);
         this
@@ -224,6 +228,7 @@ impl Stashes {
         self.read = self.selected;
         self.files = None;
         self.diff = None;
+        self.counting = Task::ready(());
         let Some(id) = self.selected else {
             self.reading = Task::ready(());
             return;
@@ -236,7 +241,27 @@ impl Stashes {
                 this.files = Some(files.map(Files::new).map_err(|e| format!("{e:#}")));
                 this.files_scroll.scroll_to_item_strict(0, ScrollStrategy::Top);
                 this.select_file(0, cx);
+                this.count_lines(cx);
                 cx.notify();
+            })
+            .ok();
+        });
+    }
+
+    fn count_lines(&mut self, cx: &mut Context<Self>) {
+        let Some(Ok(files)) = &self.files else { return };
+        let stop = Stop::default();
+        let on_drop = stop.on_drop();
+        let count = files.count(self.handle.clone(), stop);
+        let job = cx.background_spawn(async move { count() });
+        self.counting = cx.spawn(async move |this, cx| {
+            let _on_drop = on_drop;
+            let lines = job.await;
+            this.update(cx, |this, cx| {
+                if let Some(Ok(files)) = &mut this.files {
+                    files.show_lines(lines);
+                    cx.notify();
+                }
             })
             .ok();
         });
@@ -734,6 +759,10 @@ pub mod tests {
     use super::*;
 
     impl Stashes {
+        pub fn files(&self) -> &Files {
+            self.files.as_ref().unwrap().as_ref().unwrap()
+        }
+
         /// The titles in the list, for the window's tests.
         pub fn titles(&self) -> Vec<&str> {
             self.list().iter().map(|s| s.title.as_str()).collect()

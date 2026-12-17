@@ -33,6 +33,8 @@ as they do on the command line.
 - **File history and blame**: right-click a file for its history across
   renames; the Diff | Blame switch shows who last changed each line, and
   clicking a line's commit goes there.
+- **Changed words** are marked inside the changed lines of a diff, and every
+  file in a list shows how many lines it adds and removes.
 - **Syntax highlighting** in diffs and blame for about two dozen languages
   (Rust, C/C++, C#, Java, Kotlin, Swift, Go, JavaScript/TypeScript, Python,
   Ruby, PHP, shell, SQL, config files, HTML/XML, CSS, Markdown and more).

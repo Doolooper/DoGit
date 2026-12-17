@@ -112,7 +112,11 @@ fn row(diff: &FileDiff, i: usize, picked: bool, found: &[(Range<usize>, bool)], 
     let number = |no: Option<u32>| div().w(width(NUMBER)).flex_shrink_0().text_right().text_color(weak).child(no.map(|n| n.to_string()).unwrap_or_default());
     let code = match line.kind {
         LineKind::Hunk => div().text_color(weak).child(line.text.clone()),
-        _ => div().child(parts::code_line(&line.text, diff.lang, line.state, found, theme)),
+        kind => {
+            let hue = if kind == LineKind::Added { theme.palette.diff_added_word } else { theme.palette.diff_removed_word };
+            let changed = diff.words.get(&i).map_or(&[][..], Vec::as_slice);
+            div().child(parts::code_line(&line.text, diff.lang, line.state, (changed, alpha(hue)), found, theme))
+        }
     };
     let gutter = div()
         .flex()

@@ -5,11 +5,12 @@ use std::collections::HashSet;
 
 use gpui::{Div, Stateful, div, prelude::*};
 
-use crate::diff::FileChange;
+use crate::diff::{self, FileChange, Lines};
 use crate::file_tree::{self, TreeRow};
 use crate::look::pt;
 use crate::nav::{self, TreeCursor, TreeMove};
 use crate::parts;
+use crate::stop::Stop;
 use crate::theme::{Theme, color};
 
 /// The height of a row.
@@ -17,6 +18,8 @@ pub const ROW: f32 = 22.0;
 
 pub struct Files {
     files: Vec<FileChange>,
+    /// Of each file, once they are counted.
+    lines: Vec<Option<Lines>>,
     rows: Vec<TreeRow>,
     closed: HashSet<String>,
     open: Option<usize>,
@@ -26,9 +29,19 @@ pub struct Files {
 
 impl Files {
     pub fn new(files: Vec<FileChange>) -> Self {
-        let mut files = Self { files, rows: Vec::new(), closed: HashSet::new(), open: None, cursor: None };
+        let mut files = Self { files, lines: Vec::new(), rows: Vec::new(), closed: HashSet::new(), open: None, cursor: None };
         files.arrange();
         files
+    }
+
+    /// The job that counts the lines of every file, for `show_lines`.
+    pub fn count(&self, handle: gix::ThreadSafeRepository, stop: Stop) -> impl FnOnce() -> Vec<Option<Lines>> + Send + use<> {
+        let files = self.files.clone();
+        move || diff::count_lines(&handle, &files, &stop, diff::file_lines)
+    }
+
+    pub fn show_lines(&mut self, lines: Vec<Option<Lines>>) {
+        self.lines = lines;
     }
 
     /// Lay out the rows again.
@@ -102,6 +115,7 @@ impl Files {
     /// How a row looks, and what it is of; give it what a click does.
     pub fn row(&self, row: usize, theme: &'static Theme) -> Option<(Stateful<Div>, TreeCursor)> {
         let at = self.rows.get(row)?;
+        let lines = if let TreeRow::File { index, .. } = at { self.lines.get(*index).copied().flatten() } else { None };
         let (label, selector) = match at {
             TreeRow::Folder { key, name, depth, expanded, files } => (parts::folder_label(*depth, *expanded, name, files.len(), theme), format!("folder-{key}")),
             TreeRow::File { index, depth, name } => {
@@ -124,7 +138,8 @@ impl Files {
             .h(pt(ROW))
             .px_3()
             .map(|el| if self.cursor.as_ref() == Some(&target) { el.bg(color(theme.selection)) } else { el.hover(move |el| el.bg(hover)) })
-            .child(label);
+            .child(label)
+            .when(lines.is_some(), |el| el.gap_2().child(parts::line_counts(lines, theme)));
         Some((el, target))
     }
 }
@@ -137,6 +152,12 @@ pub mod tests {
     use crate::diff::ChangeKind;
 
     impl Files {
+        /// Each file with its counted lines, as "a.txt +1 -2".
+        pub fn counted(&self) -> Vec<String> {
+            let lines = self.lines.iter().map(|lines| lines.map_or(String::new(), |lines| format!(" +{} -{}", lines.added, lines.removed)));
+            self.files.iter().zip(lines).map(|(file, lines)| file.path.clone() + &lines).collect()
+        }
+
         /// The folder or file the cursor is on.
         pub fn cursor_name(&self) -> String {
             match &self.cursor {

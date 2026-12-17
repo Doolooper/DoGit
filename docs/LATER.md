@@ -6,9 +6,8 @@ step) and remove it here. Smaller leftovers of finished steps stay in each
 step's "Still to do" / "Left for later" list in STEPS.md; the ones worth
 doing soon are also here.
 
-Suggested order: changed words and line counts in diffs (item 5), then
-faster file history (item 2). Before a release, try the app by hand on
-Windows and Linux.
+Suggested next: faster file history (item 2). Before a release, try the
+app by hand on Windows and Linux.
 
 ## Recommended
 
@@ -83,11 +82,6 @@ the Windows installer (step 27).
 
 ### 5. Better diffs
 
-- **Changed words**: in a removed line and the added line that replaces
-  it, mark the words that differ, not only the whole lines.
-- **Line counts per file**: +/− beside each file in the list, as the
-  diff's header has for the open one. Counting needs the diff of every
-  file, so in the background, and measured on a commit with many files.
 - **Blame of the working copy**: for the files in Changes, with the lines
   not committed yet shown as such.
 

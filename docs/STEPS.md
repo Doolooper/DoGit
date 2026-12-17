@@ -33,7 +33,9 @@ from egui cheap: no Git or layout code had to change for it.
 |---|---|---|
 | `src/git.rs` | Opening a repo, reading refs and history into plain structs (`RepoData`, `CommitInfo`, `RefInfo`), time formatting | No |
 | `src/graph.rs` | Commit graph lane layout (`Graph`), stored compactly as per-row lines plus pass-through spans; `Graph::row` gives a row's `Segment`s | No |
-| `src/diff.rs` | Changed files of a commit (`FileChange`) and line diffs with context (`FileDiff`, `DiffLine`) | No |
+| `src/diff.rs` | Changed files of a commit (`FileChange`), line diffs with context (`FileDiff`, `DiffLine`), and counting the lines of many files | No |
+| `src/words.rs` | Which removed line an added one replaces, and the words that differ (tested) | No |
+| `src/stop.rs` | Tells work on other threads that nobody waits for it any more | No |
 | `src/worktree.rs` | Working-copy status (porcelain v2 parser), stage/unstage/commit/amend via the `git` CLI, local-change diffs | No |
 | `src/discard.rs` | Discarding unstaged changes: what is asked first, and the git commands (tested) | No |
 | `src/partial.rs` | Staging, unstaging and discarding some lines: which are picked in a diff, and the file with only those changed (tested) | No |
@@ -1479,6 +1481,41 @@ UI work (steps 23–25) is closed for now.
     Binary on macOS 7,749,872 → 7,749,904 bytes (+32); tests 262. Looked
     at in drawn pictures; not tried by hand in the app, or on Windows and
     Linux.
+
+37. ✅ **Changed words, and line counts per file** (from LATER.md).
+    - In a removed line and the added line that replaces it, the words that
+      differ are on a stronger colour. Names and numbers are whole words;
+      changed words beside each other are one mark; a change of only space
+      is marked too.
+    - Which lines go together is found by what they have in common, in
+      their order, so a line put in between does not shift the others.
+      Lines with less than half in common are not marked. A very large
+      block goes by its order, if as many lines were removed as added.
+    - The marks keep text at 4.5:1 and coloured code at 3.2:1 or more in
+      every preset (a test checks it); that is less than for the rest of a
+      diff row, for a few words.
+    - Every file in History, Changes and Stashes shows its "+5 −2", the
+      same numbers as its diff's header. None for binary files, submodules,
+      conflicts and renames without a change.
+    - Counted in the background on all cores, and stopped when another
+      commit is selected. In Changes they are counted again at each
+      reading, the last ones staying until then, and not at all with more
+      than 5,000 changed files.
+
+    Measured on macOS (Apple silicon) with `load_real_repo`, on a generated
+    repository with a commit that changes 10,001 files:
+
+    | What | Time |
+    |---|---|
+    | Counting the lines of 10,001 files of a commit | 111 ms |
+    | Counting 5,000 changed files in the working copy | 151 ms |
+    | Changed words of 20,000 rewritten lines in one file | 105 ms |
+    | In this repository: a commit of 81 files | 4 ms |
+    | In this repository: changed words, the slowest file | 1.5 ms |
+
+    Binary on macOS 7,749,904 → 7,799,600 bytes (+49,696); tests 268.
+    Looked at in drawn pictures, light and dark; not tried by hand in the
+    app, or on Windows and Linux.
 
 Check timings on any repo with (`DOGIT_TEST_FILE` adds one file's
 history, blame and highlighting):

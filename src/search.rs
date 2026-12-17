@@ -8,12 +8,12 @@
 //! looked for by its letters ("tlbr" for "toolbar"). UI-free.
 
 use std::collections::HashSet;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 use gix::ObjectId;
 
 use crate::fuzzy::similar;
 use crate::git::{self, CommitInfo, Messages, RepoData};
+use crate::stop::Stop;
 
 /// Fewer hex digits than this are not looked up as a hash (git's own minimum
 /// for a short hash); "fe" would match one commit in 256.
@@ -97,7 +97,7 @@ impl Query {
     /// their letters instead, and from then on the query is for those.
     ///
     /// Once `stop` is set nobody waits for the answer, which is then any.
-    pub fn run(&mut self, repo: &RepoData, rows: Option<&[usize]>, stop: &AtomicBool) -> Vec<usize> {
+    pub fn run(&mut self, repo: &RepoData, rows: Option<&[usize]>, stop: &Stop) -> Vec<usize> {
         let found = self.matching(repo, rows, stop);
         if !found.is_empty() {
             return found;
@@ -130,7 +130,7 @@ impl Query {
         self.words.iter().filter(|word| word.by != By::Text).map(|word| word.text.as_str()).collect()
     }
 
-    fn matching(&self, repo: &RepoData, rows: Option<&[usize]>, stop: &AtomicBool) -> Vec<usize> {
+    fn matching(&self, repo: &RepoData, rows: Option<&[usize]>, stop: &Stop) -> Vec<usize> {
         if self.messages {
             let all: Vec<usize>;
             let rows = match rows {
@@ -154,7 +154,7 @@ impl Query {
     }
 
     /// On all cores, as the commits are read again for this.
-    fn matching_messages(&self, repo: &RepoData, rows: &[usize], stop: &AtomicBool) -> Vec<usize> {
+    fn matching_messages(&self, repo: &RepoData, rows: &[usize], stop: &Stop) -> Vec<usize> {
         let named: Vec<HashSet<usize>> = self.words.iter().map(|word| word.named(repo)).collect();
         let search = |rows: &[usize]| {
             let mut messages = Messages::new(&repo.handle);
@@ -167,7 +167,7 @@ impl Query {
                 let Some(message) = messages.read(commit.id) else { return false };
                 left.all(|word| word.by == By::Text && word.is_in(&message))
             };
-            rows.iter().copied().take_while(|_| !stop.load(Ordering::Relaxed)).filter(|&i| matches(i)).collect::<Vec<usize>>()
+            rows.iter().copied().take_while(|_| !stop.is_set()).filter(|&i| matches(i)).collect::<Vec<usize>>()
         };
         let chunk = rows.len().div_ceil(git::threads()).max(1);
         std::thread::scope(|scope| {
@@ -264,7 +264,7 @@ mod tests {
     }
 
     fn run(mut query: Query, repo: &RepoData, rows: Option<&[usize]>) -> Vec<usize> {
-        query.run(repo, rows, &AtomicBool::new(false))
+        query.run(repo, rows, &Stop::default())
     }
 
     #[test]
@@ -337,10 +337,10 @@ mod tests {
         assert_eq!(found("tb", None), [""; 0], "too short");
         assert_eq!(found("olbr", None), [""; 0]);
         let mut near = query("Tlbr grace");
-        near.run(&data, None, &AtomicBool::new(false));
+        near.run(&data, None, &Stop::default());
         assert_eq!((near.by_letters(), near.marks("Grace: toolbar")), (vec!["tlbr"], vec![0, 1, 2, 3, 4, 7, 10, 11, 13]));
         let mut exact = query("grace ada");
-        assert!(exact.run(&data, None, &AtomicBool::new(false)).is_empty() && exact.by_letters().is_empty(), "both are there, only not together");
+        assert!(exact.run(&data, None, &Stop::default()).is_empty() && exact.by_letters().is_empty(), "both are there, only not together");
         let hash = data.commits[1].id.to_string();
         assert_eq!(found(&hash[..12], None), ["Fix a crash"]);
     }
@@ -355,7 +355,7 @@ mod tests {
         let data = crate::git::load(&repo).unwrap();
         let whole = |text: &str, rows: Option<&[usize]>| -> (Vec<&str>, String) {
             let mut query = Query::parse(text, true).unwrap();
-            let found = query.run(&data, rows, &AtomicBool::new(false));
+            let found = query.run(&data, rows, &Stop::default());
             (found.into_iter().map(|i| data.commits[i].summary.as_str()).collect(), query.by_letters().join(" "))
         };
         assert_eq!(run(query("toolbar"), &data, None).len(), 1);
@@ -369,7 +369,9 @@ mod tests {
         assert_eq!(whole("tlbr", None), (vec!["Add the toolbar"], "tlbr".into()));
         assert_eq!(whole("tlbr icons", None), (vec!["Add the toolbar"], "tlbr".into()));
         // Stopped, it ends at once.
-        assert_eq!(Query::parse("toolbar", true).unwrap().run(&data, None, &AtomicBool::new(true)), [0; 0]);
+        let stopped = Stop::default();
+        stopped.set();
+        assert_eq!(Query::parse("toolbar", true).unwrap().run(&data, None, &stopped), [0; 0]);
 
         assert_eq!(query("icons").message_marks("With icons"), [0; 0]);
         assert_eq!(Query::parse("icons", true).unwrap().message_marks("With icons"), [5, 6, 7, 8, 9]);
@@ -393,7 +395,7 @@ mod tests {
                 })
                 .collect();
             let mut query = query(text);
-            let found = query.run(&repo, None, &AtomicBool::new(false));
+            let found = query.run(&repo, None, &Stop::default());
             println!("  {text:?}: {} matches, {:?} {}", found.len(), times.iter().min().unwrap(), if query.by_letters().is_empty() { "" } else { "by letters" });
             if std::env::var_os("DOGIT_TEST_SHOW").is_some() && !query.by_letters().is_empty() {
                 found.iter().step_by(found.len() / 12 + 1).for_each(|&i| println!("      {}", repo.commits[i].summary));

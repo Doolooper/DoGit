@@ -55,11 +55,13 @@ mod shortcut_list;
 mod shortcuts;
 mod stash;
 mod stashes;
+mod stop;
 mod theme;
 mod title_bar;
 mod tray;
 mod view;
 mod watch;
+mod words;
 mod worktree;
 
 use std::path::PathBuf;
