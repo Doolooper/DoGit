@@ -1,7 +1,7 @@
 //! Commits that add or remove a text in their changes, as `git log -S`
 //! finds them, but on all cores and with `gix`: a file pair counts when
 //! the text is in it a different number of times before and after.
-//! Ignoring case, as the rest of the search does. UI-free.
+//! Ignoring case unless asked, as the rest of the search does. UI-free.
 //!
 //! As git: merges are left out, binary files are looked in too, and a
 //! renamed file is compared with what it was renamed from, so moving a
@@ -30,8 +30,8 @@ const PART_EVERY: Duration = Duration::from_millis(100);
 /// add or remove `text`, ascending. `part` hears, now and then, what was
 /// found so far and how many rows were looked at. Once `stop` is set the
 /// answer is any.
-pub fn find(repo: &RepoData, rows: &[usize], text: &str, stop: &Stop, part: &(dyn Fn(&[usize], usize) + Sync)) -> Vec<usize> {
-    let needle = text.to_lowercase().into_bytes();
+pub fn find(repo: &RepoData, rows: &[usize], text: &str, case: bool, stop: &Stop, part: &(dyn Fn(&[usize], usize) + Sync)) -> Vec<usize> {
+    let needle = if case { text.as_bytes().to_vec() } else { text.to_lowercase().into_bytes() };
     if needle.is_empty() {
         return rows.to_vec();
     }
@@ -46,7 +46,7 @@ pub fn find(repo: &RepoData, rows: &[usize], text: &str, stop: &Stop, part: &(dy
                 return;
             }
             let batch = &rows[start..(start + BATCH).min(rows.len())];
-            let hits: Vec<usize> = batch.iter().copied().filter(|&i| !stop.is_set() && changes_text(&thread_repo, &repo.commits[i].parents, repo.commits[i].id, &needle)).collect();
+            let hits: Vec<usize> = batch.iter().copied().filter(|&i| !stop.is_set() && changes_text(&thread_repo, &repo.commits[i].parents, repo.commits[i].id, &needle, case)).collect();
             let looked = looked.fetch_add(batch.len(), Ordering::Relaxed) + batch.len();
             let mut found = found.lock().expect("pickaxe results");
             found.extend(hits);
@@ -66,8 +66,8 @@ pub fn find(repo: &RepoData, rows: &[usize], text: &str, stop: &Stop, part: &(dy
     found.into_inner().expect("pickaxe results")
 }
 
-/// Whether `commit` adds or removes `needle` (lower case).
-fn changes_text(repo: &gix::Repository, parents: &[ObjectId], commit: ObjectId, needle: &[u8]) -> bool {
+/// Whether `commit` adds or removes `needle` (lower case unless `case`).
+fn changes_text(repo: &gix::Repository, parents: &[ObjectId], commit: ObjectId, needle: &[u8], case: bool) -> bool {
     if parents.len() > 1 {
         return false;
     }
@@ -84,7 +84,7 @@ fn changes_text(repo: &gix::Repository, parents: &[ObjectId], commit: ObjectId, 
     // that has the text came and another went.
     let plain = gix::diff::Options::default().with_rewrites(None);
     let Ok(changes) = repo.diff_tree_to_tree(old.as_ref(), Some(&new), Some(plain)) else { return false };
-    let count = |id: ObjectId| count_in(repo, id, needle);
+    let count = |id: ObjectId| count_in(repo, id, needle, case);
     let mut came_or_went = false;
     for change in &changes {
         match change {
@@ -112,15 +112,15 @@ fn changes_text(repo: &gix::Repository, parents: &[ObjectId], commit: ObjectId, 
     })
 }
 
-/// How many times the blob has `needle` (lower case), ignoring ASCII case;
-/// 0 for a very large one.
-fn count_in(repo: &gix::Repository, id: ObjectId, needle: &[u8]) -> usize {
+/// How many times the blob has `needle`, ignoring ASCII case unless
+/// `case`; 0 for a very large one.
+fn count_in(repo: &gix::Repository, id: ObjectId, needle: &[u8], case: bool) -> usize {
     let Ok(header) = repo.find_header(id) else { return 0 };
     if header.size() > MAX_DIFF_BYTES as u64 {
         return 0;
     }
     let Ok(blob) = repo.find_blob(id) else { return 0 };
-    count(&blob.data, needle)
+    if case { blob.data.find_iter(needle).count() } else { count(&blob.data, needle) }
 }
 
 /// Non-overlapping times `data` has `needle` (lower case), ignoring ASCII case.
@@ -181,7 +181,7 @@ mod tests {
         commit("delete side");
         let data = crate::git::load(&repo).unwrap();
         let rows: Vec<usize> = (0..data.commits.len()).collect();
-        let ours: Vec<String> = find(&data, &rows, "needle", &Stop::default(), &|_, _| {}).into_iter().map(|i| data.commits[i].summary.clone()).collect();
+        let ours: Vec<String> = find(&data, &rows, "needle", false, &Stop::default(), &|_, _| {}).into_iter().map(|i| data.commits[i].summary.clone()).collect();
         let theirs: Vec<String> = git(&repo, &["log", "--all", "-i", "-S", "needle", "--format=%s"]).lines().map(String::from).collect();
         let sorted = |mut list: Vec<String>| {
             list.sort();
@@ -189,13 +189,18 @@ mod tests {
         };
         assert_eq!(sorted(ours.clone()), sorted(theirs), "{ours:?}");
         assert!(ours.contains(&"add needle".to_string()) && !ours.contains(&"move it".to_string()) && ours.contains(&"binary needle".to_string()));
+        // In the case typed, as git log -S without -i.
+        let ours: Vec<String> = find(&data, &rows, "Needle", true, &Stop::default(), &|_, _| {}).into_iter().map(|i| data.commits[i].summary.clone()).collect();
+        let theirs: Vec<String> = git(&repo, &["log", "--all", "-S", "Needle", "--format=%s"]).lines().map(String::from).collect();
+        assert_eq!(sorted(ours.clone()), sorted(theirs), "{ours:?}");
+        assert!(ours.contains(&"touch the line, same count".to_string()), "Needle became needle");
         // Only the rows asked about.
-        let first = find(&data, &rows[..2], "needle", &Stop::default(), &|_, _| {});
+        let first = find(&data, &rows[..2], "needle", false, &Stop::default(), &|_, _| {});
         assert!(first.iter().all(|&i| i < 2));
         // Nothing is looked at once nobody waits.
         let stop = Stop::default();
         stop.set();
-        assert!(find(&data, &rows, "needle", &stop, &|_, _| {}).is_empty());
+        assert!(find(&data, &rows, "needle", false, &stop, &|_, _| {}).is_empty());
     }
 
     /// `DOGIT_TEST_REPO` and `DOGIT_TEST_TEXT`: how long until the first
@@ -211,7 +216,7 @@ mod tests {
         let rows: Vec<usize> = (0..repo.commits.len()).filter(|&i| head.contains(&repo.commits[i].id)).collect();
         let start = std::time::Instant::now();
         let first = Mutex::new(None);
-        let found = find(&repo, &rows, &text, &Stop::default(), &|found, _| {
+        let found = find(&repo, &rows, &text, false, &Stop::default(), &|found, _| {
             let mut first = first.lock().unwrap();
             if first.is_none() && !found.is_empty() {
                 *first = Some(start.elapsed());

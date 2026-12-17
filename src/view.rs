@@ -56,6 +56,8 @@ use crate::tray::{Tray, TrayCommand};
 use crate::watch::{self, GitDirs, Poll, RepoWatcher};
 
 const ROW: f32 = 24.0;
+/// The opacity of commits that do not match a search, when they are shown.
+const DIMMED: f32 = 0.4;
 
 struct Loaded {
     repo: Arc<RepoData>,
@@ -102,19 +104,26 @@ impl FileView {
 
 struct Found {
     query: Query,
+    /// The matches, as shown when only they are.
     view: View,
+    /// The others are shown too, dimmed, and Enter goes from match to match.
+    dim: bool,
 }
 
 impl Found {
-    fn new(query: Query, commits: Vec<usize>) -> Self {
-        Self { query, view: View { graph: Graph::dots(commits.len()), commits } }
+    fn new(query: Query, commits: Vec<usize>, dim: bool) -> Self {
+        Self { query, view: View { graph: Graph::dots(commits.len()), commits }, dim }
+    }
+
+    fn has(&self, commit: usize) -> bool {
+        self.view.commits.binary_search(&commit).is_ok()
     }
 
     /// The same commits where they are in `new`, until the search has run again.
     fn moved(self, old: &RepoData, new: &RepoData) -> Self {
         let mut commits: Vec<usize> = self.view.commits.iter().filter_map(|&i| new.index_of.get(&old.commits[i].id).copied()).collect();
         commits.sort_unstable();
-        Self::new(self.query, commits)
+        Self::new(self.query, commits, self.dim)
     }
 }
 
@@ -146,7 +155,7 @@ impl Loaded {
 
     /// What is shown, if not the whole history.
     fn view(&self) -> Option<&View> {
-        self.found.as_ref().map(|found| &found.view).or(self.unsearched())
+        self.found.as_ref().filter(|found| !found.dim).map(|found| &found.view).or(self.unsearched())
     }
 
     /// What a search looks in, if not the whole history.
@@ -260,6 +269,10 @@ pub struct DoGit {
     search_field: Entity<Field>,
     /// Search whole messages, not only their first line.
     search_messages: bool,
+    /// What is typed must be found in the same case.
+    search_case: bool,
+    /// Show only the matches; else every commit, the others dimmed.
+    only_matches: bool,
     history: UniformListScrollHandle,
     diff_scroll: UniformListScrollHandle,
     /// The diff or blame, once it was clicked.
@@ -432,6 +445,8 @@ impl DoGit {
             selected: None,
             search_open: false,
             search_messages: false,
+            search_case: false,
+            only_matches: true,
             search_field,
             history: UniformListScrollHandle::new(),
             diff_scroll: UniformListScrollHandle::new(),
@@ -1244,7 +1259,7 @@ impl DoGit {
     fn run_search(&mut self, again: bool, cx: &mut Context<Self>) {
         self.searching = None;
         self.search_progress = None;
-        let query = if self.search_open { Query::parse(self.search_field.read(cx).text(), self.search_messages) } else { None };
+        let query = if self.search_open { Query::parse_case(self.search_field.read(cx).text(), self.search_messages, self.search_case) } else { None };
         let State::Ready(loaded) = &mut self.state else { return };
         let Some(query) = query else {
             if loaded.found.take().is_some() {
@@ -1303,13 +1318,28 @@ impl DoGit {
         let place = self.place(cx);
         let State::Ready(loaded) = &mut self.state else { return };
         let first = commits.first().copied();
-        loaded.found = Some(Found::new(query, commits));
+        loaded.found = Some(Found::new(query, commits, !self.only_matches));
         // Keep the selected commit if it matches, else take the first that does.
-        let kept = self.selected.as_ref().is_some_and(|s| loaded.row_of(s.commit).is_some());
+        let kept = self.selected.as_ref().is_some_and(|s| loaded.found.as_ref().is_some_and(|found| found.has(s.commit)));
         match first {
             Some(first) if !kept => self.select(first, cx),
             _ if again => self.keep_place(place, cx),
             _ => self.scroll_to_selected(),
+        }
+        cx.notify();
+    }
+
+    /// Hide the commits that do not match, or show them dimmed, at the same commit.
+    fn show_only_matches(&mut self, cx: &mut Context<Self>) {
+        let State::Ready(loaded) = &mut self.state else { return };
+        let Some(found) = &mut loaded.found else { return };
+        found.dim = !self.only_matches;
+        // A commit that does not match is hidden now: the first that does instead.
+        let first = found.view.commits.first().copied();
+        let hidden = self.selected.as_ref().is_some_and(|s| !found.has(s.commit));
+        match first {
+            Some(first) if self.only_matches && hidden => self.select(first, cx),
+            _ => self.show_selected(cx),
         }
         cx.notify();
     }
@@ -1429,9 +1459,15 @@ impl DoGit {
     fn next_match(&mut self, back: bool, cx: &mut Context<Self>) {
         let State::Ready(loaded) = &self.state else { return };
         let Some(found) = &loaded.found else { return };
-        let at = self.selected.as_ref().and_then(|s| loaded.row_of(s.commit));
-        if let Some(row) = search::step(at, found.view.commits.len(), back) {
-            self.select(found.view.commits[row], cx);
+        let matches = &found.view.commits;
+        // From a commit that is not a match (shown dimmed), to the next one down or up.
+        let to = match self.selected.as_ref().map(|s| matches.binary_search(&s.commit)) {
+            Some(Err(below)) if !matches.is_empty() => Some(if back { below.checked_sub(1).unwrap_or(matches.len() - 1) } else { below % matches.len() }),
+            Some(Err(_)) => None,
+            at => search::step(at.and_then(Result::ok), matches.len(), back),
+        };
+        if let Some(row) = to {
+            self.select(matches[row], cx);
         }
     }
 
@@ -1715,7 +1751,8 @@ impl DoGit {
 
     /// The bar above the history.
     fn search_bar(&self, loaded: &Loaded, typing: bool, theme: &'static Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let at = self.selected.as_ref().and_then(|s| loaded.row_of(s.commit));
+        // Which match is selected, counted among the matches.
+        let at = self.selected.as_ref().zip(loaded.found.as_ref()).and_then(|(s, found)| found.view.commits.binary_search(&s.commit).ok());
         let found = match (&self.searching, &loaded.found, self.search_progress) {
             (Some(_), found, Some((looked, total))) if total > 0 => {
                 let count = found.as_ref().map_or(0, |found| found.view.commits.len());
@@ -1748,6 +1785,26 @@ impl DoGit {
             .border_color(color(theme.line))
             .child(self.search_box(typing, theme, cx))
             .child(div().flex_1().min_w_0().truncate().text_color(color(theme.weak)).child(found))
+            .child(
+                parts::check("search-case", "Match case", self.search_case, true, theme)
+                    .debug_selector(|| "search-case".into())
+                    .tooltip(parts::tip("Find what is typed only in the same case"))
+                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                        this.search_case = !this.search_case;
+                        this.search(cx);
+                        this.search_field.focus_handle(cx).focus(window, cx);
+                    })),
+            )
+            .child(
+                parts::check("only-matches", "Only matches", self.only_matches, true, theme)
+                    .debug_selector(|| "only-matches".into())
+                    .tooltip(parts::tip("Show only the commits that match; else all of them, the others dimmed"))
+                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                        this.only_matches = !this.only_matches;
+                        this.show_only_matches(cx);
+                        this.search_field.focus_handle(cx).focus(window, cx);
+                    })),
+            )
             .child(
                 parts::check("search-messages", "Full messages", self.search_messages, true, theme)
                     .debug_selector(|| "search-messages".into())
@@ -2132,6 +2189,7 @@ fn history_row(
     let index = loaded.commit_at(row)?;
     let commit = &loaded.repo.commits[index];
     let query = loaded.found.as_ref().map(|found| &found.query);
+    let dimmed = loaded.found.as_ref().is_some_and(|found| found.dim && !found.has(index));
     let marked = |text: &str| parts::marked(text, &query.map_or(Vec::new(), |q| q.marks(text)), theme);
     let hash = commit.id.to_hex_with_len(8).to_string();
     let hash = parts::marked(&hash, &query.map_or(Vec::new(), |q| q.hash_marks(commit.id, 8)), theme);
@@ -2144,6 +2202,7 @@ fn history_row(
             .w_full()
             .h(pt(ROW))
             .map(|el| if selected == Some(index) { el.bg(color(theme.selection)) } else { el.hover(move |el| el.bg(hover)) })
+            .when(dimmed, |el| el.opacity(DIMMED))
             .child(parts::graph_cell(loaded.graph().row(row), graph_width, theme))
             .child(
                 div()
@@ -2591,6 +2650,44 @@ mod tests {
         assert_eq!(rows(view, cx), 0);
         keys(cx, "escape escape");
         assert_eq!(rows(view, cx), 3);
+    }
+
+    #[gpui::test]
+    fn search_matches_case_and_dims_the_rest(cx: &mut TestAppContext) {
+        let (_tmp, repo) = temp_repo();
+        for summary in ["Fix a", "other", "fix b"] {
+            git(&repo, &["commit", "-q", "--allow-empty", "-m", summary]);
+        }
+        let (view, cx) = &mut open(&repo, cx);
+        keys(cx, &cmd("f"));
+        cx.simulate_input("Fix");
+        cx.run_until_parked();
+        assert_eq!(shown(view, cx), ["fix b", "Fix a"]);
+        press_on("search-case", MouseButton::Left, cx);
+        assert_eq!(shown(view, cx), ["Fix a"]);
+        press_on("search-case", MouseButton::Left, cx);
+        assert_eq!(shown(view, cx), ["fix b", "Fix a"]);
+        // Every commit, the others dimmed; Enter goes from match to match.
+        press_on("only-matches", MouseButton::Left, cx);
+        assert_eq!(shown(view, cx), ["fix b", "other", "Fix a"]);
+        assert_eq!(selected_message(view, cx), "Fix a", "still the one chosen");
+        keys(cx, "enter");
+        assert_eq!(selected_message(view, cx), "fix b", "around the top");
+        keys(cx, "down");
+        assert_eq!(selected_message(view, cx), "other", "one that does not match can be chosen");
+        keys(cx, "enter");
+        assert_eq!(selected_message(view, cx), "Fix a");
+        keys(cx, "up shift-enter");
+        assert_eq!(selected_message(view, cx), "fix b");
+        // Back to the matches only: a commit that does not match gives way to the first that does.
+        keys(cx, "down");
+        press_on("only-matches", MouseButton::Left, cx);
+        assert_eq!((shown(view, cx), selected_message(view, cx)), (vec!["fix b".to_string(), "Fix a".to_string()], "fix b".to_string()));
+        // A new search keeps showing them all while it is off.
+        press_on("only-matches", MouseButton::Left, cx);
+        keys(cx, "backspace");
+        cx.run_until_parked();
+        assert_eq!(shown(view, cx).len(), 3);
     }
 
     #[gpui::test]

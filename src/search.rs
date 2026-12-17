@@ -40,8 +40,10 @@ pub struct Query {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Word {
+    /// In lower case, unless the case must match.
     text: String,
     by: By,
+    case: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -61,7 +63,7 @@ impl Word {
             return similar(&self.text, text, self.by == By::Across).unwrap_or_default();
         }
         let (mut marks, mut from) = (Vec::new(), 0);
-        while let Some((start, end)) = find(text, &self.text, from) {
+        while let Some((start, end)) = find_case(text, &self.text, from, self.case) {
             marks.extend(text[start..end].char_indices().map(|(i, _)| start + i));
             from = end;
         }
@@ -70,13 +72,14 @@ impl Word {
 
     fn is_in(&self, text: &str) -> bool {
         match self.by {
-            By::Text => find(text, &self.text, 0).is_some(),
+            By::Text => find_case(text, &self.text, 0, self.case).is_some(),
             by => similar(&self.text, text, by == By::Across).is_some(),
         }
     }
 
     fn is_in_commit(&self, commit: &CommitInfo) -> bool {
-        self.is_in(&commit.summary) || self.is_in(&commit.author_name) || self.by == By::Text && hash_starts_with(commit.id, &self.text)
+        // A hash is the same in either case.
+        self.is_in(&commit.summary) || self.is_in(&commit.author_name) || self.by == By::Text && hash_starts_with(commit.id, &self.text.to_ascii_lowercase())
     }
 
     /// The commits with a branch or tag that has it. Few have any.
@@ -89,9 +92,16 @@ impl Word {
 impl Query {
     /// `None` when there is nothing to look for. With `messages` it looks in
     /// whole messages, which have to be read: not for a search in a frame.
+    #[cfg(test)]
     pub fn parse(text: &str, messages: bool) -> Option<Query> {
-        let (filters, words) = Filters::parse(text);
-        let words: Vec<Word> = words.iter().flat_map(|words| words.split_whitespace()).map(|word| Word { text: word.to_lowercase(), by: By::Text }).collect();
+        Self::parse_case(text, messages, false)
+    }
+
+    /// As `parse`; with `case`, what is typed must be found in the same case.
+    pub fn parse_case(text: &str, messages: bool, case: bool) -> Option<Query> {
+        let (filters, words) = Filters::parse(text, case);
+        let word = |word: &str| Word { text: if case { word.to_string() } else { word.to_lowercase() }, by: By::Text, case };
+        let words: Vec<Word> = words.iter().flat_map(|words| words.split_whitespace()).map(word).collect();
         (!words.is_empty() || !filters.is_empty()).then_some(Query { words, messages, filters })
     }
 
@@ -137,7 +147,7 @@ impl Query {
             let before = found.clone();
             let total = candidates.len() * self.filters.code.len();
             let done = candidates.len() * self.filters.code.iter().position(|t| t == text).unwrap_or(0);
-            let more = crate::pickaxe::find(repo, &candidates, text, stop, &|part_found, looked| {
+            let more = crate::pickaxe::find(repo, &candidates, text, self.filters.case, stop, &|part_found, looked| {
                 let mut so_far: Vec<usize> = before.iter().chain(part_found).copied().collect();
                 so_far.sort_unstable();
                 so_far.dedup();
@@ -162,7 +172,8 @@ impl Query {
             Some(&filtered[..])
         };
         let found = self.matching(repo, rows, stop);
-        if !found.is_empty() {
+        // By letters means in any case: not when the case must match.
+        if !found.is_empty() || self.words.iter().any(|word| word.case) {
             return found;
         }
         let messages = self.messages;
@@ -249,7 +260,7 @@ impl Query {
         }
         reading(repo, &quick, stop, |messages, i| {
             let commit = &repo.commits[i];
-            filters.name_has_author(&commit.author_name) || messages.author_email(commit.id).is_some_and(|email| filters.authors.iter().any(|author| find(&email, author, 0).is_some()))
+            filters.name_has_author(&commit.author_name) || messages.author_email(commit.id).is_some_and(|email| filters.authors.iter().any(|author| find_case(&email, author, 0, filters.case).is_some()))
         })
     }
 
@@ -311,6 +322,14 @@ fn hash_starts_with(id: ObjectId, word: &str) -> bool {
         let nibble = if i % 2 == 0 { bytes[i / 2] >> 4 } else { bytes[i / 2] & 15 };
         c == b"0123456789abcdef"[usize::from(nibble)]
     })
+}
+
+/// As `find`, or with `case` where `text` has `word` as it is.
+pub fn find_case(text: &str, word: &str, from: usize, case: bool) -> Option<(usize, usize)> {
+    if case {
+        return text[from..].find(word).map(|at| (from + at, from + at + word.len()));
+    }
+    find(text, word, from)
 }
 
 /// The first place at or after byte `from` where `text` has `word` (lower
@@ -435,6 +454,18 @@ mod tests {
         assert!(exact.run(&data, None, &Stop::default()).is_empty() && exact.by_letters().is_empty(), "both are there, only not together");
         let hash = data.commits[1].id.to_string();
         assert_eq!(found(&hash[..12], None), ["Fix a crash"]);
+        // In the case typed: no letters then, and a hash in either case.
+        let cased = |text: &str| -> Vec<&str> {
+            let query = Query::parse_case(text, false, true).unwrap();
+            run(query, &data, None).into_iter().map(|i| data.commits[i].summary.as_str()).collect()
+        };
+        assert_eq!(cased("Toolbar"), ["Fix the Toolbar"]);
+        assert_eq!(cased("toolbar"), ["Fix a crash", "Add the toolbar"], "and the tag");
+        assert_eq!(cased("grace"), [""; 0]);
+        assert_eq!(cased("tlbr"), [""; 0], "not by letters");
+        assert_eq!(cased(&hash[..12].to_uppercase()), ["Fix a crash"]);
+        assert_eq!(query("Toolbar").marks("toolbar Toolbar"), [0, 1, 2, 3, 4, 5, 6, 8, 9, 10, 11, 12, 13, 14]);
+        assert_eq!(Query::parse_case("Toolbar", false, true).unwrap().marks("toolbar Toolbar"), [8, 9, 10, 11, 12, 13, 14]);
     }
 
     #[test]
@@ -479,6 +510,9 @@ mod tests {
         assert_eq!(found("code:o"), ["two", "one"], "the summary is what each file has");
         assert_eq!(found("code:o author:grace"), ["two"]);
         assert_eq!(found("code:o code:zzz before:2024"), ["one"], "either text");
+        let cased = |text: &str| -> Vec<usize> { run(Query::parse_case(text, false, true).unwrap(), &data, None) };
+        assert!(cased("author:grace").is_empty() && cased("code:ONE").is_empty());
+        assert_eq!(cased("author:Grace").len(), 2);
         // Only on the rows shown.
         assert_eq!(run(query("author:grace"), &data, Some(&[0, 1])), [1]);
         // Still being typed: no filter yet, so nothing to look for.

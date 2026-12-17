@@ -30,8 +30,10 @@ as they do on the command line.
   email), `after:` and `before:` (`2024`, `2024-03` or `2024-03-15`) and
   `path:` (a file or folder), and `code:` for commits that add or remove a
   text in their changes, as `git log -S` (shown as they are found); quote a
-  value with spaces. A list under the
-  box offers them, then authors, files and dates: Tab or a click takes one.
+  value with spaces. "Match case" finds only what is typed in its case;
+  with "Only matches" off, the whole history stays and the others are
+  dimmed, and Enter goes from match to match. A list under the box offers
+  the filters, then authors, files and dates: Tab or a click takes one.
 - **Find in a diff or blame** (⌥⌘F / Ctrl+Alt+F, the magnifying glass above
   it, or ⌘F / Ctrl+F after a click into it): marks every match, and Enter and
   Shift+Enter go through them.

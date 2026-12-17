@@ -1769,6 +1769,27 @@ UI work (steps 23–25) is closed for now.
     - Binary on Windows 9,792,000 → 9,807,872 bytes (+15,872); tests 303.
       Tried by hand on Windows on the same repository.
 
+45. ✅ **Match case, and dim the rest** (from "More search" in LATER.md).
+    Two more boxes in the history's search bar, beside "Full messages";
+    like it, they are not kept in the settings.
+    - **Match case** (off at first): words, `author:` and `code:` are found
+      only as typed (`code:` then as `git log -S` without `-i`). Not by
+      letters then, which is in any case; a hash still in either.
+    - **Only matches** (on at first). Off: the whole history stays, with
+      its lines, and the commits that do not match are drawn at 40 %
+      opacity. Enter and Shift+Enter go from match to match, also from a
+      commit that does not match (to the next one below or above it);
+      "3 of 12" counts among the matches. Turned on again, a selected
+      commit that does not match gives way to the first that does.
+    - Turning "Only matches" on or off does not search again: the matches
+      are kept, only drawn another way.
+    - Tests: case in words, hashes, marks, authors and `code:` (against
+      `git log -S`); a window test of both boxes, Enter around the top and
+      from a commit that does not match.
+    - Binary on Windows 9,807,872 → 9,811,968 bytes (+4,096); tests 304.
+      Nothing is slower: the same search, drawn differently.
+      Tried by hand on Windows.
+
 Check timings on any repo with (`DOGIT_TEST_FILE` adds one file's
 history, blame and highlighting):
 

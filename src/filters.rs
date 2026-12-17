@@ -85,7 +85,7 @@ pub fn written(name: &str, value: &str) -> String {
 /// What the filters ask for. Empty when there are none.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Filters {
-    /// Lower case; the name or email has one of them.
+    /// The name or email has one of them; in lower case unless `case`.
     pub authors: Vec<String>,
     /// Local seconds (time plus the commit's offset) from which commits are in.
     pub after: Option<i64>,
@@ -94,13 +94,15 @@ pub struct Filters {
     pub paths: Vec<String>,
     /// Texts a change added or removed, as typed.
     pub code: Vec<String>,
+    /// Authors and code in the case they were typed in.
+    pub case: bool,
 }
 
 impl Filters {
     /// The filters in `text`, and the words that are not filters. A filter
     /// with no value, or a date that is not one, is left out: it is still
     /// being typed.
-    pub fn parse(text: &str) -> (Filters, Vec<String>) {
+    pub fn parse(text: &str, case: bool) -> (Filters, Vec<String>) {
         let (mut filters, mut words) = (Filters::default(), Vec::new());
         for token in tokens(text) {
             let value = token.value.trim().to_string();
@@ -108,7 +110,7 @@ impl Filters {
                 None if !value.is_empty() => words.push(value),
                 None => {}
                 Some(_) if value.is_empty() => {}
-                Some("author") => filters.authors.push(value.to_lowercase()),
+                Some("author") => filters.authors.push(if case { value } else { value.to_lowercase() }),
                 Some("path") => filters.paths.push(value.trim_start_matches("./").to_string()),
                 // Spaces in it count, as in `code:"a = 1"`.
                 Some("code") => filters.code.push(token.value.clone()),
@@ -122,11 +124,13 @@ impl Filters {
                 }
             }
         }
+        // Only when there are some: the case alone asks for nothing.
+        filters.case = case && !filters.is_empty();
         (filters, words)
     }
 
     pub fn is_empty(&self) -> bool {
-        *self == Filters::default()
+        self.authors.is_empty() && self.after.is_none() && self.before.is_none() && self.paths.is_empty() && self.code.is_empty()
     }
 
     /// Whether a commit's time is in the dates asked for.
@@ -137,7 +141,7 @@ impl Filters {
 
     /// Whether a name has one of the authors asked for (or there are none).
     pub fn name_has_author(&self, name: &str) -> bool {
-        self.authors.is_empty() || self.authors.iter().any(|author| crate::search::find(name, author, 0).is_some())
+        self.authors.is_empty() || self.authors.iter().any(|author| crate::search::find_case(name, author, 0, self.case).is_some())
     }
 
     /// The commits that changed one of the paths, from every branch, tag and
@@ -242,7 +246,7 @@ mod tests {
 
     #[test]
     fn parses_filters_and_leaves_the_words() {
-        let (filters, words) = Filters::parse(r#"Fix author:Dana after:2024-03 before:2024-04-02 path:./src/ "two words" author:"Lee B" code:"x = 1""#);
+        let (filters, words) = Filters::parse(r#"Fix author:Dana after:2024-03 before:2024-04-02 path:./src/ "two words" author:"Lee B" code:"x = 1""#, false);
         assert_eq!(filters.code, ["x = 1"]);
         assert_eq!(words, ["Fix", "two words"]);
         assert_eq!(filters.authors, ["dana", "lee b"]);
@@ -250,9 +254,10 @@ mod tests {
         assert_eq!(filters.after, Some(days_from_civil(2024, 3, 1) * 86_400));
         assert_eq!(filters.before, Some(days_from_civil(2024, 4, 2) * 86_400));
         // Still being typed: nothing yet.
-        assert!(Filters::parse("after: before:2024-1 author:").0.is_empty());
+        assert!(Filters::parse("after: before:2024-1 author:", false).0.is_empty());
+        assert_eq!(Filters::parse("author:Dana", true).0.authors, ["Dana"], "as typed when the case counts");
         // The narrowest dates win.
-        let (filters, _) = Filters::parse("after:2020 after:2022 before:2025 before:2023");
+        let (filters, _) = Filters::parse("after:2020 after:2022 before:2025 before:2023", false);
         assert_eq!((filters.after, filters.before), (Some(days_from_civil(2022, 1, 1) * 86_400), Some(days_from_civil(2023, 1, 1) * 86_400)));
     }
 
@@ -271,7 +276,7 @@ mod tests {
 
     #[test]
     fn dated_by_the_commits_own_time_zone() {
-        let (filters, _) = Filters::parse("after:2024-03-15 before:2024-03-16");
+        let (filters, _) = Filters::parse("after:2024-03-15 before:2024-03-16", false);
         let midnight = days_from_civil(2024, 3, 15) * 86_400;
         // 23:30 UTC on the 14th is the 15th at UTC+1.
         assert!(filters.dated(midnight - 1800, 3600));
