@@ -7,6 +7,8 @@
 //!   year; `before:2024-03`: dated before it. Dates as the commit shows
 //!   them, in its own time zone. So `after:2024 before:2025` is all of 2024.
 //! - `path:src/view.rs`: changed that file, or anything in a folder.
+//! - `code:needle`: added or removed that text (`pickaxe.rs`), the slow one,
+//!   so looked for last, among the commits the rest lets through.
 //!
 //! A value with spaces goes in quotes: `author:"Dana Smith"`. Several
 //! filters of one kind are either one (`author:a author:b`).
@@ -21,7 +23,7 @@ use crate::git::RepoData;
 use crate::worktree::run_git;
 
 /// The filters there are, in the order they are offered.
-pub const NAMES: [&str; 4] = ["author", "after", "before", "path"];
+pub const NAMES: [&str; 5] = ["author", "after", "before", "path", "code"];
 
 /// A piece of the text: a word, or a filter with its value.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -90,6 +92,8 @@ pub struct Filters {
     /// Local seconds before which commits are in.
     pub before: Option<i64>,
     pub paths: Vec<String>,
+    /// Texts a change added or removed, as typed.
+    pub code: Vec<String>,
 }
 
 impl Filters {
@@ -106,6 +110,8 @@ impl Filters {
                 Some(_) if value.is_empty() => {}
                 Some("author") => filters.authors.push(value.to_lowercase()),
                 Some("path") => filters.paths.push(value.trim_start_matches("./").to_string()),
+                // Spaces in it count, as in `code:"a = 1"`.
+                Some("code") => filters.code.push(token.value.clone()),
                 Some(name) => {
                     let Some((start, _)) = date_range(&value) else { continue };
                     if name == "after" {
@@ -236,7 +242,8 @@ mod tests {
 
     #[test]
     fn parses_filters_and_leaves_the_words() {
-        let (filters, words) = Filters::parse(r#"Fix author:Dana after:2024-03 before:2024-04-02 path:./src/ "two words" author:"Lee B""#);
+        let (filters, words) = Filters::parse(r#"Fix author:Dana after:2024-03 before:2024-04-02 path:./src/ "two words" author:"Lee B" code:"x = 1""#);
+        assert_eq!(filters.code, ["x = 1"]);
         assert_eq!(words, ["Fix", "two words"]);
         assert_eq!(filters.authors, ["dana", "lee b"]);
         assert_eq!(filters.paths, ["src/"]);

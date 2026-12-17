@@ -28,7 +28,9 @@ as they do on the command line.
   commit you found. "Full messages" looks in the whole commit messages, not
   only their first line. Filters go among the words: `author:` (name or
   email), `after:` and `before:` (`2024`, `2024-03` or `2024-03-15`) and
-  `path:` (a file or folder); quote a value with spaces. A list under the
+  `path:` (a file or folder), and `code:` for commits that add or remove a
+  text in their changes, as `git log -S` (shown as they are found); quote a
+  value with spaces. A list under the
   box offers them, then authors, files and dates: Tab or a click takes one.
 - **Find in a diff or blame** (⌥⌘F / Ctrl+Alt+F, the magnifying glass above
   it, or ⌘F / Ctrl+F after a click into it): marks every match, and Enter and

@@ -44,6 +44,7 @@ mod look;
 mod nav;
 mod palette;
 mod partial;
+mod pickaxe;
 mod parts;
 mod picker;
 mod presets;

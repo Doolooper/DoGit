@@ -68,6 +68,7 @@ pub fn suggest(text: &str, at: usize, sources: &Sources) -> (Range<usize>, Vec<S
         None if text.trim().is_empty() => NAMES.iter().map(|name| name_row(name)).collect(),
         None => names(&token),
         Some("author") => authors_for(&token.value, &sources.authors),
+        Some("code") => vec![Suggestion { label: "Text a change added or removed".into(), hint: "quote it if it has spaces".into(), insert: None }],
         Some("path") => match &sources.paths {
             Some(paths) => paths_for(&token.value, paths),
             None => vec![Suggestion { label: "Reading the files…".into(), hint: String::new(), insert: None }],
@@ -82,7 +83,8 @@ fn name_row(name: &str) -> Suggestion {
         "author" => "name or email",
         "after" => "on or after a date",
         "before" => "before a date",
-        _ => "changed a file or folder",
+        "path" => "changed a file or folder",
+        _ => "added or removed text in a change (slower)",
     };
     Suggestion { label: format!("{name}:"), hint: hint.into(), insert: Some(format!("{name}:")) }
 }
@@ -161,8 +163,10 @@ mod tests {
 
     #[test]
     fn an_empty_box_offers_every_filter() {
-        assert_eq!(labels(""), ["author:", "after:", "before:", "path:"]);
-        assert_eq!(labels("  "), ["author:", "after:", "before:", "path:"]);
+        assert_eq!(labels(""), ["author:", "after:", "before:", "path:", "code:"]);
+        assert_eq!(labels("  "), ["author:", "after:", "before:", "path:", "code:"]);
+        assert_eq!(labels("co"), ["code:"]);
+        assert_eq!(suggest("code:", 5, &sources()).1[0].insert, None, "only explains");
     }
 
     #[test]

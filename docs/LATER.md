@@ -31,11 +31,11 @@ The Windows installer is step 27; what is left of it is in that step's
 The history search (Ctrl+F: summary, author, hash, branch and tag names)
 is step 28, finding text in a diff or blame step 35, whole messages step
 36, the filters `author:`, `after:`, `before:` and `path:` with the
-list that offers them step 43. Not covered yet:
+list that offers them step 43, `code:` (as `git log -S`) step 44. Not
+covered yet:
 
-- **Code changes**: commits that add or remove a string (`git log -S`) or
-  match a regex in their diff (`-G`), the slow ones, so cancellable and
-  shown as they come.
+- **A regular expression in the changes** (`git log -G`): needs a regex
+  crate; measure what it adds to the binary.
 - Settings: case sensitivity, and whether the box filters or only jumps
   (keeping the whole graph, with the other commits dimmed).
 - **In the find bar** of a diff or blame: match case, and whole words.

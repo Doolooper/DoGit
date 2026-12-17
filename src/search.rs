@@ -97,7 +97,12 @@ impl Query {
 
     /// Whether it reads commits or asks git, which is not for a frame.
     pub fn reads(&self) -> bool {
-        self.messages || !self.filters.authors.is_empty() || !self.filters.paths.is_empty()
+        self.messages || !self.filters.authors.is_empty() || !self.filters.paths.is_empty() || !self.filters.code.is_empty()
+    }
+
+    /// Whether it looks in the changes, which takes seconds on a large history.
+    pub fn looks_in_changes(&self) -> bool {
+        !self.filters.code.is_empty()
     }
 
     /// Indices into `repo.commits` of the matching commits, in history order.
@@ -108,6 +113,44 @@ impl Query {
     ///
     /// Once `stop` is set nobody waits for the answer, which is then any.
     pub fn run(&mut self, repo: &RepoData, rows: Option<&[usize]>, stop: &Stop) -> Vec<usize> {
+        self.run_in_parts(repo, rows, stop, &|_, _, _| {})
+    }
+
+    /// As `run`; while it looks in the changes, `part` hears now and then
+    /// what it found so far, and how many commits of how many it looked at.
+    pub fn run_in_parts(&mut self, repo: &RepoData, rows: Option<&[usize]>, stop: &Stop, part: &(dyn Fn(&[usize], usize, usize) + Sync)) -> Vec<usize> {
+        if self.filters.code.is_empty() {
+            return self.run_in_memory(repo, rows, stop);
+        }
+        // The rest first, as it is quick and leaves fewer to look at.
+        let mut rest = Query { filters: Filters { code: Vec::new(), ..self.filters.clone() }, ..self.clone() };
+        let candidates = if rest.words.is_empty() && rest.filters.is_empty() {
+            rows.map_or_else(|| (0..repo.commits.len()).collect(), <[usize]>::to_vec)
+        } else {
+            let found = rest.run_in_memory(repo, rows, stop);
+            self.words = rest.words;
+            found
+        };
+        // Several texts are either one.
+        let mut found: Vec<usize> = Vec::new();
+        for text in &self.filters.code {
+            let before = found.clone();
+            let total = candidates.len() * self.filters.code.len();
+            let done = candidates.len() * self.filters.code.iter().position(|t| t == text).unwrap_or(0);
+            let more = crate::pickaxe::find(repo, &candidates, text, stop, &|part_found, looked| {
+                let mut so_far: Vec<usize> = before.iter().chain(part_found).copied().collect();
+                so_far.sort_unstable();
+                so_far.dedup();
+                part(&so_far, done + looked, total);
+            });
+            found.extend(more);
+            found.sort_unstable();
+            found.dedup();
+        }
+        found
+    }
+
+    fn run_in_memory(&mut self, repo: &RepoData, rows: Option<&[usize]>, stop: &Stop) -> Vec<usize> {
         let filtered;
         let rows = if self.filters.is_empty() {
             rows
@@ -414,7 +457,7 @@ mod tests {
         let data = crate::git::load(&repo).unwrap();
         let found = |text: &str| -> Vec<&str> {
             let query = query(text);
-            assert!(query.reads() || !text.contains("author:") && !text.contains("path:"));
+            assert!(query.reads() || !text.contains("author:") && !text.contains("path:") && !text.contains("code:"));
             run(query, &data, None).into_iter().map(|i| data.commits[i].summary.as_str()).collect()
         };
         assert_eq!(found("author:grace"), ["three", "two"]);
@@ -431,6 +474,11 @@ mod tests {
         assert_eq!(found("path:docs/b.md path:src/a.rs"), ["two", "one"]);
         assert_eq!(found("path:src author:grace"), ["three"]);
         assert_eq!(found("path:nowhere"), [""; 0]);
+        // In the changes, among what the rest lets through.
+        assert_eq!(found("code:ONE"), ["one"]);
+        assert_eq!(found("code:o"), ["two", "one"], "the summary is what each file has");
+        assert_eq!(found("code:o author:grace"), ["two"]);
+        assert_eq!(found("code:o code:zzz before:2024"), ["one"], "either text");
         // Only on the rows shown.
         assert_eq!(run(query("author:grace"), &data, Some(&[0, 1])), [1]);
         // Still being typed: no filter yet, so nothing to look for.

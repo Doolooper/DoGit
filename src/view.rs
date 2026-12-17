@@ -292,6 +292,8 @@ pub struct DoGit {
     /// Counts the lines of the commit's files.
     counting: Task<()>,
     searching: Option<Task<()>>,
+    /// While a search looks in the changes: how many commits it looked at, of how many.
+    search_progress: Option<(usize, usize)>,
     /// Offered under the search box: the bytes a picked row replaces, and the rows.
     suggestions: (Range<usize>, Vec<Suggestion>),
     /// The row of them chosen with the arrows.
@@ -454,6 +456,7 @@ impl DoGit {
             blaming: Task::ready(()),
             counting: Task::ready(()),
             searching: None,
+            search_progress: None,
             suggestions: (0..0, Vec::new()),
             suggested: None,
             suggestions_closed: false,
@@ -1240,6 +1243,7 @@ impl DoGit {
 
     fn run_search(&mut self, again: bool, cx: &mut Context<Self>) {
         self.searching = None;
+        self.search_progress = None;
         let query = if self.search_open { Query::parse(self.search_field.read(cx).text(), self.search_messages) } else { None };
         let State::Ready(loaded) = &mut self.state else { return };
         let Some(query) = query else {
@@ -1259,16 +1263,35 @@ impl DoGit {
         let (repo, mut query, rows) = (Arc::clone(&loaded.repo), query, rows.map(<[usize]>::to_vec));
         let stop = Stop::default();
         let on_drop = stop.on_drop();
+        // A search in the changes takes seconds: what it found so far is shown meanwhile.
+        let (parts, arrive) = async_channel::unbounded();
+        let shown = query.clone();
+        if query.looks_in_changes() {
+            self.search_progress = Some((0, 0));
+        }
         let job = cx.background_spawn(async move {
-            let commits = query.run(&repo, rows.as_deref(), &stop);
+            let commits = query.run_in_parts(&repo, rows.as_deref(), &stop, &|found, looked, total| {
+                parts.try_send((found.to_vec(), looked, total)).ok();
+            });
             (query, commits)
         });
         self.searching = Some(cx.spawn(async move |this, cx| {
             // Typing on drops this task, and then the search stops too.
             let _on_drop = on_drop;
+            while let Ok((found, looked, total)) = arrive.recv().await {
+                let shown = shown.clone();
+                let updated = this.update(cx, |this, cx| {
+                    this.search_progress = Some((looked, total));
+                    this.show_found(shown, found, again, cx);
+                });
+                if updated.is_err() {
+                    return;
+                }
+            }
             let (query, commits) = job.await;
             this.update(cx, |this, cx| {
                 this.searching = None;
+                this.search_progress = None;
                 this.show_found(query, commits, again, cx);
             })
             .ok();
@@ -1693,10 +1716,15 @@ impl DoGit {
     /// The bar above the history.
     fn search_bar(&self, loaded: &Loaded, typing: bool, theme: &'static Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let at = self.selected.as_ref().and_then(|s| loaded.row_of(s.commit));
-        let found = match (&self.searching, &loaded.found) {
-            (Some(_), _) => "Searching…".into(),
-            (None, None) => String::new(),
-            (None, Some(found)) => match (found.view.commits.len(), at) {
+        let found = match (&self.searching, &loaded.found, self.search_progress) {
+            (Some(_), found, Some((looked, total))) if total > 0 => {
+                let count = found.as_ref().map_or(0, |found| found.view.commits.len());
+                format!("Looking in the changes… {}%, {count} found", looked * 100 / total)
+            }
+            (Some(_), _, Some(_)) => "Looking in the changes…".into(),
+            (Some(_), _, None) => "Searching…".into(),
+            (None, None, _) => String::new(),
+            (None, Some(found), _) => match (found.view.commits.len(), at) {
                 (0, _) => "No matches".into(),
                 (n, Some(at)) => format!("{} of {n}", at + 1),
                 (1, None) => "1 match".into(),
@@ -2521,7 +2549,7 @@ mod tests {
         let (view, cx) = &mut open(&repo, cx);
         keys(cx, &cmd("f"));
         // An empty box: every filter, under it.
-        assert_eq!(suggestions(view, cx), ["author:", "after:", "before:", "path:"]);
+        assert_eq!(suggestions(view, cx), ["author:", "after:", "before:", "path:", "code:"]);
         assert!(cx.debug_bounds("suggestion-0").is_some());
         // Esc over the empty box leaves the search, as without the list.
         keys(cx, "escape");
@@ -2563,6 +2591,32 @@ mod tests {
         assert_eq!(rows(view, cx), 0);
         keys(cx, "escape escape");
         assert_eq!(rows(view, cx), 3);
+    }
+
+    #[gpui::test]
+    fn searches_the_changes_for_a_text(cx: &mut TestAppContext) {
+        let (_tmp, repo) = temp_repo();
+        let commit = |summary: &str, text: &str| {
+            std::fs::write(repo.join("a.txt"), text).unwrap();
+            git(&repo, &["add", "-A"]);
+            git(&repo, &["commit", "-q", "--allow-empty", "-m", summary]);
+        };
+        commit("start", "x\n");
+        commit("add it", "x\nlet total = 1;\n");
+        commit("fix total", "x\nlet total = 2;\n");
+        commit("drop it", "x\n");
+        let (view, cx) = &mut open(&repo, cx);
+        keys(cx, &cmd("f"));
+        cx.simulate_input("code:\"total = \"");
+        cx.run_until_parked();
+        // Both lines have it once: only adding and removing it count, as with git log -S.
+        assert_eq!(shown(view, cx), ["drop it", "add it"]);
+        assert_eq!(view.read_with(cx, |view, _| view.search_progress), None);
+        // With a word, among what that leaves.
+        keys(cx, "end");
+        cx.simulate_input(" drop");
+        cx.run_until_parked();
+        assert_eq!(shown(view, cx), ["drop it"]);
     }
 
     /// The line of the match that was gone to, and how many there are.

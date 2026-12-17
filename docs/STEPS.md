@@ -60,6 +60,7 @@ from egui cheap: no Git or layout code had to change for it.
 | `src/find.rs` | Where a text is in the lines of a diff or blame, and the match after a place (tested) | No |
 | `src/search.rs` | History search: words of a query matched in summary, author, hash start and ref names, ignoring case, and in whole messages if asked, with the offsets to highlight; the filters narrow the commits first (tested) | No |
 | `src/filters.rs` | The search's filters (`author:`, `after:`, `before:`, `path:`): the text split into words and filters, quotes kept together, dates, and the commits a path's log lists (tested) | No |
+| `src/pickaxe.rs` | Commits that add or remove a text, as `git log -S` finds them (ignoring case), with `gix` on all cores, newest first and in parts (tested) | No |
 | `src/suggest.rs` | What the search box offers while typing: the filters, then authors, files and folders, or dates for the one being typed (tested) | No |
 | `src/conflicts.rs` | A merge, cherry-pick, revert or rebase in progress (gix), conflict kinds, take a side, mark resolved, continue, abort, merge tool (tested) | No |
 | `src/stash.rs` | Stash list from the `refs/stash` reflog, a stash's files, `git stash push/apply/pop/drop` (tested) | No |
@@ -1730,6 +1731,42 @@ UI work (steps 23–25) is closed for now.
       list was made for the text in the box, and there is no list while no
       history is loaded.
     - Binary on Windows 9,726,976 → 9,792,000 bytes (+65,024); tests 300.
+      Tried by hand on Windows on the same repository.
+
+44. ✅ **Search the changes: `code:`** (from "More search" in LATER.md).
+    `code:needle`, or `code:"a = 1"`, among the words: commits whose
+    changes add or remove the text, as `git log -S` finds them, ignoring
+    case like the rest of the search.
+    - `git log -S` reads one commit at a time on one core: on the
+      repository below it took 0.9 s to its first match, 17 s to its tenth
+      and 5 min 7 s for HEAD's 78,761 commits. `pickaxe.rs` does the same
+      with `gix` on all cores: a file pair counts when the text is in it a
+      different number of times before and after. Merges are left out and
+      binary files looked in, as git does; files are compared without
+      renames first, and again with them only when a file that has the
+      text came and another went, so a move does not count.
+    - It runs last, on the commits that the words and the other filters
+      let through, so `code:x author:dana` or `code:x path:src/` look at
+      far fewer. Several `code:` are either one.
+    - Threads take 64 commits at a time, newest first. Every 100 ms the
+      matches so far go to the history, which shows them; the bar says
+      "Looking in the changes… 34%, 12 found". Typing on stops it.
+    - Offered under the box with the other filters, with a line on what it
+      takes.
+    - `-G` (a regular expression) is not done: it needs a regex crate.
+
+    Measured on Windows, Katimavik's HEAD (78,761 commits), `ShardManager`
+    (`pickaxe_real_repo`):
+
+    | | First match | All | Found |
+    |---|---|---|---|
+    | `git log -i -S` | 0.9 s (case-sensitive) | 5 min 7 s | 103 |
+    | `code:` | 0.17–0.23 s | 15.6 s | 103, the same |
+
+    - Tests: counting, and the same commits as `git log -i -S` in a history
+      with an edit that keeps the count, a move, a merge, a binary file and
+      a deletion; with words and other filters; a window test.
+    - Binary on Windows 9,792,000 → 9,807,872 bytes (+15,872); tests 303.
       Tried by hand on Windows on the same repository.
 
 Check timings on any repo with (`DOGIT_TEST_FILE` adds one file's
