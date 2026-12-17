@@ -29,6 +29,7 @@ use crate::nav::{self, TreeMove};
 use crate::partial::Pick;
 use crate::parts;
 use crate::shortcuts::Action;
+use crate::stash_form::StashForm;
 use crate::stop::Stop;
 use crate::theme::{Theme, color};
 use crate::worktree::{self, StatusEntry, WorkingStatus};
@@ -42,6 +43,9 @@ const MAX_COUNTED: usize = 5_000;
 /// HEAD moved, so the history must be read again.
 pub struct Committed;
 
+/// The same for the stash list.
+pub struct Stashed;
+
 /// The file and folder lists, in the order the arrow keys go through them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Side {
@@ -52,6 +56,14 @@ pub enum Side {
 
 const SIDES: [Side; 3] = [Side::Conflicts, Side::Unstaged, Side::Staged];
 
+/// What a git action may change besides the files.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Moves {
+    Nothing,
+    Head,
+    Stashes,
+}
+
 /// What a git action did.
 enum Outcome {
     Changed,
@@ -59,7 +71,7 @@ enum Outcome {
     Committed(String),
     /// The last commit replaced by this one.
     Amended(String),
-    /// An operation was continued or aborted; what to say about it.
+    /// Something else, with what to say about it.
     Finished(String),
 }
 
@@ -154,8 +166,9 @@ pub struct Changes {
     busy: bool,
     error: Option<String>,
     info: Option<String>,
-    /// The Resolve menu, or the question before aborting or discarding.
+    /// The Resolve menu, the question before aborting or discarding, or what to stash.
     popup: Option<resolve::Popup>,
+    stash: StashForm,
     popup_focus: FocusHandle,
     /// The question is about lines of the diff, where the keyboard goes back to.
     back_to_lines: bool,
@@ -168,6 +181,7 @@ pub struct Changes {
 }
 
 impl EventEmitter<Committed> for Changes {}
+impl EventEmitter<Stashed> for Changes {}
 impl EventEmitter<Ask> for Changes {}
 
 impl Focusable for Changes {
@@ -211,6 +225,7 @@ impl Changes {
             error: None,
             info: None,
             popup: None,
+            stash: StashForm::new(cx),
             popup_focus: cx.focus_handle(),
             back_to_lines: false,
             reading: Task::ready(()),
@@ -452,11 +467,11 @@ impl Changes {
         if side == Side::Unstaged {
             let paths: Vec<String> = entries.map(|e| e.path.clone()).collect();
             self.leave(side, row);
-            self.run(cx, false, move |repo| worktree::stage(repo, &paths).map(|()| Outcome::Changed));
+            self.run(cx, Moves::Nothing, move |repo| worktree::stage(repo, &paths).map(|()| Outcome::Changed));
         } else {
             let paths = unstage_paths(entries);
             self.leave(side, row);
-            self.run(cx, false, move |repo| worktree::unstage(repo, &paths).map(|()| Outcome::Changed));
+            self.run(cx, Moves::Nothing, move |repo| worktree::unstage(repo, &paths).map(|()| Outcome::Changed));
         }
     }
 
@@ -477,9 +492,9 @@ impl Changes {
         if self.needs_attention() {
             // `git add -A` would also mark conflicted files resolved, markers and all.
             let paths: Vec<String> = entries.iter().map(|e| e.path.clone()).collect();
-            self.run(cx, false, move |repo| worktree::stage(repo, &paths).map(|()| Outcome::Changed));
+            self.run(cx, Moves::Nothing, move |repo| worktree::stage(repo, &paths).map(|()| Outcome::Changed));
         } else {
-            self.run(cx, false, |repo| worktree::stage_all(repo).map(|()| Outcome::Changed));
+            self.run(cx, Moves::Nothing, |repo| worktree::stage_all(repo).map(|()| Outcome::Changed));
         }
     }
 
@@ -491,9 +506,9 @@ impl Changes {
         if self.needs_attention() {
             // `git reset` would also forget the merge in progress and which files conflict.
             let paths = unstage_paths(entries.iter());
-            self.run(cx, false, move |repo| worktree::unstage(repo, &paths).map(|()| Outcome::Changed));
+            self.run(cx, Moves::Nothing, move |repo| worktree::unstage(repo, &paths).map(|()| Outcome::Changed));
         } else {
-            self.run(cx, false, |repo| worktree::unstage_all(repo).map(|()| Outcome::Changed));
+            self.run(cx, Moves::Nothing, |repo| worktree::unstage_all(repo).map(|()| Outcome::Changed));
         }
     }
 
@@ -593,16 +608,25 @@ impl Changes {
             match &self.amend {
                 Some(Amend { head, .. }) => {
                     let head = head.clone();
-                    self.run(cx, true, move |repo| worktree::amend(repo, &head, &message).map(Outcome::Amended));
+                    self.run(cx, Moves::Head, move |repo| worktree::amend(repo, &head, &message).map(Outcome::Amended));
                 }
-                None => self.run(cx, true, move |repo| worktree::commit(repo, &message).map(Outcome::Committed)),
+                None => self.run(cx, Moves::Head, move |repo| worktree::commit(repo, &message).map(Outcome::Committed)),
             }
         }
     }
 
-    /// Run a git action in the background, then read the status again, and
-    /// the history too if the action `moves_head`.
-    fn run(&mut self, cx: &mut Context<Self>, moves_head: bool, action: impl FnOnce(&Path) -> anyhow::Result<Outcome> + Send + 'static) {
+    /// Why nothing can be stashed now, if so.
+    pub fn cannot_stash(&self) -> Option<String> {
+        match &self.status {
+            _ if self.busy => Some("Another git command is running".into()),
+            Some(status) => status.cannot_stash(),
+            None => Some("Reading the status…".into()),
+        }
+    }
+
+    /// Run a git action in the background, then read again the status and
+    /// what else the action `moves`.
+    fn run(&mut self, cx: &mut Context<Self>, moves: Moves, action: impl FnOnce(&Path) -> anyhow::Result<Outcome> + Send + 'static) {
         if self.busy {
             return;
         }
@@ -634,8 +658,10 @@ impl Changes {
                 }
                 // Also after a failure: git may have changed something before
                 // it, as a rebase that goes on and stops at a later commit.
-                if moves_head {
-                    cx.emit(Committed);
+                match moves {
+                    Moves::Nothing => {}
+                    Moves::Head => cx.emit(Committed),
+                    Moves::Stashes => cx.emit(Stashed),
                 }
                 this.refresh(cx);
                 cx.notify();
@@ -793,6 +819,11 @@ impl Changes {
             .debug_selector(|| "amend".into())
             .when(can_amend, |el| el.on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_amend(cx))))
             .tooltip(parts::tip(cannot_amend.unwrap_or_else(|| keys::tip("Put what is staged into the last commit, or change its message", Action::Amend, cx))));
+        let cannot_stash = self.cannot_stash();
+        let stash = parts::button("stash", "Stash…", cannot_stash.is_none(), theme)
+            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.ask_stash(window, cx)))
+            .debug_selector(|| "stash".into())
+            .tooltip(parts::tip(cannot_stash.unwrap_or_else(|| keys::tip("Put the uncommitted changes aside", Action::Stash, cx))));
         let pushed = self.amend.is_some() && self.status.as_ref().is_some_and(|status| status.pushed);
         let message = |text: &String, color: Hsla| div().id("message").max_h(pt(90.0)).overflow_y_scroll().text_color(color).child(text.clone());
         div()
@@ -815,11 +846,12 @@ impl Changes {
                     .gap_2()
                     .items_center()
                     .child(parts::button("commit", label, self.can_commit(cx), theme).on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.commit(cx))).tooltip(parts::tip(self.about_commit(cx))))
-                    .child(div().text_color(color(theme.weak)).child(if self.busy {
+                    .child(div().flex_1().min_w_0().truncate().text_color(color(theme.weak)).child(if self.busy {
                         "Running git…".into()
                     } else {
                         keys::labels(Action::Commit, cx).into_iter().next().unwrap_or_default()
-                    })),
+                    }))
+                    .child(stash),
             )
             .when_some(self.error.as_ref(), |el, text| el.child(message(text, color(theme.palette.deleted))))
             .when_some(self.info.as_ref(), |el, text| el.child(message(text, color(theme.weak))))

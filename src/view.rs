@@ -18,7 +18,7 @@ use gpui::{
 use crate::badges::{BadgeRules, RowBadges};
 use crate::blame_view;
 use crate::branch_picker::{BranchPicker, PickerEvent};
-use crate::changes::{Changes, Committed};
+use crate::changes::{Changes, Committed, Stashed};
 use crate::closing::{self, Closing};
 use crate::commit_menu::{self, CommitEvent, CommitMenu};
 use crate::config::Config;
@@ -594,6 +594,7 @@ impl DoGit {
             let (path, handle) = (loaded.repo.path.clone(), loaded.repo.handle.clone());
             let changes = cx.new(|cx| Changes::new(path.clone(), handle.clone(), cx));
             cx.subscribe(&changes, |this, _, _: &Committed, cx| this.reload_history(cx)).detach();
+            cx.subscribe(&changes, |this, _, _: &Stashed, cx| this.with_stashes(cx, |stashes, cx| stashes.refresh(cx))).detach();
             // Opening the menu takes the keyboard, which needs the window.
             cx.subscribe(&changes, |this, _, Ask(target, position): &Ask, cx| {
                 let (menu, target, position) = (this.file_menu.clone(), target.clone(), *position);
@@ -976,6 +977,20 @@ impl DoGit {
         self.with_changes(cx, |changes, _| changes.close_open());
         self.with_stashes(cx, |stashes, _| stashes.close_open());
         self.with_remote(cx, Remote::close_open);
+    }
+
+    /// Ask what to stash: in the Stashes mode there, from elsewhere in Changes.
+    fn ask_stash(&mut self, _: &StashChanges, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_open(cx);
+        self.close_pickers(cx);
+        if self.mode == Mode::History {
+            self.show_mode(Mode::Changes, window, cx);
+        }
+        // Once the one that closed has given the keyboard back.
+        cx.defer_in(window, |this, window, cx| match this.mode {
+            Mode::Stashes => this.with_stashes(cx, |stashes, cx| stashes.ask_push(window, cx)),
+            _ => this.with_changes(cx, |changes, cx| changes.ask_stash(window, cx)),
+        });
     }
 
     fn choose_push(&mut self, _: &PushTo, window: &mut Window, cx: &mut Context<Self>) {
@@ -2002,6 +2017,7 @@ impl Render for DoGit {
             .on_action(cx.listener(|this, _: &Pull, _, cx| this.with_remote(cx, Remote::pull)))
             .on_action(cx.listener(|this, _: &Push, _, cx| this.with_remote(cx, Remote::push)))
             .on_action(cx.listener(Self::choose_push))
+            .on_action(cx.listener(Self::ask_stash))
             .on_action(cx.listener(|this, _: &Commit, _, cx| {
                 // Only where the message can be seen.
                 if this.mode == Mode::Changes {
@@ -2912,6 +2928,81 @@ mod tests {
         // The keyboard is back with the list, and the window's shortcuts work.
         keys(cx, &cmd("2"));
         assert_eq!(view.read_with(cx, |view, _| view.mode), Mode::Changes);
+    }
+
+    #[gpui::test]
+    fn stashes_from_the_changes_mode(cx: &mut TestAppContext) {
+        let (_tmp, repo) = stashed(&[]);
+        std::fs::write(repo.join("a.txt"), "one\ntwo\n").unwrap();
+        std::fs::write(repo.join("new.txt"), "new\n").unwrap();
+        let (view, cx) = &mut open(&repo, cx);
+        let (changes, stashes) = view.read_with(cx, |view, _| (view.changes.clone().unwrap(), view.stashes.clone().unwrap()));
+        let asks = |cx: &mut VisualTestContext| changes.read_with(cx, |c, _| c.asks_to_stash());
+        let titles = |cx: &mut VisualTestContext| stashes.read_with(cx, |s, _| s.titles().join(" "));
+        // The key goes to Changes first.
+        keys(cx, &cmd("shift-t"));
+        assert_eq!(view.read_with(cx, |view, _| view.mode), Mode::Changes);
+        assert!(asks(cx));
+        keys(cx, "escape");
+        assert!(!asks(cx));
+        assert_eq!(git(&repo, &["stash", "list"]), "");
+
+        // The button; the new file stays. What was typed before is gone.
+        press_on("stash", MouseButton::Left, cx);
+        cx.simulate_input("half done");
+        keys(cx, "enter");
+        assert!(!asks(cx));
+        changes.read_with(cx, |c, _| {
+            assert_eq!((c.info(), c.error()), (Some("Stashed"), None));
+            assert_eq!(c.paths(Side::Unstaged), ["new.txt"]);
+        });
+        assert_eq!((view.read_with(cx, |view, _| view.mode), titles(cx).as_str()), (Mode::Changes, "half done"));
+        // Only a new file is left: it is offered.
+        press_on("stash", MouseButton::Left, cx);
+        cx.simulate_input("rest");
+        keys(cx, "enter");
+        assert_eq!(titles(cx), "rest half done");
+        assert_eq!(git(&repo, &["status", "--porcelain"]), "");
+        // Nothing is left: the button does nothing, and the key says why.
+        press_on("stash", MouseButton::Left, cx);
+        assert!(!asks(cx));
+        keys(cx, &cmd("shift-t"));
+        assert!(!asks(cx));
+        assert_eq!(changes.read_with(cx, |c, _| c.info().map(String::from)).as_deref(), Some("Nothing is changed"));
+
+        // In Stashes it asks there. It closes by itself only here, when the changes go.
+        std::fs::write(repo.join("a.txt"), "one\nthree\n").unwrap();
+        keys(cx, &cmd("3"));
+        keys(cx, &cmd("shift-t"));
+        assert!(stashes.read_with(cx, |s, _| s.dialog_open()) && !asks(cx));
+        keys(cx, "escape");
+        keys(cx, &cmd("2"));
+        keys(cx, &cmd("shift-t"));
+        assert!(asks(cx));
+        git(&repo, &["checkout", "-q", "--", "a.txt"]);
+        changes.update(cx, |changes, cx| changes.refresh(cx));
+        cx.run_until_parked();
+        assert!(!asks(cx));
+        keys(cx, &cmd("1"));
+        assert_eq!(view.read_with(cx, |view, _| view.mode), Mode::History, "the keyboard is back");
+    }
+
+    /// Git would stash it, and forget that a merge was going on.
+    #[gpui::test]
+    fn a_merge_in_progress_is_not_stashed(cx: &mut TestAppContext) {
+        let (_tmp, repo) = conflicted();
+        git(&repo, &["add", "."]);
+        let (view, stashes, cx) = &mut open_stashes(&repo, cx);
+        keys(cx, &cmd("shift-t"));
+        assert!(!stashes.read_with(cx, |s, _| s.dialog_open()));
+        keys(cx, &cmd("2"));
+        keys(cx, &cmd("shift-t"));
+        view.read_with(cx, |view, cx| {
+            let changes = view.changes.as_ref().unwrap().read(cx);
+            assert!(!changes.asks_to_stash());
+            assert_eq!(changes.info(), Some("Finish or abort the merge first"));
+        });
+        assert!(repo.join(".git/MERGE_HEAD").exists());
     }
 
     #[gpui::test]
@@ -5441,6 +5532,10 @@ mod tests {
             press(&mut cx, &cmd("shift-a"));
             shoot(&mut cx, "amend");
             press(&mut cx, &cmd("shift-a"));
+            press(&mut cx, &cmd("shift-t"));
+            press(&mut cx, "h a l f");
+            shoot(&mut cx, "changes-stash");
+            press(&mut cx, "escape");
             press(&mut cx, &cmd("1"));
             press(&mut cx, &cmd("2"));
             press(&mut cx, "home tab");

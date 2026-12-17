@@ -12,7 +12,6 @@ use gpui::{
 
 use crate::changes::Changes;
 use crate::diff;
-use crate::field::Field;
 use crate::files::Files;
 use crate::find_bar::{self, FindBar};
 use crate::keys::{Cancel, Confirm, Down, Search, Up};
@@ -20,17 +19,19 @@ use crate::icons;
 use crate::look::{self, pt};
 use crate::nav::{self, TreeCursor};
 use crate::parts::{self, EdgeAt};
-use crate::stash::{self, Include, Stash, StashOp};
+use crate::stash::{self, Stash, StashOp};
+use crate::stash_form::StashForm;
 use crate::stop::Stop;
 use crate::theme::{Theme, color};
-use crate::{branches, diff_view, git};
+use crate::shortcuts::Action;
+use crate::{branches, diff_view, git, keys};
 
 const ROW: f32 = 24.0;
 
 #[derive(Clone)]
 enum Dialog {
-    /// What to take; the message is in `Stashes::message`.
-    Push(Include),
+    /// What to take and the message are in `Stashes::form`.
+    Push,
     /// Yes or no before dropping.
     Drop(Stash),
 }
@@ -68,7 +69,7 @@ pub struct Stashes {
     menu: Option<Menu>,
     /// The keyboard's place in either.
     dialog_focus: FocusHandle,
-    message: Entity<Field>,
+    form: StashForm,
     /// What the running command is doing.
     running: Option<String>,
     /// The last command's result, shown until dismissed.
@@ -121,7 +122,7 @@ impl Stashes {
             dialog: None,
             menu: None,
             dialog_focus: cx.focus_handle(),
-            message: cx.new(|cx| Field::new("Message (optional)", false, cx)),
+            form: StashForm::new(cx),
             running: None,
             result: None,
             list_scroll: UniformListScrollHandle::new(),
@@ -289,18 +290,18 @@ impl Stashes {
         !self.changes.read(cx).is_busy()
     }
 
-    fn can_stash(&self, cx: &App) -> bool {
-        self.can_write(cx) && self.changes.read(cx).count().is_some_and(|n| n > 0)
+    /// Why nothing can be stashed now, if so.
+    fn cannot_stash(&self, cx: &App) -> Option<String> {
+        self.changes.read(cx).cannot_stash()
     }
 
     /// Ask what to stash, and under which message.
     pub fn ask_push(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.can_stash(cx) {
-            self.dialog = Some(Dialog::Push(Include::Tracked));
-            self.message.update(cx, |message, cx| {
-                message.clear(cx);
-                message.take_focus(window, cx);
-            });
+        if self.cannot_stash(cx).is_none()
+            && let Some(status) = self.changes.read(cx).status().cloned()
+        {
+            self.dialog = Some(Dialog::Push);
+            self.form.open(&status, window, cx);
             cx.notify();
         }
     }
@@ -362,9 +363,9 @@ impl Stashes {
         let dialog = self.dialog.take();
         self.close_dialog(window, cx);
         match dialog {
-            Some(Dialog::Push(include)) => {
-                let message = self.message.read(cx).text().to_string();
-                self.run("Stashing…".into(), "Stashed".into(), cx, move |repo| stash::push(repo, &message, include));
+            Some(Dialog::Push) => {
+                let push = self.form.push(cx);
+                self.run("Stashing…".into(), "Stashed".into(), cx, push);
             }
             Some(Dialog::Drop(stash)) => self.run_op(StashOp::Drop, stash, cx),
             None => {}
@@ -373,9 +374,8 @@ impl Stashes {
 
     /// Choose the option `by` further down in the dialog.
     fn step_include(&mut self, by: isize, cx: &mut Context<Self>) {
-        if let Some(Dialog::Push(include)) = &mut self.dialog {
-            let at = Include::ALL.iter().position(|option| option == include).unwrap_or(0);
-            *include = Include::ALL[at.saturating_add_signed(by).min(Include::ALL.len() - 1)];
+        if let Some(Dialog::Push) = &self.dialog {
+            self.form.step(by);
             cx.notify();
         }
     }
@@ -415,6 +415,7 @@ impl Stashes {
             (None, Some(Err(error))) => Some((error.clone(), theme.palette.deleted, true)),
             (None, None) => None,
         };
+        let cannot = self.cannot_stash(cx);
         div()
             .flex()
             .flex_shrink_0()
@@ -425,9 +426,9 @@ impl Stashes {
             .border_b_1()
             .border_color(color(theme.line))
             .child(
-                parts::button("stash-changes", "Stash changes…", self.can_stash(cx), theme)
+                parts::button("stash-changes", "Stash changes…", cannot.is_none(), theme)
                     .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.ask_push(window, cx)))
-                    .tooltip(parts::tip("Put the uncommitted changes aside")),
+                    .tooltip(parts::tip(cannot.unwrap_or_else(|| keys::tip("Put the uncommitted changes aside", Action::Stash, cx)))),
             )
             .when_some(result, |el, (text, text_color, dismiss)| {
                 el.child(div().id("result").flex_1().min_w_0().max_h(pt(90.0)).overflow_y_scroll().text_color(color(text_color)).child(text))
@@ -634,15 +635,16 @@ impl Stashes {
 
     fn dialog(&self, dialog: &Dialog, theme: &'static Theme, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let (title, confirm, body) = match dialog {
-            Dialog::Push(include) => {
-                let options = Include::ALL.into_iter().enumerate().map(|(i, option)| {
-                    parts::choice(i, option.label(), option == *include, theme).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        this.dialog = Some(Dialog::Push(option));
+            Dialog::Push => {
+                let this = cx.weak_entity();
+                let pick = move |option, _: &mut Window, cx: &mut App| {
+                    this.update(cx, |this, cx| {
+                        this.form.choose(option);
                         cx.notify();
-                    }))
-                });
-                let options: Vec<_> = options.collect();
-                ("Stash changes", "Stash", div().flex().flex_col().gap_2().child(self.message.clone()).child(div().children(options)))
+                    })
+                    .ok();
+                };
+                ("Stash changes", "Stash", self.form.draw(theme, pick))
             }
             Dialog::Drop(stash) => {
                 let text = format!("Delete stash@{{{}}} \"{}\"? Its changes are lost.", stash.index, stash.title);

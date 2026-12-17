@@ -12,7 +12,7 @@ actions!(
     dogit,
     [
         Open, Reload, Quit, SwitchBranch, ShowHistory, ShowChanges, ShowStashes, Search, Find, CurrentBranch, CloseSearch, NextMatch, PreviousMatch, Up, Down,
-        PageUp, PageDown, First, Last, ExtendUp, ExtendDown, NextList, Expand, Collapse, ToggleStaged, StageAll, UnstageAll, DiscardChanges, Commit, Amend, Confirm, Cancel, ShowInHistory,
+        PageUp, PageDown, First, Last, ExtendUp, ExtendDown, NextList, Expand, Collapse, ToggleStaged, StageAll, UnstageAll, DiscardChanges, Commit, Amend, StashChanges, Confirm, Cancel, ShowInHistory,
         TogglePin, RemoveRepo, NewBranch, RenameBranch, DeleteBranch, Fetch, Pull, Push, PushTo, OpenSettings, ShowShortcuts, ZoomIn, ZoomOut, ZoomReset
     ]
 );
@@ -52,6 +52,7 @@ fn meaning(action: Action) -> (Box<dyn gpui::Action>, &'static str) {
         Action::Discard => (Box::new(DiscardChanges), "Unstaged"),
         Action::Commit => (Box::new(Commit), MAIN),
         Action::Amend => (Box::new(Amend), MAIN),
+        Action::Stash => (Box::new(StashChanges), MAIN),
         Action::Search => (Box::new(Search), MAIN),
         Action::Find => (Box::new(Find), MAIN),
         Action::CurrentBranch => (Box::new(CurrentBranch), MAIN),
@@ -207,6 +208,8 @@ fn menus() -> [Menu; 3] {
             MenuItem::action("Pull", Pull),
             MenuItem::action("Push", Push),
             MenuItem::action("Push To…", PushTo),
+            MenuItem::separator(),
+            MenuItem::action("Stash Changes…", StashChanges),
             MenuItem::separator(),
             MenuItem::action("Reload", Reload),
         ]),

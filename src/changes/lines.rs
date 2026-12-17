@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use gpui::{App, Context, Div, Hsla, MouseButton, MouseDownEvent, MouseMoveEvent, ScrollStrategy, Window, div, prelude::*};
 
-use super::{Changes, Outcome, Place, Side, resolve};
+use super::{Changes, Moves, Outcome, Place, Side, resolve};
 use crate::diff::{FileDiff, LineKind};
 use crate::diff_view::{self, Picking};
 use crate::find_bar;
@@ -174,7 +174,7 @@ impl Changes {
         }
         self.resume = resume;
         let handle = self.handle.clone();
-        self.run(cx, false, move |_| partial.run(&handle.to_thread_local(), act).map(|()| Outcome::Changed));
+        self.run(cx, Moves::Nothing, move |_| partial.run(&handle.to_thread_local(), act).map(|()| Outcome::Changed));
     }
 
     /// The diff, where lines can be picked. `file` is as for `diff_view::header`.

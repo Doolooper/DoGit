@@ -527,7 +527,8 @@ commit diff at the bottom, as before.
   branch, age, short hash. Click or arrow keys select; right-click gives
   Apply, Pop, Drop….
 - "Stash changes…" asks for an optional message and what to take: changes
-  to tracked files, also untracked files, or only staged changes.
+  to tracked files, also untracked files, or only staged changes. "Stash…"
+  beside Commit in Changes asks the same (step 39).
 - Drop asks first; Apply and Pop run at once. The result or git's error
   shows next to "Stash changes…" until clicked.
 - The right and bottom panels keep History's sizes.

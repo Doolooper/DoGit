@@ -55,6 +55,7 @@ mod settings;
 mod shortcut_list;
 mod shortcuts;
 mod stash;
+mod stash_form;
 mod stashes;
 mod stop;
 mod theme;

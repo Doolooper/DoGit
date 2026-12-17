@@ -89,6 +89,17 @@ impl WorkingStatus {
         }
     }
 
+    /// Why the changes cannot be stashed now, if so.
+    pub fn cannot_stash(&self) -> Option<String> {
+        match (&self.operation, &self.head) {
+            // Git would do it, and forget the operation without a word.
+            (Some(op), _) => Some(format!("Finish or abort {} first", op.kind.noun())),
+            _ if self.conflicted().next().is_some() => Some("Resolve the conflicts first".into()),
+            (None, None) => Some("There is no commit yet".into()),
+            (None, Some(_)) => self.entries.is_empty().then(|| "Nothing is changed".into()),
+        }
+    }
+
     /// The state of the working copy in a few words, for the tooltip of Changes.
     pub fn about(&self) -> String {
         let files = |n: usize, what: &str| format!("{n} {what}{}", if n == 1 { "" } else { "s" });
@@ -498,6 +509,21 @@ mod tests {
         assert!(parse_status("# branch.ab +0 -2\0").pushed && !parse_status("# branch.ab +1 -0\0").pushed);
         status.operation = Some(Operation { kind: crate::conflicts::OpKind::Rebase, detail: String::new() });
         assert!(status.cannot_amend().unwrap().contains("rebase"));
+    }
+
+    #[test]
+    fn says_whether_the_changes_can_be_stashed() {
+        let head = "# branch.oid abc\0# branch.head main\0";
+        let why = |text: &str| parse_status(text).cannot_stash();
+        assert_eq!(why("# branch.oid (initial)\0# branch.head main\0? one.txt\0").as_deref(), Some("There is no commit yet"));
+        assert_eq!(why(head).as_deref(), Some("Nothing is changed"));
+        assert_eq!(why(&format!("{head}? one.txt\0")), None);
+        // Left by a stash: no operation, and git refuses.
+        let conflict = "u UU N... 100644 100644 100644 100644 a b c conflict.rs\0";
+        assert_eq!(why(&format!("{head}{conflict}")).as_deref(), Some("Resolve the conflicts first"));
+        let mut status = parse_status(&format!("{head}? one.txt\0"));
+        status.operation = Some(Operation { kind: crate::conflicts::OpKind::Merge, detail: String::new() });
+        assert!(status.cannot_stash().unwrap().contains("merge"));
     }
 
     #[test]

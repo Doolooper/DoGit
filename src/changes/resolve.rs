@@ -1,13 +1,13 @@
 //! Conflicts, above the file lists of the Changes mode: the merge,
 //! cherry-pick, revert or rebase that stopped, Continue and Abort, and the
 //! conflicted files, each with a menu to resolve it. Git work is in
-//! `conflicts.rs`. Also the questions asked before aborting and discarding.
+//! `conflicts.rs`. Also the questions asked before aborting, discarding and stashing.
 
 use std::path::Path;
 
-use gpui::{ClickEvent, Context, FontWeight, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point, Window, div, point, prelude::*, uniform_list};
+use gpui::{AnyElement, App, ClickEvent, Context, FontWeight, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point, Window, div, point, prelude::*, uniform_list};
 
-use super::{Changes, Outcome, Place, ROW, Side};
+use super::{Changes, Moves, Outcome, Place, ROW, Side};
 use crate::conflicts::{self, ConflictKind, OpKind};
 use crate::discard::Discard;
 use crate::keys::{Cancel, Confirm, Down, Up};
@@ -30,6 +30,8 @@ pub enum Popup {
     Discard(Discard),
     /// The same for some lines of a file.
     Lines(Partial),
+    /// What to stash, in `Changes::stash`.
+    Stash,
 }
 
 pub struct Choice {
@@ -106,6 +108,7 @@ impl Changes {
             Some(Popup::Resolve { path, .. }) => self.conflicted(path).is_none(),
             Some(Popup::Abort(kind)) => self.operation() != Some(*kind),
             Some(Popup::Lines(partial)) => !self.list(Side::Unstaged).entries.iter().any(|e| e.path == partial.entry.path),
+            Some(Popup::Stash) => self.status.as_ref().is_some_and(|status| status.cannot_stash().is_some()),
             Some(Popup::Discard(_)) | None => false,
         };
         if stale {
@@ -163,6 +166,20 @@ impl Changes {
         cx.notify();
     }
 
+    /// Ask what to stash, and under which message; or say why it cannot be done.
+    pub fn ask_stash(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match (self.cannot_stash(), &self.status) {
+            (None, Some(status)) => {
+                self.stash.open(status, window, cx);
+                self.popup = Some(Popup::Stash);
+            }
+            // The running command has its own say.
+            _ if self.busy => {}
+            (why, _) => (self.error, self.info) = (None, why),
+        }
+        cx.notify();
+    }
+
     fn close_popup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.popup = None;
         let back = if std::mem::take(&mut self.back_to_lines) { &self.lines_focus } else { &self.focus };
@@ -182,7 +199,7 @@ impl Changes {
         match popup {
             Some(Popup::Resolve { path, choices, at, .. }) => self.resolve(path, choices[at].act, cx),
             Some(Popup::Abort(kind)) => {
-                self.run(cx, true, move |repo| conflicts::abort(repo, kind).map(|()| Outcome::Finished(format!("Aborted {}", kind.noun()))));
+                self.run(cx, Moves::Head, move |repo| conflicts::abort(repo, kind).map(|()| Outcome::Finished(format!("Aborted {}", kind.noun()))));
             }
             Some(Popup::Discard(discard)) => {
                 // A single file, or a folder: the cursor goes to the next one.
@@ -194,9 +211,13 @@ impl Changes {
                 if from_lines {
                     self.resume = Some((Side::Unstaged, false, 0));
                 }
-                self.run(cx, false, move |repo| discard.run(repo).map(|()| Outcome::Finished(discard.done())));
+                self.run(cx, Moves::Nothing, move |repo| discard.run(repo).map(|()| Outcome::Finished(discard.done())));
             }
             Some(Popup::Lines(partial)) => self.run_lines(partial, LinesAct::Discard, from_lines, cx),
+            Some(Popup::Stash) => {
+                let push = self.stash.push(cx);
+                self.run(cx, Moves::Stashes, move |repo| push(repo).map(|()| Outcome::Finished("Stashed".into())));
+            }
             None => {}
         }
     }
@@ -204,6 +225,9 @@ impl Changes {
     fn step_choice(&mut self, by: isize, cx: &mut Context<Self>) {
         if let Some(Popup::Resolve { choices, at, .. }) = &mut self.popup {
             *at = at.saturating_add_signed(by).min(choices.len() - 1);
+            cx.notify();
+        } else if let Some(Popup::Stash) = &self.popup {
+            self.stash.step(by);
             cx.notify();
         }
     }
@@ -223,7 +247,7 @@ impl Changes {
         {
             self.leave(Side::Conflicts, row);
         }
-        self.run(cx, false, move |repo| {
+        self.run(cx, Moves::Nothing, move |repo| {
             match act {
                 Act::Resolved => conflicts::mark_resolved(repo, &path)?,
                 Act::TakeSide(conflict, theirs) => conflicts::take_side(repo, &path, conflict, theirs)?,
@@ -236,7 +260,7 @@ impl Changes {
 
     pub(super) fn continue_op(&mut self, cx: &mut Context<Self>) {
         if let (Some(kind), true) = (self.operation(), self.list(Side::Conflicts).entries.is_empty()) {
-            self.run(cx, true, move |repo| conflicts::continue_op(repo, kind).map(|()| Outcome::Finished(format!("Finished {}", kind.noun()))));
+            self.run(cx, Moves::Head, move |repo| conflicts::continue_op(repo, kind).map(|()| Outcome::Finished(format!("Finished {}", kind.noun()))));
         }
     }
 
@@ -367,8 +391,8 @@ impl Changes {
                 .on_action(cx.listener(|this, _: &Down, _, cx| this.step_choice(1, cx)))
         };
         // Yes or no, in the middle of the window.
-        let question = |title: String, text: String, yes: &'static str, cx: &mut Context<Self>| {
-            let panel = with_keys(parts::dialog_panel(title, theme), cx).child(text).child(
+        let question = |title: String, body: AnyElement, yes: &'static str, cx: &mut Context<Self>| {
+            let panel = with_keys(parts::dialog_panel(title, theme), cx).child(body).child(
                 div()
                     .flex()
                     .justify_end()
@@ -404,12 +428,23 @@ impl Changes {
                 let outside = cx.listener(|this, _: &MouseDownEvent, window, cx| this.close_popup(window, cx));
                 parts::menu_over_window(with_keys(parts::menu_panel(theme), cx).children(rows), *position, outside, window)
             }
-            Popup::Abort(kind) => question(format!("Abort {}?", kind.noun()), "Its changes and the resolutions made so far are lost.".into(), "Abort", cx),
+            Popup::Abort(kind) => question(format!("Abort {}?", kind.noun()), "Its changes and the resolutions made so far are lost.".into_any_element(), "Abort", cx),
             Popup::Discard(discard) => {
                 let asked = discard.question();
-                question(asked.title.into(), asked.text, asked.confirm, cx)
+                question(asked.title.into(), asked.text.into_any_element(), asked.confirm, cx)
             }
-            Popup::Lines(partial) => question("Discard changes".into(), partial.question(), "Discard", cx),
+            Popup::Lines(partial) => question("Discard changes".into(), partial.question().into_any_element(), "Discard", cx),
+            Popup::Stash => {
+                let this = cx.weak_entity();
+                let pick = move |option, _: &mut Window, cx: &mut App| {
+                    this.update(cx, |this, cx| {
+                        this.stash.choose(option);
+                        cx.notify();
+                    })
+                    .ok();
+                };
+                question("Stash changes".into(), self.stash.draw(theme, pick).into_any_element(), "Stash", cx)
+            }
         })
     }
 }
@@ -443,6 +478,10 @@ mod tests {
                 Some(Popup::Lines(partial)) => Some(partial.question()),
                 _ => None,
             }
+        }
+
+        pub fn asks_to_stash(&self) -> bool {
+            matches!(self.popup, Some(Popup::Stash))
         }
 
         /// As the Continue button.

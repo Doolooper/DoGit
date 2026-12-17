@@ -95,7 +95,6 @@ the Windows installer (step 27).
 
 ### 7. Stashes
 
-- A Stash button in the Changes mode.
 - New branch from a stash (`git stash branch`).
 
 ## On hold

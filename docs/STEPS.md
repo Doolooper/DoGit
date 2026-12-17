@@ -70,8 +70,9 @@ from egui cheap: no Git or layout code had to change for it.
 | `src/view.rs` | The window: toolbar, History mode, search, background jobs; the tests of the window | Yes |
 | `src/changes.rs` | The Changes mode: file lists, commit box, local diff | Yes |
 | `src/changes/lines.rs` | Picking hunks and lines of its diff, with the mouse or the keys | Yes |
-| `src/changes/resolve.rs` | Its conflicts box, Resolve menu, and the questions before aborting and discarding | Yes |
+| `src/changes/resolve.rs` | Its conflicts box, Resolve menu, and the questions before aborting, discarding and stashing | Yes |
 | `src/stashes.rs` | The Stashes mode and its dialogs | Yes |
+| `src/stash_form.rs` | What is asked before stashing, for Changes and Stashes: the message and what to take | Yes |
 | `src/files.rs` | The changed files of a commit or a stash as a folder tree: rows, closed folders, the cursor | Yes |
 | `src/diff_view.rs` | The diff panel, used by all modes | Yes |
 | `src/find_bar.rs` | The bar that finds text in a diff or blame, its marks and icon | Yes |
@@ -1550,6 +1551,24 @@ UI work (steps 23–25) is closed for now.
       Looked at in drawn pictures, light and dark; not tried by hand in the
       app, or on Windows and Linux.
     - Left for later: push tags, push a branch that is not checked out.
+
+39. ✅ **A Stash button in Changes** (from LATER.md).
+    - "Stash…" at the end of the Commit row asks what the Stashes mode asks:
+      a message, and what to take. Changes stays in front and says
+      "Stashed"; the number on the Stashes button goes up.
+    - Cmd/Ctrl+Shift+T (`stash` in the config), or "Stash Changes…" in the
+      menu bar, from any mode: in Stashes it asks there, from History it
+      goes to Changes.
+    - With only untracked files changed, "Also untracked files" is chosen at
+      first; before, Enter answered "Nothing to stash".
+    - Fixed for both buttons: during a merge, cherry-pick, revert or rebase
+      nothing can be stashed. Git allows it and forgets the merge or
+      cherry-pick (tried with 2.54), so the next commit would be an ordinary
+      one. The tooltip says what to do first, as it does with conflicts, no
+      commit yet, or nothing changed.
+    - Binary on macOS 7,865,936 → 7,882,544 bytes (+16,608); tests 281.
+      Looked at in drawn pictures, light and dark; not tried by hand in the
+      app, or on Windows and Linux.
 
 Check timings on any repo with (`DOGIT_TEST_FILE` adds one file's
 history, blame and highlighting):

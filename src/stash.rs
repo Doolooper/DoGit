@@ -1,6 +1,6 @@
 //! Stashes: the list (read with `gix` from the `refs/stash` reflog), the
 //! files of one stash, and stashing, applying, popping and dropping through
-//! the `git` CLI. UI-free; `stash_view.rs` draws it.
+//! the `git` CLI. UI-free; `stashes.rs` draws it.
 
 use std::path::Path;
 
@@ -8,7 +8,7 @@ use anyhow::{Context, Result, bail};
 use gix::ObjectId;
 
 use crate::diff::{self, ChangeKind, FileChange};
-use crate::worktree::run_git;
+use crate::worktree::{WorkingStatus, run_git};
 
 /// One entry of `git stash list`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -93,6 +93,11 @@ pub enum Include {
 
 impl Include {
     pub const ALL: [Include; 3] = [Include::Tracked, Include::Untracked, Include::Staged];
+
+    /// What to offer first: untracked files too when there is nothing else.
+    pub fn fitting(status: &WorkingStatus) -> Include {
+        if status.entries.iter().all(|entry| entry.untracked) { Include::Untracked } else { Include::Tracked }
+    }
 
     pub fn label(self) -> &'static str {
         match self {
@@ -195,6 +200,15 @@ mod tests {
         assert_eq!(push_args("", Include::Tracked).join(" "), "stash push");
         assert_eq!(push_args("  wip ", Include::Untracked).join(" "), "stash push --include-untracked -m wip");
         assert_eq!(push_args("x", Include::Staged).join(" "), "stash push --staged -m x");
+    }
+
+    #[test]
+    fn offers_untracked_files_when_there_is_nothing_else() {
+        let status = crate::worktree::parse_status;
+        let changed = "1 .M N... 100644 100644 100644 a b a.txt\0";
+        assert_eq!(Include::fitting(&status(changed)), Include::Tracked);
+        assert_eq!(Include::fitting(&status(&format!("{changed}? new.txt\0"))), Include::Tracked);
+        assert_eq!(Include::fitting(&status("? new.txt\0")), Include::Untracked);
     }
 
     fn open(dir: &Path) -> gix::Repository {

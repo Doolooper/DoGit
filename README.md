@@ -47,9 +47,9 @@ as they do on the command line.
   conflicts, Changes shows what is in progress and each conflicted file:
   mark it resolved, take our or their version, open it in your editor or
   merge tool, then Continue or Abort.
-- **Stashes**: stash the working copy (with or without untracked files, or
-  only what is staged), see each stash's files and diffs, and apply, pop
-  or drop it.
+- **Stashes**: stash the working copy from Changes or Stashes (with or
+  without untracked files, or only what is staged), see each stash's files
+  and diffs, and apply, pop or drop it.
 - **Branches**: a branch window with search, the branch tree and checkout.
   "New branch…" makes one from the selected branch or tag. Right-click a
   branch to rename or delete it (or a tag, to delete it), also one on a
@@ -198,6 +198,7 @@ Control key.
 | Discard the changes of the selected file, folder or lines | Delete (⌦), ⌘⌫ | Delete, Ctrl+Backspace |
 | Commit | ⌘Enter | Ctrl+Enter |
 | Amend the last commit, or not | ⇧⌘A | Ctrl+Shift+A |
+| Stash the changes | ⇧⌘T | Ctrl+Shift+T |
 | Search the history | ⌘F | Ctrl+F |
 | Find in the diff or blame | ⌥⌘F | Ctrl+Alt+F |
 | Show the current branch only, or everything again | ⇧⌘B | Ctrl+Shift+B |
