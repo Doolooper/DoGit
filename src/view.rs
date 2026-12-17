@@ -959,6 +959,7 @@ impl DoGit {
     fn close_open(&self, cx: &mut Context<Self>) {
         self.with_changes(cx, |changes, _| changes.close_open());
         self.with_stashes(cx, |stashes, _| stashes.close_open());
+        self.with_remote(cx, Remote::close_open);
     }
 
     fn close_pickers(&self, cx: &mut Context<Self>) {
@@ -1445,7 +1446,7 @@ impl DoGit {
     fn errors(&self, theme: &'static Theme, cx: &mut Context<Self>) -> Vec<gpui::Stateful<gpui::Div>> {
         let remote = self.remote.as_ref().and_then(|remote| remote.read(cx).error()).map(|(name, error)| (format!("{name} failed"), error.to_string()));
         let commit = self.commit_menu.read(cx).error().map(|(name, error)| (format!("{name} failed"), error.to_string()));
-        let bar = |id: &'static str, (title, error): (String, String), close: gpui::Stateful<gpui::Div>| {
+        let bar = |id: &'static str, (title, error): (String, String), more: Option<gpui::Stateful<gpui::Div>>, close: gpui::Stateful<gpui::Div>| {
             div()
                 .id(id)
                 .flex()
@@ -1458,15 +1459,17 @@ impl DoGit {
                 .border_color(color(theme.line))
                 .child(div().flex_shrink_0().font_weight(gpui::FontWeight::SEMIBOLD).text_color(color(theme.palette.deleted)).child(title))
                 .child(div().id("error").flex_1().min_w_0().max_h(pt(120.0)).overflow_y_scroll().child(error))
+                .children(more)
                 .child(close.debug_selector(|| "dismiss".into()).tooltip(parts::tip("Dismiss")))
         };
         let close = || parts::button("dismiss", "", true, theme).icon(icons::CLOSE);
         let remote = remote.map(|error| {
-            bar("sync-error", error, close().on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.with_remote(cx, Remote::dismiss))))
+            let force = self.remote.as_ref().and_then(|remote| remote.update(cx, |remote, cx| remote.force_button(theme, cx)));
+            bar("sync-error", error, force, close().on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.with_remote(cx, Remote::dismiss))))
         });
         let commit = commit.map(|error| {
             let dismiss = cx.listener(|this: &mut Self, _: &ClickEvent, _, cx| this.commit_menu.update(cx, CommitMenu::dismiss));
-            bar("commit-error", error, close().on_click(dismiss))
+            bar("commit-error", error, None, close().on_click(dismiss))
         });
         remote.into_iter().chain(commit).collect()
     }
@@ -3395,6 +3398,91 @@ mod tests {
         press_on("dismiss", MouseButton::Left, cx);
         assert_eq!(ended(remote, cx), "");
         assert!(cx.debug_bounds("dismiss").is_none());
+    }
+
+    #[gpui::test]
+    fn an_amended_commit_is_pushed_by_force_after_a_question(cx: &mut TestAppContext) {
+        let (tmp, a, b) = cloned();
+        let on_remote = || git(&tmp.0.join("remote.git"), &["log", "--format=%s", "main"]).trim().replace('\n', ", ");
+        let (view, remote, cx) = &mut open_remote(&a, cx);
+        let asked = |cx: &mut VisualTestContext| remote.read_with(cx, |remote, _| remote.asks_to_force()).unwrap_or_default();
+        assert!(cx.debug_bounds("force-push").is_none());
+        git(&a, &["commit", "-q", "--amend", "-m", "better"]);
+        keys(cx, "f5");
+        assert_eq!(apart(view, cx), (1, 1));
+        assert!(cx.debug_bounds("force-push").is_none());
+        let refused = |cx: &mut VisualTestContext| {
+            press_on("push", MouseButton::Left, cx);
+            assert!(ended(remote, cx).contains("non-fast-forward"));
+            press_on("force-push", MouseButton::Left, cx);
+        };
+
+        // Escape pushes nothing, and the keyboard is back in the history.
+        refused(cx);
+        assert!(asked(cx).starts_with("This drops 1 commit from main on origin"), "{}", asked(cx));
+        keys(cx, "escape");
+        assert_eq!((asked(cx), on_remote()), (String::new(), "file.txt: one".into()));
+        keys(cx, &cmd("2"));
+        assert!(view.read_with(cx, |view, _| view.mode == Mode::Changes));
+
+        // Someone pushes while it is asked: theirs stays.
+        press_on("force-push", MouseButton::Left, cx);
+        commit_file(&b, "file.txt", "theirs\n");
+        git(&b, &["push", "-q"]);
+        keys(cx, "enter");
+        let error = ended(remote, cx);
+        assert!(error.starts_with("Force push: ") && error.contains("Nothing was overwritten"), "{error}");
+        assert_eq!(on_remote(), "file.txt: theirs, file.txt: one");
+        // Their commit is not known here: that takes a fetch, not force.
+        press_on("push", MouseButton::Left, cx);
+        assert!(ended(remote, cx).contains("fetch first"));
+        assert!(cx.debug_bounds("force-push").is_none());
+
+        // With it the question counts theirs too. A fetch, from the tray, takes the question away.
+        keys(cx, &cmd("shift-f"));
+        refused(cx);
+        assert!(!asked(cx).is_empty());
+        remote.update(cx, Remote::fetch);
+        cx.run_until_parked();
+        assert_eq!((asked(cx), ended(remote, cx)), (String::new(), "Fetch done".into()));
+        refused(cx);
+        assert!(asked(cx).starts_with("This drops 2 commits"), "{}", asked(cx));
+        press_on("confirm-force", MouseButton::Left, cx);
+        assert_eq!((ended(remote, cx), on_remote()), ("Force push done".into(), "better".into()));
+        assert_eq!(apart(view, cx), (0, 0));
+        assert!(cx.debug_bounds("force-push").is_none());
+    }
+
+    #[gpui::test]
+    fn force_is_offered_for_the_branch_that_was_refused(cx: &mut TestAppContext) {
+        let (_tmp, a, _) = cloned();
+        commit_file(&a, "file.txt", "two\n");
+        git(&a, &["push", "-q"]);
+        git(&a, &["branch", "-q", "--track", "other", "origin/main"]);
+        for branch in ["other", "main"] {
+            git(&a, &["checkout", "-q", branch]);
+            git(&a, &["reset", "-q", "--hard", "HEAD~1"]);
+        }
+        let (view, remote, cx) = &mut open_remote(&a, cx);
+        assert_eq!(apart(view, cx), (0, 1));
+        assert!(cx.debug_bounds("force-push").is_none());
+        press_on("push", MouseButton::Left, cx);
+        assert!(ended(remote, cx).contains("non-fast-forward"));
+        assert!(cx.debug_bounds("force-push").is_some());
+        // Not for another branch, nor once that is dismissed.
+        git(&a, &["checkout", "-q", "other"]);
+        keys(cx, "f5");
+        assert_eq!(apart(view, cx), (0, 1));
+        assert!(cx.debug_bounds("force-push").is_none());
+        git(&a, &["checkout", "-q", "main"]);
+        keys(cx, "f5");
+        assert!(cx.debug_bounds("force-push").is_some());
+        press_on("dismiss", MouseButton::Left, cx);
+        assert!(cx.debug_bounds("force-push").is_none());
+        press_on("push", MouseButton::Left, cx);
+        press_on("force-push", MouseButton::Left, cx);
+        keys(cx, "enter");
+        assert_eq!((ended(remote, cx), apart(view, cx)), ("Force push done".into(), (0, 0)));
     }
 
     #[gpui::test]

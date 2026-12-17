@@ -45,7 +45,8 @@ what was learned about GPUI. The last state with both apps is the commit
 - Fetch, pull and push (Shift+Cmd/Ctrl+F, L, P, or the toolbar), as in the
   egui app: the commits behind and ahead on the buttons, Publish for a
   branch without an upstream, git's progress with Cancel. Why one failed is
-  shown in full in a bar under the toolbar until it is dismissed. Staging,
+  shown in full in a bar under the toolbar until it is dismissed, with
+  "Force push…" when only that would do (step 31). Staging,
   commits and checkouts wait for a pull or a publish, not for a fetch or a
   push; no other repository opens meanwhile.
 - Changes (Cmd/Ctrl+2): unstaged and staged files as folder trees, staging

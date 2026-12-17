@@ -733,7 +733,7 @@ impl Changes {
             .child(div().h(pt(96.0)).child(self.message.clone()))
             .child(div().flex().child(amend))
             .when(pushed, |el| {
-                let text = "This commit is already pushed. The amended one can only be pushed by force, which DoGit does not do yet.";
+                let text = "This commit is already pushed. The amended one can only be pushed by force, which is offered when Push is refused.";
                 el.child(div().text_color(color(theme.palette.modified)).child(text))
             })
             .child(

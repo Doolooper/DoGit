@@ -9,7 +9,7 @@ use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 
 use crate::worktree::{git_command, run_git};
 
@@ -23,6 +23,8 @@ pub enum RemoteOp {
     Push,
     /// First push of a branch: push to the default remote and set it as upstream.
     Publish,
+    /// Put the branch in the place of its upstream, dropping commits there.
+    ForcePush(ForcePush),
 }
 
 impl RemoteOp {
@@ -32,8 +34,90 @@ impl RemoteOp {
             RemoteOp::Pull => "Pull",
             RemoteOp::Push => "Push",
             RemoteOp::Publish => "Publish",
+            RemoteOp::ForcePush(_) => "Force push",
         }
     }
+}
+
+/// A push that drops commits of the upstream, as it is asked about: from one
+/// commit to another, whatever either branch becomes in the meantime.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ForcePush {
+    branch: String,
+    /// The branch's commit, which is pushed.
+    head: String,
+    /// "origin/main", as it was last fetched.
+    upstream: String,
+    remote: String,
+    /// The branch there: "refs/heads/main".
+    remote_ref: String,
+    /// The commit that must still be there.
+    expected: String,
+    /// Commits there that `head` does not have, and the other way round.
+    dropped: u32,
+    added: u32,
+}
+
+impl ForcePush {
+    /// What a force push of `branch` would do. Git is asked where it would push
+    /// to, so that nothing but the upstream is ever overwritten.
+    pub fn read(repo: &Path, branch: &str) -> Result<Self> {
+        let format = "--format=%(objectname)%00%(upstream)%00%(upstream:short)%00%(upstream:remotename)%00%(upstream:remoteref)%00%(push)";
+        let out = run_git(repo, &["for-each-ref", format, &format!("refs/heads/{branch}")], None)?;
+        let fields: Vec<&str> = out.trim_end().split('\0').collect();
+        let &[head, tracking, upstream, remote, remote_ref, push] = fields.as_slice() else { bail!("there is no branch {branch}") };
+        if tracking.is_empty() || remote_ref.is_empty() {
+            bail!("{branch} has no upstream to push to");
+        }
+        if push != tracking {
+            bail!("git is not set up to push {branch} to its upstream, {upstream}; force push it from a terminal");
+        }
+        let expected = run_git(repo, &["rev-parse", "--verify", &format!("{tracking}^{{commit}}")], None)?.trim().to_string();
+        let counts = run_git(repo, &["rev-list", "--count", "--left-right", &format!("{head}...{expected}")], None)?;
+        let mut counts = counts.split_whitespace().map(str::parse);
+        let (Some(Ok(added)), Some(Ok(dropped))) = (counts.next(), counts.next()) else { bail!("git did not count the commits") };
+        if dropped == 0 {
+            bail!("{upstream} has no commit that {branch} does not have: a normal push will do");
+        }
+        Ok(Self {
+            branch: branch.into(),
+            head: head.into(),
+            upstream: upstream.into(),
+            remote: remote.into(),
+            remote_ref: remote_ref.into(),
+            expected,
+            dropped,
+            added,
+        })
+    }
+
+    pub fn title(&self) -> String {
+        format!("Force push {}?", self.branch)
+    }
+
+    /// What is asked before.
+    pub fn question(&self) -> String {
+        let Self { branch, upstream, remote, dropped, added, .. } = self;
+        let there = self.remote_ref.strip_prefix("refs/heads/").unwrap_or(&self.remote_ref);
+        let commits = |n: &u32| format!("{n} commit{}", if *n == 1 { "" } else { "s" });
+        let instead = match added {
+            0 => "Nothing comes in their place".into(),
+            n => format!("{} of {branch} will be there instead", commits(n)),
+        };
+        format!("This drops {} from {there} on {remote}: what {upstream} has and {branch} does not. {instead}. If {there} has changed on {remote} since the last fetch, nothing is overwritten.", commits(dropped))
+    }
+
+    fn args(&self) -> Vec<String> {
+        let Self { head, remote, remote_ref, expected, .. } = self;
+        vec!["push".into(), "--progress".into(), format!("--force-with-lease={remote_ref}:{expected}"), remote.clone(), format!("{head}:{remote_ref}")]
+    }
+}
+
+/// Whether git refused a normal push because the remote has commits, known
+/// here, that the branch does not. (When they are not known it says "fetch
+/// first".) Git does not translate these words.
+pub fn needs_force(error: &str) -> bool {
+    error.contains("(non-fast-forward)")
 }
 
 /// Run `op` in `repo`. Progress lines go to `progress` as git prints them;
@@ -47,9 +131,15 @@ pub fn run(repo: &Path, op: &RemoteOp, progress: &Sender<String>, cancel: &Arc<A
             let remote = default_remote(repo)?;
             vec!["push".into(), "--progress".into(), "--set-upstream".into(), remote, "HEAD".into()]
         }
+        RemoteOp::ForcePush(push) => push.args(),
     };
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    run_streaming(repo, &args, progress, cancel)
+    run_streaming(repo, &args, progress, cancel).map_err(|error| match op {
+        RemoteOp::ForcePush(push) if error.to_string().contains("(stale info)") => {
+            anyhow!("{error}\nNothing was overwritten: {} has changed on the remote. Fetch to see what is new there.", push.upstream)
+        }
+        _ => error,
+    })
 }
 
 /// `origin` if it exists, otherwise the only remote.
@@ -278,6 +368,7 @@ pub fn parse_percent(line: &str) -> Option<f32> {
 mod tests {
     use super::*;
     use crate::worktree;
+    use crate::worktree::tests_support::{TempDir, git, temp_repo};
     use std::sync::mpsc::channel;
 
     #[test]
@@ -356,6 +447,131 @@ mod tests {
         drop(tx);
         assert!(rx.iter().count() > 0, "git printed no progress lines");
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A bare repository, and two clones of it on `main`, which has one commit.
+    fn clones() -> (TempDir, std::path::PathBuf, std::path::PathBuf) {
+        let (tmp, a) = temp_repo();
+        let file = |name: &str| tmp.0.join(".git").join(name);
+        let (bare, b) = (file("remote.git"), file("b"));
+        git(&a, &["commit", "-q", "--allow-empty", "-m", "first"]);
+        git(&a, &["init", "-q", "--bare", "-b", "main", bare.to_str().unwrap()]);
+        git(&a, &["remote", "add", "origin", bare.to_str().unwrap()]);
+        git(&a, &["push", "-q", "-u", "origin", "main"]);
+        git(&a, &["clone", "-q", bare.to_str().unwrap(), b.to_str().unwrap()]);
+        for (key, value) in [("user.name", "Someone Else"), ("user.email", "else@example.invalid"), ("commit.gpgsign", "false")] {
+            git(&b, &["config", key, value]);
+        }
+        (tmp, a, b)
+    }
+
+    fn commit(repo: &Path, message: &str) {
+        git(repo, &["commit", "-q", "--allow-empty", "-m", message]);
+    }
+
+    /// The messages of `main` in the bare repository, the newest first.
+    fn on_remote(a: &Path) -> String {
+        git(&a.join(".git/remote.git"), &["log", "--format=%s", "main"]).trim().replace('\n', " ")
+    }
+
+    fn push(repo: &Path, op: &RemoteOp) -> Result<String> {
+        run(repo, op, &channel().0, &Arc::new(AtomicBool::new(false)))
+    }
+
+    #[test]
+    fn force_pushes_an_amended_commit() {
+        let (_tmp, a, _) = clones();
+        commit(&a, "second");
+        push(&a, &RemoteOp::Push).unwrap();
+        assert!(ForcePush::read(&a, "main").unwrap_err().to_string().contains("a normal push will do"));
+
+        git(&a, &["commit", "-q", "--amend", "--allow-empty", "-m", "better"]);
+        let error = push(&a, &RemoteOp::Push).unwrap_err().to_string();
+        assert!(needs_force(&error), "{error}");
+        let force = ForcePush::read(&a, "main").unwrap();
+        assert_eq!((force.title().as_str(), force.dropped, force.added), ("Force push main?", 1, 1));
+        assert!(force.question().starts_with("This drops 1 commit from main on origin: what origin/main has and main does not. 1 commit of main"), "{}", force.question());
+        // What was asked about is pushed, not what was committed since.
+        commit(&a, "later");
+        push(&a, &RemoteOp::ForcePush(force)).unwrap();
+        assert_eq!(on_remote(&a), "better first");
+        let status = worktree::status(&a).unwrap();
+        assert_eq!((status.ahead, status.behind), (1, 0));
+    }
+
+    #[test]
+    fn force_pushes_a_branch_that_was_reset() {
+        let (_tmp, a, _) = clones();
+        commit(&a, "second");
+        commit(&a, "third");
+        push(&a, &RemoteOp::Push).unwrap();
+        git(&a, &["reset", "-q", "--hard", "HEAD~2"]);
+        assert!(needs_force(&push(&a, &RemoteOp::Push).unwrap_err().to_string()));
+        let force = ForcePush::read(&a, "main").unwrap();
+        assert!(force.question().contains("drops 2 commits from main on origin") && force.question().contains("Nothing comes in their place"), "{}", force.question());
+        push(&a, &RemoteOp::ForcePush(force)).unwrap();
+        assert_eq!(on_remote(&a), "first");
+    }
+
+    /// Someone else pushed, and perhaps a fetch brought it in after the question.
+    #[test]
+    fn a_force_push_never_drops_what_was_not_asked_about() {
+        let (_tmp, a, b) = clones();
+        git(&a, &["commit", "-q", "--amend", "--allow-empty", "-m", "better"]);
+        let force = ForcePush::read(&a, "main").unwrap();
+        commit(&b, "theirs");
+        push(&b, &RemoteOp::Push).unwrap();
+        // Not known here: force is no answer to this one.
+        let error = push(&a, &RemoteOp::Push).unwrap_err().to_string();
+        assert!(error.contains("rejected") && !needs_force(&error), "{error}");
+        for fetched in [false, true] {
+            if fetched {
+                push(&a, &RemoteOp::Fetch).unwrap();
+            }
+            let error = push(&a, &RemoteOp::ForcePush(force.clone())).unwrap_err().to_string();
+            assert!(error.contains("(stale info)") && error.contains("Nothing was overwritten: origin/main has changed"), "{error}");
+            assert_eq!(on_remote(&a), "theirs first");
+        }
+        // Asked again, it counts theirs too.
+        assert_eq!(ForcePush::read(&a, "main").unwrap().dropped, 2);
+
+        // Nor does it bring back a branch that was deleted.
+        git(&a.join(".git/remote.git"), &["update-ref", "-d", "refs/heads/main"]);
+        let force = ForcePush::read(&a, "main").unwrap();
+        assert!(push(&a, &RemoteOp::ForcePush(force)).unwrap_err().to_string().contains("(stale info)"));
+    }
+
+    #[test]
+    fn force_pushes_only_to_the_upstream() {
+        let (_tmp, a, _) = clones();
+        git(&a, &["commit", "-q", "--amend", "--allow-empty", "-m", "better"]);
+        let refused = |why: &str| {
+            let error = ForcePush::read(&a, "main").unwrap_err().to_string();
+            assert!(error.contains(why), "{error}");
+        };
+        // Pushed to a fork: the upstream is someone else's.
+        let bare = a.join(".git/remote.git");
+        git(&a, &["remote", "add", "fork", bare.to_str().unwrap()]);
+        git(&a, &["config", "branch.main.pushRemote", "fork"]);
+        refused("not set up to push main to its upstream, origin/main");
+        git(&a, &["config", "--unset", "branch.main.pushRemote"]);
+        git(&a, &["config", "push.default", "nothing"]);
+        refused("not set up to push main");
+        git(&a, &["config", "--unset", "push.default"]);
+        assert!(ForcePush::read(&a, "main").is_ok());
+        git(&a, &["branch", "-q", "--unset-upstream"]);
+        refused("has no upstream");
+        assert!(ForcePush::read(&a, "gone").unwrap_err().to_string().contains("there is no branch gone"));
+
+        // An upstream with another name is named as it is there.
+        git(&a, &["push", "-q", "origin", "origin/main:refs/heads/release"]);
+        git(&a, &["config", "push.default", "upstream"]);
+        git(&a, &["branch", "-q", "--set-upstream-to=origin/release"]);
+        let force = ForcePush::read(&a, "main").unwrap();
+        assert!(force.question().contains("from release on origin"), "{}", force.question());
+        push(&a, &RemoteOp::ForcePush(force)).unwrap();
+        assert_eq!(git(&bare, &["log", "--format=%s", "release"]).trim(), "better");
+        assert_eq!(on_remote(&a), "first");
     }
 
     #[test]

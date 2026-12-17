@@ -36,7 +36,7 @@ from egui cheap: no Git or layout code had to change for it.
 | `src/diff.rs` | Changed files of a commit (`FileChange`) and line diffs with context (`FileDiff`, `DiffLine`) | No |
 | `src/worktree.rs` | Working-copy status (porcelain v2 parser), stage/unstage/commit/amend via the `git` CLI, local-change diffs | No |
 | `src/discard.rs` | Discarding unstaged changes: what is asked first, and the git commands (tested) | No |
-| `src/remote.rs` | Fetch/pull/push/publish via the `git` CLI with streamed progress lines and cancellation | No |
+| `src/remote.rs` | Fetch/pull/push/publish via the `git` CLI with streamed progress lines and cancellation; force push with lease and what is asked before it (tested) | No |
 | `src/fuzzy.rs` | Fuzzy matcher (best alignment, segment and run bonuses, highlight positions) | No |
 | `src/branches.rs` | Branch/tag tree by `/` and the folder a row is in, flat search, checkout plans and `git switch` | No |
 | `src/repos.rs` | Pinned / recent / last repository list in `repos.txt`, settings folder, current branch from `HEAD` | No |
@@ -71,7 +71,7 @@ from egui cheap: no Git or layout code had to change for it.
 | `src/branch_picker.rs` | The branch window (Ctrl+B) | Yes |
 | `src/repo_picker.rs` | The repository window (Ctrl+O), folder picker | Yes |
 | `src/picker.rs` | What those two share: rows, list height, footer | Yes |
-| `src/remote_view.rs` | Fetch, pull and push in the toolbar: progress, Cancel, last result | Yes |
+| `src/remote_view.rs` | Fetch, pull and push in the toolbar: progress, Cancel, last result; the question before a force push | Yes |
 | `src/commit_menu.rs` | The right-click menu of a commit and its dialogs | Yes |
 | `src/file_menu.rs` | The right-click menu of a file | Yes |
 | `src/settings.rs` | The config: applying it, and the settings menu | Yes |
@@ -175,10 +175,10 @@ UI work (steps 23–25) is closed for now.
    our pipe, and the pull was "Cancelling…" for good. In CI the test of it
    hung in 2 of about 90 rounds. Git now runs in a job object, which ends as
    one: none of 360 rounds hung. CI jobs end after 45 minutes.
-   Still to do: force push with lease (with confirmation), choosing the
-   remote/branch, fetch a single remote, auto-fetch on a timer, SSH
-   passphrase prompts (needs an askpass helper). Pull conflicts show in the
-   Changes mode since step 19.
+   Force push with lease came in step 31.
+   Still to do: choosing the remote/branch, fetch a single remote,
+   auto-fetch on a timer, SSH passphrase prompts (needs an askpass helper).
+   Pull conflicts show in the Changes mode since step 19.
 6. 🔄 **Declutter and polish (partly done).** Design in [UI.md](UI.md).
    Done:
    - Sidebar and path box removed (UI.md section 1).
@@ -1301,8 +1301,32 @@ UI work (steps 23–25) is closed for now.
     - Binary on macOS 7,550,608 → 7,583,824 bytes (+33,216); tests 227.
     - Looked at in drawn pictures, light and dark; not tried by hand in the
       app, nor on Windows and Linux.
-    - Left: force push with lease (step 5), without which an amended commit
-      that was pushed needs a terminal.
+    - An amended commit that was pushed needed a terminal until step 31.
+
+31. ✅ **Force push with lease.** For a branch whose pushed commits were
+    amended, rebased or reset.
+    - Push stays a normal push. When git refuses it as "non-fast-forward",
+      the bar that says so has "Force push…", for that branch and until the
+      bar is dismissed. Not when it says "fetch first": the remote then has
+      commits that are not known here.
+    - It asks first: the branch, the remote, how many commits are dropped
+      there and how many come instead.
+    - `git push --force-with-lease=<ref>:<id> <remote> <commit>:<ref>`, with
+      the upstream's commit and the branch's as they were counted for the
+      question. If the remote has another commit by then, git refuses, also
+      when a fetch in the background brought that one in, which a lease
+      without an id would let pass. The bar then says to fetch.
+    - Only to the upstream, and only if `git push` would go there too
+      (`%(push)` of `for-each-ref`): with a `pushRemote` or
+      `push.default = nothing` it says to use a terminal.
+    - A fetch that starts while the question is open (from the tray) closes it.
+    - Not a button in the toolbar, as first tried: at zoom 1.5 in the
+      narrowest window it left no room for the names of the repository and
+      the branch. And most branches that are apart need a pull.
+    - Binary on macOS 7,583,824 → 7,616,944 bytes (+33,120); tests 233.
+    - Looked at in drawn pictures, light and dark; tested with local remotes
+      only, not tried by hand in the app, with a server, or on Windows and
+      Linux.
 
 Check timings on any repo with (`DOGIT_TEST_FILE` adds one file's
 history, blame and highlighting):

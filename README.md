@@ -45,7 +45,9 @@ as they do on the command line.
 - **Branches**: a branch window with search, the branch tree and checkout.
 - **Repositories**: a repository window with pinned and recent repositories.
 - **Remotes**: fetch, pull and push (or publish a new branch) with progress
-  and Cancel.
+  and Cancel. When a push is refused because commits were amended, rebased or
+  reset, force push with lease, after a question that says how many commits
+  it drops.
 - **Keyboard**: arrow keys in every list and tree, and configurable
   shortcuts for every action (see below).
 - **Tray / menu bar**: on Windows and macOS, closing the window can keep

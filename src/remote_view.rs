@@ -1,5 +1,6 @@
 //! Fetch, pull and push in the toolbar: the buttons with the commits behind
 //! and ahead, or git's progress and Cancel while one runs, and how it ended.
+//! Also the question before a force push.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -7,14 +8,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::Duration;
 
-use gpui::{ClickEvent, Context, Entity, EventEmitter, Stateful, Task, Window, div, prelude::*, relative};
+use gpui::{ClickEvent, Context, Entity, EventEmitter, FocusHandle, MouseDownEvent, Stateful, Task, Window, div, prelude::*, relative};
 
 use crate::changes::Changes;
 use crate::icons::{self, Icon};
-use crate::keys;
+use crate::keys::{self, Cancel, Confirm};
 use crate::look::pt;
 use crate::parts;
-use crate::remote::{self, RemoteOp};
+use crate::remote::{self, ForcePush, RemoteOp};
 use crate::shortcuts::Action;
 use crate::theme::{Theme, color};
 
@@ -31,6 +32,8 @@ struct Running {
     /// What git said last.
     line: String,
     percent: Option<f32>,
+    /// The branch that was checked out when it started.
+    branch: Option<String>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -54,6 +57,12 @@ pub struct Remote {
     running: Option<Running>,
     last: Option<(&'static str, Ended)>,
     watching: Task<()>,
+    /// The branch whose push was refused as only force would do, while that is shown.
+    refused: Option<String>,
+    /// What a force push would do is being read, to be asked about.
+    reading: Task<()>,
+    asking: Option<ForcePush>,
+    focus: FocusHandle,
 }
 
 impl EventEmitter<Synced> for Remote {}
@@ -73,7 +82,8 @@ impl Remote {
     pub fn new(path: PathBuf, changes: Entity<Changes>, cx: &mut Context<Self>) -> Self {
         // The counts and the upstream are in the status.
         cx.observe(&changes, |_, _, cx| cx.notify()).detach();
-        Self { path, changes, running: None, last: None, watching: Task::ready(()) }
+        let focus = cx.focus_handle();
+        Self { path, changes, running: None, last: None, watching: Task::ready(()), refused: None, reading: Task::ready(()), asking: None, focus }
     }
 
     pub fn is_running(&self) -> bool {
@@ -89,8 +99,69 @@ impl Remote {
     }
 
     pub fn dismiss(&mut self, cx: &mut Context<Self>) {
-        self.last = None;
+        (self.last, self.refused) = (None, None);
         cx.notify();
+    }
+
+    /// The branch to offer a force push of: git refused to push it, and that is
+    /// still so. Being apart from the upstream is not enough: most often a pull
+    /// is what it needs.
+    fn to_force(&self, cx: &Context<Self>) -> Option<String> {
+        let status = self.changes.read(cx).status()?;
+        let here = status.branch == self.refused && status.upstream.is_some() && status.behind > 0;
+        self.refused.clone().filter(|_| here && self.running.is_none())
+    }
+
+    /// The button beside why a push was refused, when force would do it.
+    pub fn force_button(&self, theme: &'static Theme, cx: &mut Context<Self>) -> Option<Stateful<gpui::Div>> {
+        let branch = self.to_force(cx)?;
+        Some(
+            parts::button("force-push", "Force push…", true, theme)
+                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.ask_force(window, cx)))
+                .tooltip(parts::tip(format!("Put {branch} in the place of its upstream, and drop the commits that only that has. It asks first.")))
+                .debug_selector(|| "force-push".into()),
+        )
+    }
+
+    /// Ask whether to push by force, with what that drops.
+    fn ask_force(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(branch) = self.to_force(cx) else { return };
+        let path = self.path.clone();
+        let job = cx.background_spawn(async move { ForcePush::read(&path, &branch) });
+        let focused = window.focused(cx);
+        self.reading = cx.spawn_in(window, async move |this, cx| {
+            let read = job.await;
+            this.update_in(cx, |this, window, cx| {
+                match read {
+                    // Something else was opened meanwhile: leave the keyboard there.
+                    Ok(_) if window.focused(cx) != focused => return,
+                    Ok(push) => {
+                        this.asking = Some(push);
+                        this.focus.focus(window, cx);
+                    }
+                    Err(error) => {
+                        this.refused = None;
+                        this.last = Some(("Force push", Ended::Failed(parts::git_said(&format!("{error:#}")))));
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        });
+    }
+
+    /// Close the question. The window gives the keyboard back to its mode.
+    pub fn close_open(&mut self, cx: &mut Context<Self>) {
+        self.reading = Task::ready(());
+        if self.asking.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    fn confirm(&mut self, cx: &mut Context<Self>) {
+        if let Some(push) = self.asking.take() {
+            self.start(RemoteOp::ForcePush(push), cx);
+        }
     }
 
     fn ops(&self, cx: &Context<Self>) -> Ops {
@@ -133,8 +204,11 @@ impl Remote {
             let (path, op, cancel) = (self.path.clone(), op.clone(), Arc::clone(&cancel));
             cx.background_spawn(async move { remote::run(&path, &op, &sender, &cancel) })
         };
-        self.last = None;
-        self.running = Some(Running { op, progress, cancel, line: String::new(), percent: None });
+        // What was asked about may not be so after it.
+        self.close_open(cx);
+        (self.last, self.refused) = (None, None);
+        let branch = self.changes.read(cx).status().and_then(|status| status.branch.clone());
+        self.running = Some(Running { op, progress, cancel, line: String::new(), percent: None, branch });
         self.watching = cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(PROGRESS).await;
@@ -149,7 +223,13 @@ impl Remote {
             changes.update(cx, |changes, cx| if holds { changes.release(cx) } else { changes.refresh(cx) });
             this.update(cx, |this, cx| {
                 this.watching = Task::ready(());
-                let cancelled = this.running.take().is_some_and(|running| running.cancel.load(Ordering::Relaxed));
+                let running = this.running.take();
+                let cancelled = running.as_ref().is_some_and(|running| running.cancel.load(Ordering::Relaxed));
+                if let (Some(Running { op: RemoteOp::Push, branch, .. }), Err(error)) = (running, &result)
+                    && remote::needs_force(&error.to_string())
+                {
+                    this.refused = branch;
+                }
                 let ended = match result {
                     Ok(summary) => Ended::Done(summary),
                     Err(_) if cancelled => Ended::Cancelled,
@@ -249,6 +329,29 @@ impl Remote {
                 if summary.is_empty() { text } else { text.tooltip(parts::tip(summary)) }
             }))
     }
+
+    fn question(&self, push: &ForcePush, theme: &'static Theme, window: &Window, cx: &mut Context<Self>) -> gpui::Deferred {
+        let close = cx.listener(|this, _: &MouseDownEvent, _, cx| this.close_open(cx));
+        let panel = parts::dialog_panel(push.title(), theme)
+            .key_context("Dialog")
+            .track_focus(&self.focus)
+            .on_action(cx.listener(|this, _: &Confirm, _, cx| this.confirm(cx)))
+            .on_action(cx.listener(|this, _: &Cancel, _, cx| this.close_open(cx)))
+            .child(push.question())
+            .child(
+                div()
+                    .flex()
+                    .justify_end()
+                    .gap_2()
+                    .child(parts::button("cancel", "Cancel", true, theme).on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.close_open(cx))))
+                    .child(
+                        parts::button("confirm", "Force push", true, theme)
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.confirm(cx)))
+                            .debug_selector(|| "confirm-force".into()),
+                    ),
+            );
+        parts::over_window(panel, close, window)
+    }
 }
 
 impl Render for Remote {
@@ -258,7 +361,7 @@ impl Render for Remote {
             Some(running) => self.progress(running, theme, cx).flex_shrink(1.0).min_w_0(),
             None => self.buttons(theme, cx).flex_shrink_0(),
         };
-        controls.flex().items_center().gap_2()
+        controls.flex().items_center().gap_2().children(self.asking.as_ref().map(|push| self.question(push, theme, window, cx)))
     }
 }
 
@@ -277,6 +380,11 @@ mod tests {
             [ops.pull, ops.push].map(|op| op.map(|op| op.name()))
         }
 
+        /// What is asked before a force push.
+        pub fn asks_to_force(&self) -> Option<String> {
+            self.asking.as_ref().map(ForcePush::question)
+        }
+
         /// Show a running fetch that said `line`, to look at.
         pub fn pretend(&mut self, line: Option<&str>, cx: &mut Context<Self>) {
             self.last = None;
@@ -286,6 +394,7 @@ mod tests {
                 cancel: Arc::new(AtomicBool::new(false)),
                 line: line.into(),
                 percent: remote::parse_percent(line),
+                branch: None,
             });
             cx.notify();
         }
