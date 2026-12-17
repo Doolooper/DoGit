@@ -36,6 +36,7 @@ from egui cheap: no Git or layout code had to change for it.
 | `src/diff.rs` | Changed files of a commit (`FileChange`) and line diffs with context (`FileDiff`, `DiffLine`) | No |
 | `src/worktree.rs` | Working-copy status (porcelain v2 parser), stage/unstage/commit/amend via the `git` CLI, local-change diffs | No |
 | `src/discard.rs` | Discarding unstaged changes: what is asked first, and the git commands (tested) | No |
+| `src/partial.rs` | Staging, unstaging and discarding some lines: which are picked in a diff, and the file with only those changed (tested) | No |
 | `src/remote.rs` | Fetch/pull/push/publish via the `git` CLI with streamed progress lines and cancellation; force push with lease and what is asked before it (tested) | No |
 | `src/fuzzy.rs` | Fuzzy matcher (best alignment, segment and run bonuses, highlight positions) | No |
 | `src/branches.rs` | Branch/tag tree by `/` and the folder a row is in, flat search, checkout plans and `git switch` | No |
@@ -63,6 +64,7 @@ from egui cheap: no Git or layout code had to change for it.
 | `src/main.rs` | The repository argument and `--hidden`; handing off to a running copy; the window, its icon and the tray | Yes |
 | `src/view.rs` | The window: toolbar, History mode, search, background jobs; the tests of the window | Yes |
 | `src/changes.rs` | The Changes mode: file lists, commit box, local diff | Yes |
+| `src/changes/lines.rs` | Picking hunks and lines of its diff, with the mouse or the keys | Yes |
 | `src/changes/resolve.rs` | Its conflicts box, Resolve menu, and the questions before aborting and discarding | Yes |
 | `src/stashes.rs` | The Stashes mode and its dialogs | Yes |
 | `src/files.rs` | The changed files of a commit or a stash as a folder tree: rows, closed folders, the cursor | Yes |
@@ -142,10 +144,10 @@ UI work (steps 23–25) is closed for now.
    characters are safe. Git runs without a console window on Windows.
    We chose the CLI over `gix` status so results match `git status` exactly
    (config, ignore rules, autocrlf, submodules). Status on a large repo: ~170 ms.
-   Discarding changes and amending came in step 30.
-   Still to do: stage single hunks or lines, a commit-message
-   summary-length hint. (Reloading only the new commits after a commit is
-   done in step 8.)
+   Discarding changes and amending came in step 30, single hunks and lines
+   in step 32.
+   Still to do: a commit-message summary-length hint. (Reloading only the
+   new commits after a commit is done in step 8.)
 5. 🔄 **Fetch, pull, push.**
    Done: Fetch, Pull and Push buttons in the toolbar. Pull shows `↓N` and Push
    `↑N` from the last known ahead/behind counts; a branch without an upstream
@@ -1327,6 +1329,39 @@ UI work (steps 23–25) is closed for now.
     - Looked at in drawn pictures, light and dark; tested with local remotes
       only, not tried by hand in the app, with a server, or on Windows and
       Linux.
+
+32. ✅ **Stage, unstage and discard single hunks and lines.** In the diff of
+    the Changes mode.
+    - Each hunk's header has icons for all of it, where the other rows have
+      line numbers: + or −, and an arrow back for discarding. Changed lines are picked
+      with the mouse (click, drag, Shift, Cmd/Ctrl) or the keys (Tab into the
+      diff, Up/Down, Right for single lines, Shift for more), and then Space,
+      Delete or the buttons above the diff work on them. After a key the next
+      hunk is picked, so Space, Space goes through a file and on to the next
+      one, but never from the unstaged list into the staged one.
+    - No patch is made: the file is put together from its two sides with only
+      the picked lines changed. For the index it is stored with
+      `git hash-object -w` and `git update-index --index-info`; discarding
+      writes the file itself, and keeps its line endings and mode. An
+      untracked file is first made known by name (`git add -N`), which also
+      says if it can be executed.
+    - Before that, both sides are read and compared again; if they are not
+      what is on the screen, nothing is done and it says so.
+    - Of a block of changed lines, an added line takes the place of the
+      removed one it was picked with, so that "-b +B" of "a b" to "A B" makes
+      "a B".
+    - Everything picked is the same as the whole file, which can then be
+      untracked or deleted too; not for a renamed one, which stays renamed.
+    - Whole files only: deleted and conflicted ones, submodules, symbolic
+      links, and those that git does not store as they are shown (a filter
+      like LFS, an encoding, or line endings it converts, as with CRLF in the
+      index and `core.autocrlf`). The last two say so when it is tried.
+    - Two more fixed keys are in the F1 list. No new setting: `stage`,
+      `unstage` and `discard` work on lines as on files.
+    - Tested with 500 random pairs of files: all lines make the other side,
+      none changes nothing.
+    - Binary on macOS 7,616,944 → 7,650,272 bytes (+33,328); tests 247.
+    - Looked at in drawn pictures, light, dark and at zoom 1.5.
 
 Check timings on any repo with (`DOGIT_TEST_FILE` adds one file's
 history, blame and highlighting):

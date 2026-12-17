@@ -63,7 +63,7 @@ pub enum LineKind {
     Removed,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DiffLine {
     pub kind: LineKind,
     /// 1-based line number in the old file.

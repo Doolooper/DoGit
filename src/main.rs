@@ -38,6 +38,7 @@ mod keys;
 mod look;
 mod nav;
 mod palette;
+mod partial;
 mod parts;
 mod picker;
 mod presets;

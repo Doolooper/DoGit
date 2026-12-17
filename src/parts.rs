@@ -123,9 +123,13 @@ pub fn marked(text: &str, marks: &[usize], theme: &Theme) -> StyledText {
 
 /// An icon as high as the text beside it.
 pub fn icon(icon: Icon, hue: u32) -> Div {
-    let shape = canvas(|_, _, _| (), move |bounds, _, window, _| paint_icon(icon, bounds, color(hue), window));
     // As high as a line, so that a button with only an icon is as high as the others.
-    div().flex().flex_shrink_0().items_center().h(pt(21.0)).child(shape.size(pt(16.0)))
+    div().flex().flex_shrink_0().items_center().h(pt(21.0)).child(bare_icon(icon, 16.0, hue))
+}
+
+/// An icon with no room around it, `side` points wide and high.
+pub fn bare_icon(icon: Icon, side: f32, hue: u32) -> impl IntoElement {
+    canvas(|_, _, _| (), move |bounds, _, window, _| paint_icon(icon, bounds, color(hue), window)).flex_shrink_0().size(pt(side))
 }
 
 fn paint_icon(icon: Icon, bounds: Bounds<Pixels>, hue: Hsla, window: &mut Window) {

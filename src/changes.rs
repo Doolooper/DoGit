@@ -1,7 +1,8 @@
 //! The Changes mode: unstaged and staged files as folder trees, the commit
 //! message, and the diff of the selected file; conflicts are in
-//! `changes/resolve.rs`. Git runs on background threads, one action at a time.
+//! `changes/resolve.rs`, picking lines of the diff in `changes/lines.rs`. Git runs on background threads, one action at a time.
 
+mod lines;
 mod resolve;
 
 use std::collections::HashSet;
@@ -24,6 +25,7 @@ use crate::git;
 use crate::keys::{self, Collapse, DiscardChanges, Expand, ToggleStaged};
 use crate::look::{self, pt};
 use crate::nav::{self, TreeMove};
+use crate::partial::Pick;
 use crate::parts;
 use crate::shortcuts::Action;
 use crate::theme::{Theme, color};
@@ -125,6 +127,15 @@ pub struct Changes {
     /// The file whose diff is shown: the cursor's, or the last it was on.
     shown: Option<(Side, String)>,
     diff: Option<diff_view::Read>,
+    /// The file that `diff` is of: that of `shown`, except while it is read.
+    diff_of: Option<(Side, String)>,
+    /// The lines picked in the diff.
+    pick: Option<Pick>,
+    /// Pick this hunk or line (true: line) of the next diff, if it is of this list.
+    resume: Option<(Side, bool, usize)>,
+    /// The mouse went down on a line and is not up yet.
+    dragging: bool,
+    lines_focus: FocusHandle,
     diff_scroll: UniformListScrollHandle,
     message: Entity<Field>,
     amend: Option<Amend>,
@@ -137,6 +148,8 @@ pub struct Changes {
     /// The Resolve menu, or the question before aborting or discarding.
     popup: Option<resolve::Popup>,
     popup_focus: FocusHandle,
+    /// The question is about lines of the diff, where the keyboard goes back to.
+    back_to_lines: bool,
     /// Replacing one drops the older answer.
     reading: Task<()>,
     diffing: Task<()>,
@@ -171,6 +184,11 @@ impl Changes {
             cursor: None,
             shown: None,
             diff: None,
+            diff_of: None,
+            pick: None,
+            resume: None,
+            dragging: false,
+            lines_focus: cx.focus_handle(),
             diff_scroll: UniformListScrollHandle::new(),
             message,
             amend: None,
@@ -181,6 +199,7 @@ impl Changes {
             info: None,
             popup: None,
             popup_focus: cx.focus_handle(),
+            back_to_lines: false,
             reading: Task::ready(()),
             diffing: Task::ready(()),
             recalling: Task::ready(()),
@@ -305,7 +324,7 @@ impl Changes {
         self.diffing = cx.spawn(async move |this, cx| {
             let diff = job.await;
             this.update(cx, |this, cx| {
-                this.diff = Some(diff.map(Arc::new).map_err(|e| format!("{e:#}")));
+                this.show_diff(diff.map(Arc::new).map_err(|e| format!("{e:#}")));
                 cx.notify();
             })
             .ok();
@@ -562,7 +581,10 @@ impl Changes {
                     }
                     Ok(Outcome::Finished(info)) => this.info = Some(info),
                     Ok(Outcome::Changed) => {}
-                    Err(error) => this.error = Some(format!("{error:#}")),
+                    Err(error) => {
+                        this.error = Some(format!("{error:#}"));
+                        this.resume = None;
+                    }
                 }
                 // Also after a failure: git may have changed something before
                 // it, as a rebase that goes on and stops at a later commit.
@@ -809,11 +831,9 @@ impl Render for Changes {
                     .child(
                         div()
                             .key_context(match &self.cursor {
-                                Some((Side::Conflicts, _)) => "Files Conflicts",
-                                Some((Side::Unstaged, _)) => "Files Unstaged",
-                                Some((Side::Staged, _)) => "Files Staged",
-                                None => "Files",
-                            })
+                                Some((side, _)) => format!("Files {side:?}"),
+                                None => "Files".into(),
+                            }.as_str())
                             .track_focus(&self.focus)
                             .on_action(cx.listener(Self::toggle_staged))
                             .on_action(cx.listener(|this, _: &DiscardChanges, window, cx| this.discard(window, cx)))
@@ -830,7 +850,7 @@ impl Render for Changes {
                     .child(self.commit_box(theme, cx))
                     .child(parts::splitter("changes-edge", parts::EdgeAt::Right, || Edge)),
             )
-            .child(diff_view::panel(shown, self.diff.as_ref(), &self.diff_scroll, theme).flex_1().min_w_0())
+            .child(self.diff_panel(shown, theme, cx))
             .children(self.popup(theme, window, cx))
     }
 }

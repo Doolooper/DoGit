@@ -12,6 +12,7 @@ use crate::conflicts::{self, ConflictKind, OpKind};
 use crate::discard::Discard;
 use crate::keys::{Cancel, Confirm, Down, Up};
 use crate::look::{self, pt};
+use crate::partial::{Act as LinesAct, Partial};
 use crate::parts;
 use crate::theme::{Theme, color};
 use crate::worktree::StatusEntry;
@@ -27,6 +28,8 @@ pub enum Popup {
     Abort(OpKind),
     /// Yes or no before discarding changes.
     Discard(Discard),
+    /// The same for some lines of a file.
+    Lines(Partial),
 }
 
 pub struct Choice {
@@ -102,6 +105,7 @@ impl Changes {
         let stale = match &self.popup {
             Some(Popup::Resolve { path, .. }) => self.conflicted(path).is_none(),
             Some(Popup::Abort(kind)) => self.operation() != Some(*kind),
+            Some(Popup::Lines(partial)) => !self.list(Side::Unstaged).entries.iter().any(|e| e.path == partial.entry.path),
             Some(Popup::Discard(_)) | None => false,
         };
         if stale {
@@ -161,7 +165,8 @@ impl Changes {
 
     fn close_popup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.popup = None;
-        self.focus.focus(window, cx);
+        let back = if std::mem::take(&mut self.back_to_lines) { &self.lines_focus } else { &self.focus };
+        back.focus(window, cx);
         cx.notify();
     }
 
@@ -172,6 +177,7 @@ impl Changes {
             return;
         }
         let popup = self.popup.take();
+        let from_lines = self.back_to_lines;
         self.close_popup(window, cx);
         match popup {
             Some(Popup::Resolve { path, choices, at, .. }) => self.resolve(path, choices[at].act, cx),
@@ -185,8 +191,12 @@ impl Changes {
                 {
                     self.leave(Side::Unstaged, row);
                 }
+                if from_lines {
+                    self.resume = Some((Side::Unstaged, false, 0));
+                }
                 self.run(cx, false, move |repo| discard.run(repo).map(|()| Outcome::Finished(discard.done())));
             }
+            Some(Popup::Lines(partial)) => self.run_lines(partial, LinesAct::Discard, from_lines, cx),
             None => {}
         }
     }
@@ -399,6 +409,7 @@ impl Changes {
                 let asked = discard.question();
                 question(asked.title.into(), asked.text, asked.confirm, cx)
             }
+            Popup::Lines(partial) => question("Discard changes".into(), partial.question(), "Discard", cx),
         })
     }
 }
@@ -429,6 +440,7 @@ mod tests {
         pub fn asks_to_discard(&self) -> Option<String> {
             match &self.popup {
                 Some(Popup::Discard(discard)) => Some(discard.question().text),
+                Some(Popup::Lines(partial)) => Some(partial.question()),
                 _ => None,
             }
         }

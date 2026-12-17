@@ -1,6 +1,8 @@
 //! The diff of one file: a header and the lines, as long as they are.
 //! Used for a commit's files and for local changes.
 
+use std::collections::BTreeSet;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{AnyElement, App, Div, Hsla, ListHorizontalSizingBehavior, UniformListScrollHandle, div, prelude::*, uniform_list};
@@ -15,9 +17,18 @@ pub const ROW: f32 = 18.0;
 /// A diff that was read, or why it could not be.
 pub type Read = Result<Arc<FileDiff>, String>;
 
+/// Adds to a row of the diff what the mouse does there.
+pub type Dress = Rc<dyn Fn(usize, Div, &App) -> AnyElement>;
+
+/// For lines that can be picked.
+pub struct Picking {
+    pub picked: BTreeSet<usize>,
+    pub dress: Dress,
+}
+
 /// `file` is its change letter, the letter's colour and its path.
 pub fn panel(file: Option<(&str, Hsla, &str)>, diff: Option<&Read>, scroll: &UniformListScrollHandle, theme: &'static Theme) -> Div {
-    div().flex().flex_col().child(header(file, diff, theme)).child(div().flex_1().min_h_0().child(body(diff, scroll, theme)))
+    div().flex().flex_col().child(header(file, diff, theme)).child(div().flex_1().min_h_0().child(body(diff, scroll, None, theme)))
 }
 
 /// The line above a diff: the file, and how many lines were added and deleted.
@@ -43,22 +54,26 @@ pub fn note(text: &str, color: Hsla) -> AnyElement {
     div().p_3().text_color(color).child(text.to_string()).into_any_element()
 }
 
-pub fn body(diff: Option<&Read>, scroll: &UniformListScrollHandle, theme: &'static Theme) -> AnyElement {
+pub fn body(diff: Option<&Read>, scroll: &UniformListScrollHandle, picking: Option<Picking>, theme: &'static Theme) -> AnyElement {
     match diff {
         None => gpui::Empty.into_any_element(),
         Some(Err(error)) => note(error, color(theme.palette.deleted)),
         Some(Ok(diff)) => match &diff.note {
             Some(text) => note(text, color(theme.weak)),
-            None => lines(diff, scroll, theme),
+            None => lines(diff, scroll, picking, theme),
         },
     }
 }
 
-fn lines(diff: &Arc<FileDiff>, scroll: &UniformListScrollHandle, theme: &'static Theme) -> AnyElement {
+fn lines(diff: &Arc<FileDiff>, scroll: &UniformListScrollHandle, picking: Option<Picking>, theme: &'static Theme) -> AnyElement {
     // The list is as wide as its longest line.
     let widest = (0..diff.lines.len()).max_by_key(|&i| diff.lines[i].text.len());
     let shown = Arc::clone(diff);
-    let list = uniform_list("diff", diff.lines.len(), move |range, _, cx| range.map(|i| row(&shown, i, theme, cx)).collect())
+    let draw = move |i, cx: &App| match &picking {
+        None => row(&shown, i, false, theme, cx).into_any_element(),
+        Some(Picking { picked, dress }) => dress(i, row(&shown, i, picked.contains(&i), theme, cx), cx),
+    };
+    let list = uniform_list("diff", diff.lines.len(), move |range, _, cx| range.map(|i| draw(i, cx)).collect())
         .with_width_from_item(widest)
         .with_horizontal_sizing_behavior(ListHorizontalSizingBehavior::Unconstrained)
         .size_full()
@@ -67,7 +82,7 @@ fn lines(diff: &Arc<FileDiff>, scroll: &UniformListScrollHandle, theme: &'static
     div().relative().size_full().child(list).child(parts::scrollbar("diff-bar", &handle, theme)).into_any_element()
 }
 
-fn row(diff: &FileDiff, i: usize, theme: &'static Theme, cx: &App) -> Div {
+fn row(diff: &FileDiff, i: usize, picked: bool, theme: &'static Theme, cx: &App) -> Div {
     let line = &diff.lines[i];
     let (bg, sign) = match line.kind {
         LineKind::Hunk => (Some(theme.palette.diff_hunk_bg), ""),
@@ -82,6 +97,15 @@ fn row(diff: &FileDiff, i: usize, theme: &'static Theme, cx: &App) -> Div {
         LineKind::Hunk => div().text_color(weak).child(line.text.clone()),
         _ => div().child(parts::code_line(&line.text, diff.lang, line.state, theme)),
     };
+    let gutter = div()
+        .flex()
+        .flex_shrink_0()
+        .h_full()
+        .items_center()
+        .when(picked, |el| el.bg(color(theme.selection)))
+        .child(number(line.old_no))
+        .child(number(line.new_no))
+        .child(div().w(width(20.0)).flex_shrink_0().text_center().child(sign));
     div()
         .flex()
         .items_center()
@@ -91,8 +115,6 @@ fn row(diff: &FileDiff, i: usize, theme: &'static Theme, cx: &App) -> Div {
         .font(look::code_font(cx))
         .text_size(look::code_size(cx))
         .when_some(bg, |el, bg| el.bg(alpha(bg)))
-        .child(number(line.old_no))
-        .child(number(line.new_no))
-        .child(div().w(width(20.0)).flex_shrink_0().text_center().child(sign))
+        .child(gutter)
         .child(code.pr_4())
 }

@@ -22,7 +22,9 @@ fn fixed() -> Vec<(&'static str, String)> {
         ("One screen up / down", "Page Up / Page Down".into()),
         ("First / last row", "Home / End".into()),
         ("Close / open a folder", "Left / Right".into()),
-        ("From the history to a commit's files, and back", "Tab".into()),
+        ("From the history to a commit's files, or from changed files to the diff, and back", "Tab".into()),
+        ("In the diff of a changed file: a single line / the whole hunk", "Right / Left".into()),
+        ("In the diff of a changed file: pick more", "Shift+Up / Shift+Down".into()),
         ("Next / previous match, in the search box", "Enter / Shift+Enter".into()),
         ("Settings", shortcuts::cmd(",")),
     ]

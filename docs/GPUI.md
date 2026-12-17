@@ -52,7 +52,8 @@ what was learned about GPUI. The last state with both apps is the commit
 - Changes (Cmd/Ctrl+2): unstaged and staged files as folder trees, staging
   by button, double click or Space, stage and unstage all, the diff of the
   selected file, and committing (Cmd/Ctrl+Enter). The status is read again
-  after each action and when the window comes to the front.
+  after each action and when the window comes to the front. Hunks and lines
+  of the diff can be picked too (step 32).
 - Conflicts, in a box above the file lists as in the egui app: what is in
   progress, Continue and Abort (which asks first), and each conflicted file
   with a Resolve menu (button, right click or Space): mark resolved, ours,

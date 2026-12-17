@@ -12,7 +12,7 @@ actions!(
     dogit,
     [
         Open, Reload, Quit, SwitchBranch, ShowHistory, ShowChanges, ShowStashes, Search, CurrentBranch, CloseSearch, NextMatch, PreviousMatch, Up, Down,
-        PageUp, PageDown, First, Last, NextList, Expand, Collapse, ToggleStaged, StageAll, UnstageAll, DiscardChanges, Commit, Amend, Confirm, Cancel, ShowInHistory,
+        PageUp, PageDown, First, Last, ExtendUp, ExtendDown, NextList, Expand, Collapse, ToggleStaged, StageAll, UnstageAll, DiscardChanges, Commit, Amend, Confirm, Cancel, ShowInHistory,
         TogglePin, RemoveRepo, Fetch, Pull, Push, OpenSettings, ShowShortcuts, ZoomIn, ZoomOut, ZoomReset
     ]
 );
@@ -144,8 +144,10 @@ pub fn apply(entries: &[(String, Vec<String>)], cx: &mut App) -> Vec<String> {
         bind("shift-enter", PreviousMatch, "Search", cx),
         bind("tab", NextList, "DoGit && !Dialog && !Field", cx),
         bind("shift-tab", NextList, "DoGit && !Dialog && !Field", cx),
-        bind("right", Expand, "Files", cx),
-        bind("left", Collapse, "Files", cx),
+        bind("right", Expand, "Files || Lines", cx),
+        bind("left", Collapse, "Files || Lines", cx),
+        bind("shift-up", ExtendUp, "Lines", cx),
+        bind("shift-down", ExtendDown, "Lines", cx),
     ];
     // After the fixed ones: of two as deep, the later one wins.
     for action in Action::ALL {

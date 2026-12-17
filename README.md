@@ -32,9 +32,10 @@ as they do on the command line.
   (Rust, C/C++, C#, Java, Kotlin, Swift, Go, JavaScript/TypeScript, Python,
   Ruby, PHP, shell, SQL, config files, HTML/XML, CSS, Markdown and more).
 - **Changes**: unstaged and staged files as folder trees; stage or unstage
-  a file, a folder or everything; commit with a summary and details, or
-  amend the last commit. Discard the changes of a file, a folder or
-  everything that is not staged, after a question.
+  a file, a folder or everything, or single hunks and lines of the diff;
+  commit with a summary and details, or amend the last commit. Discard the
+  changes of a file, a folder, a hunk, some lines or everything that is not
+  staged, after a question.
 - **Conflicts**: when a merge, pull, cherry-pick, revert or rebase stops on
   conflicts, Changes shows what is in progress and each conflicted file:
   mark it resolved, take our or their version, open it in your editor or
@@ -179,9 +180,9 @@ Control key.
 | History / Changes / Stashes | ⌘1 / ⌘2 / ⌘3 | Ctrl+1 / Ctrl+2 / Ctrl+3 |
 | Reload | F5, ⌘R | F5, Ctrl+R |
 | Fetch / Pull / Push | ⇧⌘F / ⇧⌘L / ⇧⌘P | Ctrl+Shift+F / L / P |
-| Stage or unstage the selected file or folder | Space | Space |
+| Stage or unstage the selected file, folder or lines | Space | Space |
 | Stage all / Unstage all | ⇧⌘S / ⇧⌘U | Ctrl+Shift+S / U |
-| Discard the changes of the selected file or folder | Delete (⌦), ⌘⌫ | Delete, Ctrl+Backspace |
+| Discard the changes of the selected file, folder or lines | Delete (⌦), ⌘⌫ | Delete, Ctrl+Backspace |
 | Commit | ⌘Enter | Ctrl+Enter |
 | Amend the last commit, or not | ⇧⌘A | Ctrl+Shift+A |
 | Search the history | ⌘F | Ctrl+F |
@@ -194,6 +195,12 @@ In lists (not configurable): Up/Down, Page Up/Down and Home/End move the
 selection, Left/Right close or open folders, and Tab goes from the history
 to a commit's files and back. Esc leaves a search, or a file's history, for the whole
 history.
+
+In Changes, Tab goes from the files to the diff and back. There, Up/Down
+pick a hunk, Right goes to single lines and Left back to the hunk, and
+Shift+Up/Down pick more. With the mouse, click or drag over changed lines;
+Shift+click picks up to a line, ⌘/Ctrl+click adds one or takes it out, and
+a click on a hunk's header picks all of it.
 
 ## Development
 

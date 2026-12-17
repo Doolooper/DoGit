@@ -1107,6 +1107,8 @@ impl DoGit {
         if self.mode == Mode::History {
             self.in_files = !self.in_files;
             self.focus_mode(window, cx);
+        } else if self.mode == Mode::Changes {
+            self.with_changes(cx, |changes, cx| changes.next_list(window, cx));
         }
     }
 
@@ -1734,7 +1736,7 @@ impl DoGit {
             .child(side("show-blame", "Blame", true, cx).tooltip(parts::tip("Who last changed each line")));
         let weak = color(theme.weak);
         let body = match (self.blame, file, &selected.blame) {
-            (false, ..) => diff_view::body(selected.diff.as_ref(), &self.diff_scroll, theme),
+            (false, ..) => diff_view::body(selected.diff.as_ref(), &self.diff_scroll, None, theme),
             (true, None, _) => gpui::Empty.into_any_element(),
             (true, Some(file), _) if file.is_submodule => diff_view::note("A submodule has no blame.", weak),
             (true, Some(file), _) if !can_blame(file) => diff_view::note("The file was deleted in this commit.", weak),
@@ -2236,6 +2238,144 @@ mod tests {
         keys(cx, "backspace");
         keys(cx, "home delete");
         assert_eq!((asked(cx), message(changes, cx)), (String::new(), "ex".into()));
+    }
+
+    /// A file with two hunks, changed: a and b at its start, y and z at its end.
+    fn two_hunks() -> (TempDir, PathBuf) {
+        let (tmp, repo) = temp_repo();
+        let middle: String = (0..10).map(|i| format!("{i}\n")).collect();
+        for file in ["one.txt", "two.txt"] {
+            std::fs::write(repo.join(file), format!("a\nb\n{middle}y\nz\n")).unwrap();
+        }
+        git(&repo, &["add", "."]);
+        git(&repo, &["commit", "-q", "-m", "first"]);
+        std::fs::write(repo.join("one.txt"), format!("A\nB\n{middle}Y\nZ\n")).unwrap();
+        std::fs::write(repo.join("two.txt"), format!("a\nb\n{middle}y\nZ\n")).unwrap();
+        (tmp, repo)
+    }
+
+    /// The lines that are staged, as "-old +new".
+    fn staged_lines(repo: &Path) -> String {
+        let diff = git(repo, &["diff", "--cached", "-U0"]);
+        diff.lines().filter(|line| line.starts_with(['+', '-']) && line.len() == 2).collect::<Vec<_>>().join(" ")
+    }
+
+    #[gpui::test]
+    fn stages_hunks_and_lines_with_the_keyboard(cx: &mut TestAppContext) {
+        let (_tmp, repo) = two_hunks();
+        let (_view, changes, cx) = &mut open_changes(&repo, cx);
+        let picked = |cx: &mut VisualTestContext| changes.read_with(cx, |c, _| c.picked());
+        assert_eq!(picked(cx), "");
+        // Tab goes to the first hunk, the arrows to the others.
+        keys(cx, "tab");
+        assert_eq!(picked(cx), "-a -b +A +B");
+        keys(cx, "down");
+        assert_eq!(picked(cx), "-y -z +Y +Z");
+        keys(cx, "up shift-down");
+        assert_eq!(picked(cx), "-a -b +A +B -y -z +Y +Z");
+        // Right: line by line. Left: the hunk again.
+        keys(cx, "up right down shift-down");
+        assert_eq!(picked(cx), "-b +A");
+        keys(cx, "left");
+        assert_eq!(picked(cx), "-a -b +A +B");
+
+        // Space stages it, and goes on with the next.
+        keys(cx, "space");
+        assert_eq!(staged_lines(&repo), "-a -b +A +B");
+        assert_eq!((lists(changes, cx), picked(cx)), (["".into(), "one.txt two.txt".into(), "one.txt".into()], "-y -z +Y +Z".into()));
+        // The last of a file: the next file.
+        keys(cx, "space");
+        assert_eq!(lists(changes, cx), ["", "two.txt", "one.txt"]);
+        assert_eq!((changes.read_with(cx, |c, _| c.shown().map(String::from)).as_deref(), picked(cx)), (Some("two.txt"), "-z +Z".into()));
+        // After the last of all, nothing is unstaged by the same key.
+        keys(cx, "space");
+        assert_eq!((lists(changes, cx), picked(cx)), (["".into(), "".into(), "one.txt two.txt".into()], "".into()));
+
+        // Unstaging a line of the staged diff. Tab and Esc go back to the files.
+        keys(cx, "tab home tab right");
+        assert_eq!((changes.read_with(cx, |c, _| c.shown().map(String::from)).as_deref(), picked(cx)), (Some("one.txt"), "-a".into()));
+        keys(cx, "space");
+        assert_eq!(staged_lines(&repo), "-b +A +B -y -z +Y +Z -z +Z");
+        assert_eq!(picked(cx), "-b");
+        keys(cx, "escape");
+        assert_eq!(picked(cx), "");
+        keys(cx, "end");
+        assert_eq!(changes.read_with(cx, |c, _| c.cursor_name()), "two.txt");
+        assert_eq!(changes.read_with(cx, |c, _| c.error().map(String::from)), None);
+    }
+
+    #[gpui::test]
+    fn picks_lines_with_the_mouse(cx: &mut TestAppContext) {
+        let (_tmp, repo) = two_hunks();
+        let (view, changes, cx) = &mut open_changes(&repo, cx);
+        let picked = |cx: &mut VisualTestContext| changes.read_with(cx, |c, _| c.picked());
+        let at = |row: &'static str, cx: &mut VisualTestContext| cx.debug_bounds(row).unwrap().origin + point(px(100.0), px(9.0));
+        // Header, -a -b +A +B, three lines; header, three lines, -y -z +Y +Z.
+        press_on("line-1", MouseButton::Left, cx);
+        assert_eq!(picked(cx), "-a");
+        let secondary = cx.update(|_, cx| Modifiers::secondary_key(cx));
+        for (row, modifiers, now) in [
+            ("line-3", secondary, "-a +A"),
+            ("line-1", secondary, "+A"),
+            ("line-13", Modifiers::shift(), "-a -b +A +B -y -z"),
+            ("line-6", Modifiers::none(), ""),
+            ("line-8", Modifiers::none(), "-y -z +Y +Z"),
+        ] {
+            let at = at(row, cx);
+            cx.simulate_click(at, modifiers);
+            assert_eq!(picked(cx), now, "{row}");
+        }
+        // Dragging, also over lines that are not changed. Moving after it picks nothing.
+        let (from, to, past) = (at("line-2", cx), at("line-6", cx), at("line-12", cx));
+        cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
+        assert_eq!(picked(cx), "-b +A +B");
+        cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_move(past, None, Modifiers::none());
+        assert_eq!(picked(cx), "-b +A +B");
+
+        // What is picked stays when the same is read again.
+        changed(view, HISTORY, cx);
+        assert_eq!(picked(cx), "-b +A +B");
+        press_on("stage-lines", MouseButton::Left, cx);
+        assert_eq!(staged_lines(&repo), "-b +A +B");
+
+        // The buttons of a hunk: no line is picked by them. Rows: header, -a, six lines, ...
+        let header = at("line-0", cx);
+        cx.simulate_click(header, Modifiers::none());
+        assert_eq!(picked(cx), "-a");
+        keys(cx, "escape");
+        let second = changes.read_with(cx, |c, _| c.diff_rows()) - 8;
+        let button: &'static str = format!("discard-hunk-{second}").leak();
+        press_on(button, MouseButton::Left, cx);
+        let asked = |cx: &mut VisualTestContext| changes.read_with(cx, |c, _| c.asks_to_discard()).unwrap_or_default();
+        assert_eq!((asked(cx), picked(cx)), ("Discard 4 lines of the changes to one.txt? This cannot be undone.".into(), "".into()));
+        keys(cx, "enter");
+        assert!(std::fs::read_to_string(repo.join("one.txt")).unwrap().replace('\r', "").ends_with("9\ny\nz\n"));
+        press_on("stage-hunk-0", MouseButton::Left, cx);
+        assert_eq!(staged_lines(&repo), "-a -b +A +B");
+        assert_eq!(lists(changes, cx), ["", "two.txt", "one.txt"]);
+    }
+
+    #[gpui::test]
+    fn lines_that_changed_since_are_not_taken(cx: &mut TestAppContext) {
+        let (_tmp, repo) = two_hunks();
+        let (view, changes, cx) = &mut open_changes(&repo, cx);
+        let text = std::fs::read_to_string(repo.join("one.txt")).unwrap();
+        // Not seen yet when Space is pressed.
+        keys(cx, "tab");
+        std::fs::write(repo.join("one.txt"), text.replace("B\n", "other\n")).unwrap();
+        keys(cx, "space");
+        assert!(changes.read_with(cx, |c, _| c.error().unwrap().contains("has changed since")));
+        assert_eq!((staged_lines(&repo), changes.read_with(cx, |c, _| c.picked())), (String::new(), String::new()));
+        // A question about lines closes when they are others.
+        keys(cx, "down delete");
+        assert!(changes.read_with(cx, |c, _| c.asks_to_discard().is_some()));
+        std::fs::write(repo.join("one.txt"), text.replace("Y\n", "why\n")).unwrap();
+        changed(view, HISTORY, cx);
+        assert_eq!(changes.read_with(cx, |c, _| c.asks_to_discard()), None);
+        keys(cx, &cmd("1"));
+        assert_eq!(view.read_with(cx, |view, _| view.mode), Mode::History);
     }
 
     #[gpui::test]
@@ -4689,6 +4829,13 @@ mod tests {
             press(&mut cx, &cmd("shift-a"));
             shoot(&mut cx, "amend");
             press(&mut cx, &cmd("shift-a"));
+            press(&mut cx, &cmd("1"));
+            press(&mut cx, &cmd("2"));
+            press(&mut cx, "home tab");
+            shoot(&mut cx, "pick-hunk");
+            press(&mut cx, "right shift-down shift-down");
+            shoot(&mut cx, "pick-lines");
+            press(&mut cx, "escape");
             let changes = cx.update(|cx| view.read(cx).changes.clone().unwrap());
             cx.update_window(window, |_, window, cx| changes.update(cx, |changes, cx| changes.discard_all(window, cx))).unwrap();
             cx.run_until_parked();

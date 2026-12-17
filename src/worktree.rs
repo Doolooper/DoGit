@@ -369,36 +369,46 @@ pub fn entry_diff(repo: &gix::Repository, entry: &StatusEntry, staged: bool) -> 
         if file.is_none() {
             return Ok(FileDiff { note: Some(format!("In conflict: {}. The file is not in the working copy.", kind.describe())), ..FileDiff::default() });
         }
-        let mut diff = diff_bytes_eol(&entry.path, head_blob(repo, &entry.path)?.as_deref(), file.as_deref());
+        let sides = without_crlf(head_blob(repo, &entry.path)?.unwrap_or_default(), file.unwrap_or_default());
+        let mut diff = diff::diff_file(&entry.path, &sides.old, &sides.new);
         diff.note = diff.note.or_else(|| diff.lines.is_empty().then(|| format!("In conflict: {}.", kind.describe())));
         return Ok(diff);
     }
-    if staged {
-        let source = entry.orig_path.as_deref().unwrap_or(&entry.path);
-        let old = head_blob(repo, source)?;
-        let new = index_blob(repo, &entry.path)?;
-        Ok(diff::diff_file(&entry.path, old.as_deref().unwrap_or_default(), new.as_deref().unwrap_or_default()))
-    } else {
-        let old = if entry.untracked { None } else { index_blob(repo, &entry.path)? };
-        let full = workdir.join(&entry.path);
-        if full.is_dir() {
-            return Ok(FileDiff { note: Some("Submodule or nested repository.".into()), ..FileDiff::default() });
-        }
-        let new = read_worktree(workdir, &entry.path)?;
-        Ok(diff_bytes_eol(&entry.path, old.as_deref(), new.as_deref()))
+    if !staged && workdir.join(&entry.path).is_dir() {
+        return Ok(FileDiff { note: Some("Submodule or nested repository.".into()), ..FileDiff::default() });
     }
+    let sides = sides(repo, entry, staged)?;
+    Ok(diff::diff_file(&entry.path, &sides.old, &sides.new))
 }
 
-/// Like `diff::diff_bytes`, but ignores CRLF in the working-tree side when the
-/// index side uses LF, as Git does with `core.autocrlf`.
-fn diff_bytes_eol(path: &str, index: Option<&[u8]>, worktree: Option<&[u8]>) -> FileDiff {
-    let index = index.unwrap_or_default();
-    let worktree = worktree.unwrap_or_default();
-    if !index.contains_str("\r\n") && worktree.contains_str("\r\n") {
-        let normalized = worktree.replace("\r\n", "\n");
-        return diff::diff_file(path, index, &normalized);
+/// The two texts whose diff is shown.
+pub struct Sides {
+    pub old: Vec<u8>,
+    pub new: Vec<u8>,
+    /// The file as it is, when `new` has other line endings.
+    pub raw: Option<Vec<u8>>,
+}
+
+/// HEAD's and the staged version of a file, or the staged one and the file.
+pub fn sides(repo: &gix::Repository, entry: &StatusEntry, staged: bool) -> Result<Sides> {
+    if staged {
+        let source = entry.orig_path.as_deref().unwrap_or(&entry.path);
+        let (old, new) = (head_blob(repo, source)?, index_blob(repo, &entry.path)?);
+        return Ok(Sides { old: old.unwrap_or_default(), new: new.unwrap_or_default(), raw: None });
     }
-    diff::diff_file(path, index, worktree)
+    let workdir = repo.workdir().context("bare repository has no working copy")?;
+    let old = if entry.untracked { None } else { index_blob(repo, &entry.path)? };
+    Ok(without_crlf(old.unwrap_or_default(), read_worktree(workdir, &entry.path)?.unwrap_or_default()))
+}
+
+/// Ignores CRLF in the working-tree side when the index side uses LF, as Git
+/// does with `core.autocrlf`.
+fn without_crlf(old: Vec<u8>, new: Vec<u8>) -> Sides {
+    if !old.contains_str("\r\n") && new.contains_str("\r\n") {
+        Sides { old, new: new.replace("\r\n", "\n"), raw: Some(new) }
+    } else {
+        Sides { old, new, raw: None }
+    }
 }
 
 fn head_blob(repo: &gix::Repository, path: &str) -> Result<Option<Vec<u8>>> {
@@ -524,8 +534,12 @@ mod tests {
 
     #[test]
     fn crlf_worktree_matches_lf_index() {
-        assert!(diff_bytes_eol("a.txt", Some(b"a\nb\n"), Some(b"a\r\nb\r\n")).note.is_some());
-        assert_eq!(diff_bytes_eol("a.txt", Some(b"a\nb\n"), Some(b"a\r\nc\r\n")).additions, 1);
+        let diff = |new: &[u8]| {
+            let sides = without_crlf(b"a\nb\n".to_vec(), new.to_vec());
+            diff::diff_file("a.txt", &sides.old, &sides.new)
+        };
+        assert!(diff(b"a\r\nb\r\n").note.is_some());
+        assert_eq!(diff(b"a\r\nc\r\n").additions, 1);
     }
 
     /// Stage, unstage and commit in a throwaway repository.
