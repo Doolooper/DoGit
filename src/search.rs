@@ -3,17 +3,22 @@
 //!
 //! A query is split at spaces and every word must be found, ignoring case,
 //! in the commit's summary, its author's name, one of its branch and tag
-//! names, or at the start of its hash. UI-free.
+//! names, or at the start of its hash. Only a word that is nowhere like that is
+//! looked for by its letters ("tlbr" for "toolbar"). UI-free.
 
 use std::collections::HashSet;
 
 use gix::ObjectId;
 
+use crate::fuzzy::similar;
 use crate::git::{CommitInfo, RepoData};
 
 /// Fewer hex digits than this are not looked up as a hash (git's own minimum
 /// for a short hash); "fe" would match one commit in 256.
 const MIN_HASH: usize = 4;
+
+/// Fewer letters than this are in order in too many texts to say anything.
+const MIN_SIMILAR: usize = 3;
 
 /// Up to this many rows are searched at once, in well under a frame; more
 /// go to a background thread.
@@ -22,31 +27,103 @@ pub const INLINE_ROWS: usize = 20_000;
 /// What to look for: the words typed, in lower case.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Query {
-    words: Vec<String>,
+    words: Vec<Word>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Word {
+    text: String,
+    by: By,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum By {
+    /// As it was typed.
+    Text,
+    /// Its letters in one word, as no commit has it as it was typed.
+    Letters,
+    /// Its letters in words near each other, as no word has them all.
+    Across,
+}
+
+impl Word {
+    /// Byte offsets of the letters of its matches in `text`, ascending.
+    fn marks(&self, text: &str) -> Vec<usize> {
+        if self.by != By::Text {
+            return similar(&self.text, text, self.by == By::Across).unwrap_or_default();
+        }
+        let (mut marks, mut from) = (Vec::new(), 0);
+        while let Some((start, end)) = find(text, &self.text, from) {
+            marks.extend(text[start..end].char_indices().map(|(i, _)| start + i));
+            from = end;
+        }
+        marks
+    }
+
+    fn is_in(&self, text: &str) -> bool {
+        match self.by {
+            By::Text => find(text, &self.text, 0).is_some(),
+            by => similar(&self.text, text, by == By::Across).is_some(),
+        }
+    }
+
+    fn is_in_commit(&self, commit: &CommitInfo) -> bool {
+        self.is_in(&commit.summary) || self.is_in(&commit.author_name) || self.by == By::Text && hash_starts_with(commit.id, &self.text)
+    }
+
+    /// The commits with a branch or tag that has it. Few have any.
+    fn named(&self, repo: &RepoData) -> HashSet<usize> {
+        let hits = repo.labels.iter().filter(|(_, labels)| labels.iter().any(|l| self.is_in(&l.name)));
+        hits.filter_map(|(id, _)| repo.index_of.get(id).copied()).collect()
+    }
 }
 
 impl Query {
     /// `None` when there is nothing to look for.
     pub fn parse(text: &str) -> Option<Query> {
-        let words: Vec<String> = text.split_whitespace().map(str::to_lowercase).collect();
+        let words: Vec<Word> = text.split_whitespace().map(|word| Word { text: word.to_lowercase(), by: By::Text }).collect();
         (!words.is_empty()).then_some(Query { words })
     }
 
     /// Indices into `repo.commits` of the matching commits, in history order.
     /// Looks only at `rows` (ascending) when given, else at every commit.
-    pub fn run(&self, repo: &RepoData, rows: Option<&[usize]>) -> Vec<usize> {
-        // Few commits have branches or tags: find those first, per word.
-        let named: Vec<HashSet<usize>> = self
-            .words
-            .iter()
-            .map(|word| {
-                let hits = repo.labels.iter().filter(|(_, labels)| labels.iter().any(|l| find(&l.name, word, 0).is_some()));
-                hits.filter_map(|(id, _)| repo.index_of.get(id).copied()).collect()
-            })
-            .collect();
+    ///
+    /// When there are none, words that none of them has are looked for by
+    /// their letters instead, and from then on the query is for those.
+    pub fn run(&mut self, repo: &RepoData, rows: Option<&[usize]>) -> Vec<usize> {
+        let found = self.matching(repo, rows);
+        if !found.is_empty() {
+            return found;
+        }
+        let anywhere = |word: &Word| {
+            let named = word.named(repo);
+            let has = |i: usize| named.contains(&i) || word.is_in_commit(&repo.commits[i]);
+            rows.map_or_else(|| (0..repo.commits.len()).any(has), |rows| rows.iter().copied().any(has))
+        };
+        let (alone, mut changed) = (self.words.len() == 1, false);
+        for word in &mut self.words {
+            if word.text.chars().count() < MIN_SIMILAR || !alone && anywhere(word) {
+                continue;
+            }
+            changed = true;
+            word.by = By::Letters;
+            if !anywhere(word) {
+                word.by = By::Across;
+            }
+        }
+        if changed { self.matching(repo, rows) } else { found }
+    }
+
+    /// The words that were found by their letters only, as typed but in lower case.
+    pub fn by_letters(&self) -> Vec<&str> {
+        self.words.iter().filter(|word| word.by != By::Text).map(|word| word.text.as_str()).collect()
+    }
+
+    fn matching(&self, repo: &RepoData, rows: Option<&[usize]>) -> Vec<usize> {
+        let named: Vec<HashSet<usize>> = self.words.iter().map(|word| word.named(repo)).collect();
         let matches = |&i: &usize| {
             let commit = &repo.commits[i];
-            self.words.iter().zip(&named).all(|(word, named)| in_commit(commit, word) || named.contains(&i))
+            self.words.iter().zip(&named).all(|(word, named)| word.is_in_commit(commit) || named.contains(&i))
         };
         match rows {
             Some(rows) => rows.iter().copied().filter(matches).collect(),
@@ -56,14 +133,7 @@ impl Query {
 
     /// Byte offsets of the characters of `text` that match, ascending.
     pub fn marks(&self, text: &str) -> Vec<usize> {
-        let mut marks = Vec::new();
-        for word in &self.words {
-            let mut from = 0;
-            while let Some((start, end)) = find(text, word, from) {
-                marks.extend(text[start..end].char_indices().map(|(i, _)| start + i));
-                from = end;
-            }
-        }
+        let mut marks: Vec<usize> = self.words.iter().flat_map(|word| word.marks(text)).collect();
         marks.sort_unstable();
         marks.dedup();
         marks
@@ -71,7 +141,7 @@ impl Query {
 
     /// As `marks`, for a shown short hash of `id`.
     pub fn hash_marks(&self, id: ObjectId, shown: usize) -> Vec<usize> {
-        let longest = self.words.iter().filter(|word| hash_starts_with(id, word)).map(String::len).max();
+        let longest = self.words.iter().map(|word| word.text.as_str()).filter(|word| hash_starts_with(id, word)).map(str::len).max();
         (0..longest.unwrap_or(0).min(shown)).collect()
     }
 }
@@ -84,10 +154,6 @@ pub fn step(at: Option<usize>, len: usize, back: bool) -> Option<usize> {
         (None, _) => Some(if back { len - 1 } else { 0 }),
         (Some(at), _) => Some((at + if back { len - 1 } else { 1 }) % len),
     }
-}
-
-fn in_commit(commit: &CommitInfo, word: &str) -> bool {
-    find(&commit.summary, word, 0).is_some() || find(&commit.author_name, word, 0).is_some() || hash_starts_with(commit.id, word)
 }
 
 /// Is `word` (lower case) the start of the hash, and long enough to mean one?
@@ -205,6 +271,19 @@ mod tests {
         assert_eq!(found("ada crash", None), [""; 0]);
         assert_eq!(found("main", None), ["Fix the Toolbar"]);
         assert_eq!(found("toolbar", Some(&[1, 2])), ["Fix a crash", "Add the toolbar"]);
+        // By letters only what is nowhere as typed: "tool" keeps its own matches.
+        assert_eq!(found("tlbr", None), ["Fix the Toolbar", "Fix a crash", "Add the toolbar"]);
+        assert_eq!(found("tlbr grace fix", None), ["Fix the Toolbar", "Fix a crash"]);
+        assert_eq!(found("grc", Some(&[1, 2])), ["Fix a crash"], "an author");
+        assert_eq!(found("crash", Some(&[0, 2])), [""; 0]);
+        assert_eq!(found("fixtool", None), ["Fix the Toolbar"], "across words");
+        assert_eq!(found("tb", None), [""; 0], "too short");
+        assert_eq!(found("olbr", None), [""; 0]);
+        let mut near = query("Tlbr grace");
+        near.run(&data, None);
+        assert_eq!((near.by_letters(), near.marks("Grace: toolbar")), (vec!["tlbr"], vec![0, 1, 2, 3, 4, 7, 10, 11, 13]));
+        let mut exact = query("grace ada");
+        assert!(exact.run(&data, None).is_empty() && exact.by_letters().is_empty(), "both are there, only not together");
         let hash = data.commits[1].id.to_string();
         assert_eq!(found(&hash[..12], None), ["Fix a crash"]);
     }
@@ -218,7 +297,7 @@ mod tests {
         let repo = crate::git::load(std::path::Path::new(&path)).unwrap();
         let hash = repo.commits[repo.commits.len() / 2].id.to_string();
         println!("{} commits", repo.commits.len());
-        for text in ["e", "fix", "merge pull", "zzzzzz", "größe", &hash[..8]] {
+        for text in ["e", "fix", "merge pull", "zzzzzz", "größe", "tlbr", "updt deps", "rfctr", "fixtest", "accnt", "eee", &hash[..8]] {
             let times: Vec<_> = (0..5)
                 .map(|_| {
                     let start = std::time::Instant::now();
@@ -226,7 +305,12 @@ mod tests {
                     start.elapsed()
                 })
                 .collect();
-            println!("  {text:?}: {} matches, {:?}", query(text).run(&repo, None).len(), times.iter().min().unwrap());
+            let mut query = query(text);
+            let found = query.run(&repo, None);
+            println!("  {text:?}: {} matches, {:?} {}", found.len(), times.iter().min().unwrap(), if query.by_letters().is_empty() { "" } else { "by letters" });
+            if std::env::var_os("DOGIT_TEST_SHOW").is_some() && !query.by_letters().is_empty() {
+                found.iter().step_by(found.len() / 12 + 1).for_each(|&i| println!("      {}", repo.commits[i].summary));
+            }
         }
     }
 }

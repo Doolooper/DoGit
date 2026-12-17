@@ -38,7 +38,7 @@ from egui cheap: no Git or layout code had to change for it.
 | `src/discard.rs` | Discarding unstaged changes: what is asked first, and the git commands (tested) | No |
 | `src/partial.rs` | Staging, unstaging and discarding some lines: which are picked in a diff, and the file with only those changed (tested) | No |
 | `src/remote.rs` | Fetch/pull/push/publish via the `git` CLI with streamed progress lines and cancellation; force push with lease and what is asked before it (tested) | No |
-| `src/fuzzy.rs` | Fuzzy matcher (best alignment, segment and run bonuses, highlight positions) | No |
+| `src/fuzzy.rs` | Fuzzy matcher (best alignment, segment and run bonuses, highlight positions), and the stricter one of the history search | No |
 | `src/branches.rs` | Branch/tag tree by `/` and the folder a row is in, flat search, checkout plans and `git switch` | No |
 | `src/branch_ops.rs` | Deleting a branch or tag and renaming a branch: what is asked first, the checks of a new name, the git commands (tested) | No |
 | `src/repos.rs` | Pinned / recent / last repository list in `repos.txt`, settings folder, current branch from `HEAD` | No |
@@ -1205,7 +1205,8 @@ UI work (steps 23–25) is closed for now.
     - `search.rs`: every word must be in the summary, the author's name or
       a branch or tag name, or start the hash (from 4 digits), ignoring
       case. Plain substrings, not `fuzzy.rs`, which would match most
-      summaries. Up to 20,000 rows are searched in the frame, more on a
+      summaries (step 34 added a stricter one for words that are nowhere).
+      Up to 20,000 rows are searched in the frame, more on a
       background thread. It searches the rows shown: everything, the
       current branch only, or one file's history.
     - The matches are shown as the HEAD view is, with a dot per row and no
@@ -1390,6 +1391,38 @@ UI work (steps 23–25) is closed for now.
     - Looked at in drawn pictures, light and dark; not tried by hand in the
       app, or on Windows and Linux.
     - Still to do: delete a branch on the remote, new branch from here.
+
+34. ✅ **Fuzzy search in the history.** "tlbr" finds "toolbar", "updt deps"
+    finds "Update loot-core deps".
+    - What is found as typed is shown alone, as before. Only when that is
+      nothing, each word of three letters or more that no commit has is
+      looked for by its letters, and the bar says so. So a search that
+      worked finds the same as before, and the list, which is in the order
+      of the history and not best first, does not fill with chance matches.
+    - Strict on purpose (`fuzzy::similar`): the first letter starts a word,
+      and the others follow in that word. Only if no word has them all may
+      they go on at the start of one of the next two words ("fixtool" in
+      "Fix the toolbar"). The first try let them jump to any later word: in
+      a repository of 6,275 commits "tlbr" then found 41, now 9, all of them
+      a toolbar or titlebar; "rfctr" 124, now 91 around "refactor".
+    - Not for swapped or wrong letters ("toolabr").
+
+    Measured on macOS (Apple silicon), on a generated repository of 357,000
+    commits (not the one of step 28), best of 5, one thread. More than
+    20,000 rows are searched in the background.
+
+    | Query | Matches | Time |
+    |---|---|---|
+    | `fix` (as typed) | 18,607 | 65 ms |
+    | `merge pull` (as typed) | 903 | 68 ms |
+    | `tlbr` | 19,090 | 172 ms |
+    | `updt deps` | 196 | 444 ms |
+    | `fixtest` (two words) | 252 | 141 ms |
+    | `eee` | 8 | 655 ms |
+    | `zzzzzz` | 0 | 105 ms |
+
+    Binary on macOS unchanged at 7,700,064 bytes; tests 255. Looked at in
+    drawn pictures; not tried by hand in the app, or on Windows and Linux.
 
 Check timings on any repo with (`DOGIT_TEST_FILE` adds one file's
 history, blame and highlighting):

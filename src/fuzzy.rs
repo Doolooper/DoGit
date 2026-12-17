@@ -1,6 +1,8 @@
-//! Fuzzy matching for the branch and repository windows.
+//! Fuzzy matching: `fuzzy_match` for the branch and repository windows, which
+//! put the best match first, and the stricter `similar` for the history, which
+//! stays in its order.
 //!
-//! Every query character must appear in the candidate, in order, ignoring
+//! For `fuzzy_match` every query character must appear in the candidate, in order, ignoring
 //! case. Among all ways to match, the best-scoring one is chosen: matches at
 //! the start of the name or of a segment (after `/`, `-`, `_`, `.`, space,
 //! `\`) and runs of consecutive characters score higher; skipped characters
@@ -109,9 +111,136 @@ pub fn fuzzy_match(query: &str, candidate: &str) -> Option<Match> {
     Some(Match { score: best, positions })
 }
 
+/// Does `text` have the letters of `word` (lower case) in order, the first at
+/// the start of a word? "tlbr" is in "Fix toolbar", "olbr" is not. All in one
+/// word; or with `across` also going on at the start of one of the next two,
+/// as "fixtool" in "Fix the toolbar". Gives the byte offsets of the letters.
+pub fn similar(word: &str, text: &str, across: bool) -> Option<Vec<usize>> {
+    let lower = |c: char| c.to_lowercase().next().unwrap_or(c);
+    // Most texts do not even have the letters: say so before anything is allocated.
+    let has_letters = if word.is_ascii() {
+        // ASCII bytes are never part of another character in UTF-8.
+        let mut bytes = text.bytes();
+        word.bytes().all(|wanted| bytes.any(|b| b.to_ascii_lowercase() == wanted))
+    } else {
+        let mut chars = text.chars();
+        word.chars().all(|wanted| chars.any(|c| lower(c) == wanted))
+    };
+    if word.is_empty() || !has_letters {
+        return None;
+    }
+    let chars: Vec<(usize, char)> = text.char_indices().collect();
+    let places = chars.iter().enumerate().map(|(j, &(_, c))| {
+        let before = j.checked_sub(1).map(|before| chars[before].1);
+        let place = if !c.is_alphanumeric() {
+            Place::Between
+        } else if before.is_none_or(|before| !before.is_alphanumeric()) {
+            Place::Start
+        } else if before.is_some_and(char::is_lowercase) && c.is_uppercase() {
+            Place::Hump
+        } else {
+            Place::Inside
+        };
+        (lower(c), place)
+    });
+    let mut search = Similar { word: word.chars().collect(), text: places.collect(), across, failed: Vec::new(), at: Vec::new() };
+    search.failed = vec![false; search.word.len() * chars.len()];
+    let found = (0..chars.len()).any(|j| matches!(search.text[j].1, Place::Start | Place::Hump) && search.rest(0, j));
+    found.then(|| search.at.iter().map(|&j| chars[j].0).collect())
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Place {
+    Start,
+    /// The "B" of "toolBar".
+    Hump,
+    Inside,
+    Between,
+}
+
+struct Similar {
+    word: Vec<char>,
+    text: Vec<(char, Place)>,
+    across: bool,
+    /// Letter by place: tried, and it does not go on from there.
+    failed: Vec<bool>,
+    at: Vec<usize>,
+}
+
+impl Similar {
+    /// Letter `i` at `j`, and the others after it.
+    fn rest(&mut self, i: usize, j: usize) -> bool {
+        let tried = i * self.text.len() + j;
+        if self.failed[tried] || self.text[j].0 != self.word[i] {
+            return false;
+        }
+        self.at.push(j);
+        if i + 1 == self.word.len() {
+            return true;
+        }
+        // Words begun since `j`, and whether a hump was passed.
+        let (mut begun, mut hump, mut left) = (0, false, false);
+        for next in j + 1..self.text.len() {
+            let place = self.text[next].1;
+            match place {
+                Place::Start => (begun, hump) = (begun + 1, false),
+                Place::Hump => hump = true,
+                Place::Between => left = true,
+                Place::Inside => {}
+            }
+            if next > j + 1 && left && !self.across || begun > 2 {
+                break;
+            }
+            let goes_on = match place {
+                Place::Start | Place::Hump => true,
+                Place::Inside => !hump && begun == 0,
+                Place::Between => false,
+            };
+            if (next == j + 1 || goes_on) && self.rest(i + 1, next) {
+                return true;
+            }
+        }
+        self.at.pop();
+        self.failed[tried] = true;
+        false
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::fuzzy_match;
+    use super::{fuzzy_match, similar};
+
+    #[test]
+    fn similar_words_start_where_words_do() {
+        let spelled = |word: &str, text: &str, across: bool| {
+            similar(word, text, across).map(|at| at.iter().map(|&i| text[i..].chars().next().unwrap()).collect::<String>())
+        };
+        assert_eq!(similar("tlbr", "Fix toolbar", false), Some(vec![4, 7, 8, 10]));
+        assert_eq!(spelled("uitb", "the BigUiTab", false).as_deref(), Some("UiTb"));
+        // What is between words counts when it was typed.
+        assert_eq!(spelled("fix-tl", "a fix-tool", false).as_deref(), Some("fix-tl"));
+        assert_eq!(spelled("fixtl", "a fix-tool", false), None);
+        // The first "t" goes nowhere, the second does.
+        assert_eq!(similar("tlr", "the taller", false), Some(vec![4, 6, 9]));
+        assert_eq!(similar("größe", "Die GRÖSSE, GRÖßE", false), Some(vec![13, 14, 15, 17, 19]));
+        for (word, text) in [("olbr", "Fix toolbar"), ("tlbr", "total number"), ("abc", ""), ("", "abc"), ("toolbra", "toolbar")] {
+            assert_eq!(similar(word, text, true), None, "{word} in {text}");
+        }
+        // Over to the next two words, at their start.
+        assert_eq!(spelled("fixtool", "Fix the Toolbar", true).as_deref(), Some("FixTool"));
+        assert_eq!(spelled("ftb", "Fix the bar", true).as_deref(), Some("Ftb"));
+        assert_eq!(spelled("ftb", "Fix the bar", false), None);
+        assert_eq!(spelled("fixtool", "Fix a very old tool", true), None);
+        assert_eq!(spelled("fixool", "Fix the tool", true), None);
+    }
+
+    #[test]
+    fn similar_gives_up_soon() {
+        let text = "a".repeat(800);
+        assert!(similar(&format!("{}b", "a".repeat(60)), &format!("{text} cb"), true).is_none());
+        let text = "a ".repeat(400);
+        assert!(similar(&format!("{}bc", "a".repeat(60)), &format!("{text}d d d b c"), true).is_none());
+    }
 
     fn score(q: &str, c: &str) -> i32 {
         fuzzy_match(q, c).map(|m| m.score).unwrap_or(i32::MIN)

@@ -22,7 +22,8 @@ as they do on the command line.
   hash or message, check it out, put a branch or tag on it, cherry-pick or
   revert it, or reset the current branch to it.
 - **Search** (⌘F / Ctrl+F): filters the history as you type, by summary,
-  author, hash, branch or tag, with the matches highlighted. Enter and
+  author, hash, branch or tag, with the matches highlighted. A word that is
+  nowhere is looked for by its letters: "tlbr" finds "toolbar". Enter and
   Shift+Enter go through them; Esc shows the whole history again at the
   commit you found.
 - **File history and blame**: right-click a file for its history across

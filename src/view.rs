@@ -1153,14 +1153,18 @@ impl DoGit {
         };
         let rows = loaded.unsearched().map(|view| &view.commits[..]);
         if rows.map_or(loaded.repo.commits.len(), <[usize]>::len) <= search::INLINE_ROWS {
+            let mut query = query;
             let commits = query.run(&loaded.repo, rows);
             self.show_found(query, commits, again, cx);
             return;
         }
-        let (repo, wanted, rows) = (Arc::clone(&loaded.repo), query.clone(), rows.map(<[usize]>::to_vec));
-        let job = cx.background_spawn(async move { wanted.run(&repo, rows.as_deref()) });
+        let (repo, mut query, rows) = (Arc::clone(&loaded.repo), query, rows.map(<[usize]>::to_vec));
+        let job = cx.background_spawn(async move {
+            let commits = query.run(&repo, rows.as_deref());
+            (query, commits)
+        });
         self.searching = Some(cx.spawn(async move |this, cx| {
-            let commits = job.await;
+            let (query, commits) = job.await;
             this.update(cx, |this, cx| {
                 this.searching = None;
                 this.show_found(query, commits, again, cx);
@@ -1503,6 +1507,9 @@ impl DoGit {
                 (n, None) => format!("{n} matches"),
             },
         };
+        let by_letters = loaded.found.as_ref().filter(|found| self.searching.is_none() && !found.view.commits.is_empty()).map(|found| found.query.by_letters());
+        let similar = by_letters.filter(|words| !words.is_empty()).map(|words| format!("  ·  similar, as nothing has “{}”", words.join("” or “")));
+        let found = found + &similar.unwrap_or_default();
         div()
             .key_context("Search")
             .on_action(cx.listener(|this, _: &NextMatch, _, cx| this.next_match(false, cx)))
@@ -2117,6 +2124,24 @@ mod tests {
         cx.simulate_input("nothing like it");
         cx.run_until_parked();
         assert_eq!(rows(view, cx), 0);
+        // "Cmt" is nowhere, so it finds the words with its letters; "5" is as before.
+        keys(cx, &cmd("a"));
+        cx.simulate_input("Cmt 5");
+        cx.run_until_parked();
+        let by_letters = |cx: &mut VisualTestContext| {
+            view.read_with(cx, |view, _| match &view.state {
+                State::Ready(loaded) => loaded.found.as_ref().map(|found| found.query.by_letters().join(" ")),
+                _ => None,
+            })
+        };
+        assert_eq!((rows(view, cx), by_letters(cx).as_deref()), (15, Some("cmt")));
+        keys(cx, "enter");
+        assert!(selected(view, cx).is_some());
+        // Once a commit has it as typed, only that one is left.
+        git(&repo, &["commit", "-q", "--allow-empty", "-m", "cmt 5"]);
+        cx.update(|_, cx| view.update(cx, |view, cx| view.reload_history(cx)));
+        cx.run_until_parked();
+        assert_eq!((rows(view, cx), by_letters(cx).as_deref()), (1, Some("")));
     }
 
     #[gpui::test]
@@ -4877,6 +4902,11 @@ mod tests {
             press(&mut cx, &cmd("f"));
             press(&mut cx, &letters("step diff"));
             shoot(&mut cx, "search");
+            press(&mut cx, &cmd("a"));
+            press(&mut cx, &letters("tlbr"));
+            shoot(&mut cx, "search-similar");
+            press(&mut cx, &cmd("a"));
+            press(&mut cx, &letters("step diff"));
             press(&mut cx, "escape");
             // The history of the file whose diff is open, its blame, and the menu.
             let commit = cx.update(|cx| view.read(cx).selected.as_ref().unwrap().commit);
