@@ -79,7 +79,7 @@ what was learned about GPUI. The last state with both apps is the commit
   egui app's `config.toml`, which is read again when the window comes to the
   front and before each change; a number on the gear counts its problems.
   Failed git commands and crashes go to the same `dogit.log`.
-- The egui app's 21 shortcuts with its default keys, changed by `[keys]`:
+- The egui app's 21 shortcuts with its default keys (two more since), changed by `[keys]`:
   several keys for an action or none, and different ones for staging and
   unstaging. Plain keys are text while typing. The menu bar, tooltips and the
   Commit button show the keys in use. F1 (also in the settings menu) lists

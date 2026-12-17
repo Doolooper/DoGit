@@ -21,6 +21,10 @@ pub struct WorkingStatus {
     pub upstream: Option<String>,
     pub ahead: u32,
     pub behind: u32,
+    /// The id of HEAD's commit, when there is one.
+    pub head: Option<String>,
+    /// The upstream had that commit when it was last fetched or pushed to.
+    pub pushed: bool,
     pub entries: Vec<StatusEntry>,
     /// A merge, cherry-pick, revert or rebase in progress.
     pub operation: Option<Operation>,
@@ -42,6 +46,8 @@ pub struct StatusEntry {
     pub conflict: Option<ConflictKind>,
     /// A conflicted file that still has conflict markers in it.
     pub markers: bool,
+    /// A repository of its own: a submodule, or an untracked folder with a `.git`.
+    pub nested: bool,
 }
 
 impl StatusEntry {
@@ -69,6 +75,16 @@ impl WorkingStatus {
 
     pub fn conflicted(&self) -> impl Iterator<Item = &StatusEntry> {
         self.entries.iter().filter(|e| e.is_conflicted())
+    }
+
+    /// Why the last commit cannot be amended now, if so.
+    pub fn cannot_amend(&self) -> Option<String> {
+        match (&self.operation, &self.head) {
+            // In a rebase it would be the wrong commit; git refuses in the others.
+            (Some(op), _) => Some(format!("Finish or abort {} first", op.kind.noun())),
+            (None, None) => Some("There is no commit yet".into()),
+            (None, Some(_)) => None,
+        }
     }
 
     /// The state of the working copy in a few words, for the tooltip of Changes.
@@ -177,12 +193,16 @@ pub fn parse_status(out: &str) -> WorkingStatus {
         if let Some(header) = record.strip_prefix("# ") {
             if let Some(head) = header.strip_prefix("branch.head ") {
                 status.branch = (head != "(detached)").then(|| head.to_string());
+            } else if let Some(id) = header.strip_prefix("branch.oid ") {
+                status.head = (id != "(initial)").then(|| id.to_string());
             } else if let Some(upstream) = header.strip_prefix("branch.upstream ") {
                 status.upstream = Some(upstream.to_string());
             } else if let Some(ab) = header.strip_prefix("branch.ab ") {
                 for part in ab.split(' ') {
                     if let Some(n) = part.strip_prefix('+') {
                         status.ahead = n.parse().unwrap_or(0);
+                        // This line is only there when the upstream is.
+                        status.pushed = n == "0";
                     } else if let Some(n) = part.strip_prefix('-') {
                         status.behind = n.parse().unwrap_or(0);
                     }
@@ -198,6 +218,7 @@ pub fn parse_status(out: &str) -> WorkingStatus {
             untracked: false,
             conflict: None,
             markers: false,
+            nested: false,
         };
         match record.as_bytes()[0] {
             // 1 XY sub mH mI mW hH hI path
@@ -207,6 +228,7 @@ pub fn parse_status(out: &str) -> WorkingStatus {
                     continue;
                 }
                 (entry.staged, entry.unstaged) = parse_xy(fields[1]);
+                entry.nested = fields[2].starts_with('S');
                 entry.path = fields[8].to_string();
             }
             // 2 XY sub mH mI mW hH hI Xscore path, then the original path as the next record
@@ -216,6 +238,7 @@ pub fn parse_status(out: &str) -> WorkingStatus {
                     continue;
                 }
                 (entry.staged, entry.unstaged) = parse_xy(fields[1]);
+                entry.nested = fields[2].starts_with('S');
                 entry.path = fields[9].to_string();
                 entry.orig_path = records.next().map(str::to_string);
             }
@@ -232,6 +255,7 @@ pub fn parse_status(out: &str) -> WorkingStatus {
             b'?' => {
                 entry.untracked = true;
                 entry.path = record[2..].to_string();
+                entry.nested = entry.path.ends_with('/');
             }
             _ => continue,
         }
@@ -256,7 +280,7 @@ fn parse_xy(xy: &str) -> (Option<ChangeKind>, Option<ChangeKind>) {
 
 /// NUL-separated pathspec list for `--pathspec-from-file=- --pathspec-file-nul`,
 /// which avoids command-line length limits with many files.
-fn pathspecs(paths: &[String]) -> Vec<u8> {
+pub fn pathspecs(paths: &[String]) -> Vec<u8> {
     let mut out = Vec::new();
     for path in paths {
         // `:(literal)` so names with `*`, `?` or `[` are not treated as patterns.
@@ -313,8 +337,22 @@ pub fn unstage_all(repo: &Path) -> Result<()> {
 /// Returns git's one-line summary of the new commit.
 pub fn commit(repo: &Path, message: &str) -> Result<String> {
     let out = run_git(repo, &["commit", "-q", "--cleanup=strip", "-F", "-"], Some(message.as_bytes()))?;
-    let summary = run_git(repo, &["log", "-1", "--format=%h %s"], None).unwrap_or(out);
-    Ok(summary.trim().to_string())
+    Ok(last_commit(repo).unwrap_or(out))
+}
+
+/// Put what is staged into the last commit, with `message` as its message.
+/// Only if that is `head` still: it may have moved since the message was read.
+pub fn amend(repo: &Path, head: &str, message: &str) -> Result<String> {
+    if run_git(repo, &["rev-parse", "HEAD"], None)?.trim() != head {
+        bail!("The last commit is another one now; nothing was amended");
+    }
+    // Its message can have lines that start with "#", which `strip` would drop.
+    let out = run_git(repo, &["commit", "--amend", "-q", "--cleanup=whitespace", "-F", "-"], Some(message.as_bytes()))?;
+    Ok(last_commit(repo).unwrap_or(out))
+}
+
+fn last_commit(repo: &Path) -> Option<String> {
+    Some(run_git(repo, &["log", "-1", "--format=%h %s"], None).ok()?.trim().to_string())
 }
 
 fn has_head(repo: &Path) -> bool {
@@ -407,6 +445,45 @@ mod tests {
         assert_eq!(status.about(), "Merging, 1 file in conflict");
         status.entries.clear();
         assert_eq!(status.about(), "Merging, 0 files in conflict");
+    }
+
+    #[test]
+    fn says_whether_the_last_commit_can_be_amended() {
+        let mut status = parse_status("# branch.oid (initial)\0# branch.head main\0");
+        assert_eq!(status.cannot_amend().as_deref(), Some("There is no commit yet"));
+        status = parse_status("# branch.oid abc\0# branch.head main\0# branch.upstream origin/main\0");
+        // The upstream is gone: nothing says that it has the commit.
+        assert_eq!((status.head.as_deref(), status.pushed, status.cannot_amend()), (Some("abc"), false, None));
+        assert!(parse_status("# branch.ab +0 -2\0").pushed && !parse_status("# branch.ab +1 -0\0").pushed);
+        status.operation = Some(Operation { kind: crate::conflicts::OpKind::Rebase, detail: String::new() });
+        assert!(status.cannot_amend().unwrap().contains("rebase"));
+    }
+
+    #[test]
+    fn amends_the_last_commit_unless_it_moved() {
+        use tests_support::{git, temp_repo};
+        let (_tmp, repo) = temp_repo();
+        let head = || status(&repo).unwrap().head.unwrap();
+        for file in ["a.txt", "b.txt", "c.txt"] {
+            std::fs::write(repo.join(file), "x\n").unwrap();
+        }
+        git(&repo, &["add", "a.txt"]);
+        git(&repo, &["commit", "-q", "--author=Ada <ada@example.invalid>", "-m", "first"]);
+        let first = head();
+
+        // With a staged file, the same author, and a line that looks like a comment.
+        git(&repo, &["add", "b.txt"]);
+        assert!(amend(&repo, &first, "better\n\n# Heading\n").unwrap().ends_with(" better"));
+        assert_eq!(git(&repo, &["log", "--format=%an %B"]).trim(), "Ada better\n\n# Heading");
+        assert_eq!(git(&repo, &["show", "--name-only", "--format="]).trim(), "a.txt\nb.txt");
+        assert_eq!(status(&repo).unwrap().unstaged().count(), 1);
+
+        // It is another commit now.
+        assert!(amend(&repo, &first, "wrong").unwrap_err().to_string().contains("another one"));
+        assert_eq!(git(&repo, &["log", "--format=%s"]).trim(), "better");
+        // Only the message.
+        amend(&repo, &head(), "again").unwrap();
+        assert_eq!(git(&repo, &["log", "--format=%s"]).trim(), "again");
     }
 
     #[test]

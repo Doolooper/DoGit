@@ -317,6 +317,7 @@ impl DoGit {
         cx.subscribe_in(&file_menu, window, |this, _, event: &MenuEvent, window, cx| match event {
             MenuEvent::Closed => this.picker_closed(window, cx),
             MenuEvent::Blame => this.show_blame(true, cx),
+            MenuEvent::Discard => this.with_changes(cx, |changes, cx| changes.discard(window, cx)),
             MenuEvent::History(path) => {
                 // From the commit it was asked in, or from HEAD in Changes.
                 let from = if this.mode == Mode::History { this.selected_id() } else { None };
@@ -1684,7 +1685,7 @@ impl DoGit {
             TreeCursor::File(index) => Some((*index, &files.all()[*index])),
             TreeCursor::Folder(_) => None,
         };
-        let menu = menu.map(|(index, file)| (index, Target { path: file.path.clone(), history: Some(file.path.clone()), blame: can_blame(file) }));
+        let menu = menu.map(|(index, file)| (index, Target { path: file.path.clone(), history: Some(file.path.clone()), blame: can_blame(file), discard: None }));
         let el = el.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| match &target {
             TreeCursor::Folder(key) => this.move_in_files(cx, |files, _| {
                 files.press(key);
@@ -1903,6 +1904,10 @@ impl Render for DoGit {
                 if this.mode == Mode::Changes {
                     this.with_changes(cx, Changes::commit);
                 }
+            }))
+            .on_action(cx.listener(|this, _: &Amend, window, cx| {
+                this.show_mode(Mode::Changes, window, cx);
+                this.with_changes(cx, Changes::toggle_amend);
             }))
             .on_action(cx.listener(|this, _: &NextList, window, cx| this.next_list(window, cx)))
             .on_action(cx.listener(|this, _: &Up, _, cx| this.step(-1, cx)))
@@ -2151,6 +2156,143 @@ mod tests {
         assert_eq!(message.read_with(cx, |m, _| m.text().to_string()), "");
         // The history has the new commit.
         assert_eq!(rows(view, cx), 2);
+    }
+
+    /// The text in the message field.
+    fn message(changes: &Entity<Changes>, cx: &mut VisualTestContext) -> String {
+        changes.read_with(cx, |c, cx| c.message().read(cx).text().to_string())
+    }
+
+    fn write_message(text: &str, changes: &Entity<Changes>, cx: &mut VisualTestContext) {
+        let message = changes.read_with(cx, |c, _| c.message().clone());
+        cx.update(|window, cx| message.update(cx, |message, cx| message.take_focus(window, cx)));
+        cx.simulate_input(text);
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn discards_changes_after_asking(cx: &mut TestAppContext) {
+        let (_tmp, repo) = temp_repo();
+        let write = |file: &str, text: &str| std::fs::write(repo.join(file), text).unwrap();
+        let read = |file: &str| std::fs::read_to_string(repo.join(file)).unwrap_or_default();
+        std::fs::create_dir(repo.join("src")).unwrap();
+        for file in ["a.txt", "b.txt", "src/c.txt"] {
+            write(file, "one\n");
+        }
+        git(&repo, &["add", "."]);
+        git(&repo, &["commit", "-q", "-m", "first"]);
+        write("a.txt", "staged\n");
+        git(&repo, &["add", "."]);
+        for file in ["a.txt", "b.txt", "new.txt", "src/c.txt", "src/new.txt"] {
+            write(file, "two\n");
+        }
+        let (view, changes, cx) = &mut open_changes(&repo, cx);
+        let asked = |cx: &mut VisualTestContext| changes.read_with(cx, |c, _| c.asks_to_discard()).unwrap_or_default();
+        // Rows: src, c.txt, new.txt, a.txt, b.txt, new.txt.
+        assert_eq!(lists(changes, cx), ["", "a.txt b.txt new.txt src/c.txt src/new.txt", "a.txt"]);
+        keys(cx, "home down down down");
+        assert_eq!(changes.read_with(cx, |c, _| c.cursor_name()), "a.txt");
+
+        // Escape changes nothing; Enter does it, and what is staged stays.
+        keys(cx, "delete");
+        assert!(asked(cx).starts_with("Discard the changes to a.txt? What is staged stays."), "{}", asked(cx));
+        keys(cx, "escape");
+        assert_eq!((asked(cx), read("a.txt")), (String::new(), "two\n".into()));
+        keys(cx, &cmd("backspace"));
+        keys(cx, "enter");
+        assert_eq!(read("a.txt").replace('\r', ""), "staged\n");
+        assert_eq!(lists(changes, cx), ["", "b.txt new.txt src/c.txt src/new.txt", "a.txt"]);
+        assert_eq!(changes.read_with(cx, |c, _| c.info().map(String::from)).as_deref(), Some("Discarded the changes to a.txt"));
+        // The next file has the cursor, and the list the keyboard.
+        assert_eq!(changes.read_with(cx, |c, _| c.cursor_name()), "b.txt");
+
+        // By the menu of a folder.
+        press_on("Unstaged-0", MouseButton::Right, cx);
+        let menu = view.read_with(cx, |view, _| view.file_menu.clone());
+        assert_eq!(menu.read_with(cx, |menu, _| menu.shown()), ["Copy path", "Discard changes…"]);
+        keys(cx, "down enter");
+        assert!(asked(cx).starts_with("Discard the changes to src/c.txt and delete src/new.txt?"), "{}", asked(cx));
+        keys(cx, "enter");
+        assert_eq!((read("src/c.txt").replace('\r', ""), repo.join("src/new.txt").exists()), ("one\n".into(), false));
+
+        // Not what became something else while it was asked.
+        press_on("discard-all", MouseButton::Left, cx);
+        assert!(asked(cx).starts_with("Discard the changes to b.txt and delete new.txt?"), "{}", asked(cx));
+        git(&repo, &["add", "new.txt"]);
+        changed(view, HISTORY, cx);
+        assert!(asked(cx).starts_with("Discard the changes to b.txt? "), "{}", asked(cx));
+        keys(cx, "enter");
+        assert_eq!((lists(changes, cx), read("new.txt")), (["".into(), "".into(), "a.txt new.txt".into()], "two\n".into()));
+
+        // In the list of staged files, and in the message, the keys do nothing of the kind.
+        write("b.txt", "three\n");
+        changed(view, HISTORY, cx);
+        keys(cx, "end delete");
+        assert_eq!(asked(cx), "");
+        write_message("text", changes, cx);
+        keys(cx, "backspace");
+        keys(cx, "home delete");
+        assert_eq!((asked(cx), message(changes, cx)), (String::new(), "ex".into()));
+    }
+
+    #[gpui::test]
+    fn amends_the_last_commit(cx: &mut TestAppContext) {
+        let (_tmp, repo) = temp_repo();
+        let log = |format: &str| git(&repo, &["log", &format!("--format={format}")]).trim().to_string();
+        let write = |file: &str| std::fs::write(repo.join(file), "one\n").unwrap();
+        write("a.txt");
+        git(&repo, &["add", "."]);
+        let (view, changes, cx) = &mut open_changes(&repo, cx);
+        let amending = |cx: &mut VisualTestContext| changes.read_with(cx, |c, _| c.is_amending());
+        // There is nothing to amend yet.
+        keys(cx, &cmd("shift-a"));
+        assert!(!amending(cx));
+        write_message("first", changes, cx);
+        keys(cx, &cmd("enter"));
+        write_message("a draft", changes, cx);
+
+        // Its message comes into the field; the draft is back when it is switched off.
+        press_on("amend", MouseButton::Left, cx);
+        assert_eq!((amending(cx), message(changes, cx)), (true, "first".into()));
+        keys(cx, &cmd("enter"));
+        assert!(amending(cx), "nothing is staged and the message is the same");
+        press_on("amend", MouseButton::Left, cx);
+        assert_eq!((amending(cx), message(changes, cx)), (false, "a draft".into()));
+
+        // With a file, and another message; from the history too.
+        write("b.txt");
+        changed(view, HISTORY, cx);
+        keys(cx, &cmd("shift-s"));
+        keys(cx, &cmd("1"));
+        keys(cx, &cmd("shift-a"));
+        assert!(amending(cx) && view.read_with(cx, |view, _| view.mode == Mode::Changes));
+        write_message("better", changes, cx);
+        keys(cx, &cmd("enter"));
+        assert_eq!(changes.read_with(cx, |c, _| c.error().map(String::from)), None);
+        assert_eq!((log("%s").as_str(), git(&repo, &["show", "--name-only", "--format="]).trim()), ("better", "a.txt\nb.txt"));
+        assert_eq!((amending(cx), message(changes, cx), rows(view, cx)), (false, "a draft".into(), 1));
+        assert_eq!(selected_message(view, cx), "better");
+
+        // When a commit is made elsewhere, it is not amended with this message.
+        keys(cx, &cmd("shift-a"));
+        git(&repo, &["commit", "-q", "--allow-empty", "-m", "elsewhere"]);
+        changed(view, HISTORY, cx);
+        assert_eq!((amending(cx), message(changes, cx)), (false, "a draft".into()));
+        keys(cx, &cmd("shift-a"));
+        write_message("my words", changes, cx);
+        git(&repo, &["commit", "-q", "--allow-empty", "-m", "again"]);
+        changed(view, HISTORY, cx);
+        assert_eq!((amending(cx), message(changes, cx)), (false, "my words".into()));
+        assert_eq!(log("%s"), "again\nelsewhere\nbetter");
+    }
+
+    #[gpui::test]
+    fn a_merge_in_progress_is_not_amended(cx: &mut TestAppContext) {
+        let (_tmp, repo) = conflicted();
+        let (_view, changes, cx) = &mut open_changes(&repo, cx);
+        keys(cx, &cmd("shift-a"));
+        press_on("amend", MouseButton::Left, cx);
+        assert!(!changes.read_with(cx, |c, _| c.is_amending()));
     }
 
     #[gpui::test]
@@ -3069,11 +3211,11 @@ mod tests {
         // A file that was never committed has no history to show.
         let menu = view.read_with(cx, |view, _| view.file_menu.clone());
         press_on("Unstaged-1", MouseButton::Right, cx);
-        assert_eq!(menu.read_with(cx, |menu, _| menu.shown()), ["Copy path"]);
+        assert_eq!(menu.read_with(cx, |menu, _| menu.shown()), ["Copy path", "Discard changes…"]);
         keys(cx, "enter");
         assert_eq!(cx.read_from_clipboard().and_then(|item| item.text()).as_deref(), Some("untracked.txt"));
         press_on("Unstaged-0", MouseButton::Right, cx);
-        assert_eq!(menu.read_with(cx, |menu, _| menu.shown()), ["Show file history", "Copy path"]);
+        assert_eq!(menu.read_with(cx, |menu, _| menu.shown()), ["Show file history", "Copy path", "Discard changes…"]);
         keys(cx, "enter");
         assert_eq!(view.read_with(cx, |view, _| view.mode), Mode::History);
         assert_eq!((rows(view, cx), selected_message(view, cx)), (3, "edit".into()));
@@ -4427,7 +4569,7 @@ mod tests {
             shoot(&mut cx, "reset");
             press(&mut cx, "escape");
             let file = cx.update(|cx| view.read(cx).selected.as_ref().and_then(|s| s.change()).unwrap().path.clone());
-            let target = Target { path: file.clone(), history: Some(file.clone()), blame: true };
+            let target = Target { path: file.clone(), history: Some(file.clone()), blame: true, discard: None };
             cx.update_window(window, |_, window, cx| view.update(cx, |view, cx| view.show_file_history(file, None, window, cx))).unwrap();
             cx.run_until_parked();
             cx.update(|cx| view.update(cx, |view, cx| view.show_blame(true, cx)));
@@ -4456,6 +4598,14 @@ mod tests {
             press(&mut cx, &letters("a long line of details that has to wrap in the box to be seen whole and "));
             press(&mut cx, "shift-up shift-left");
             shoot(&mut cx, "changes");
+            press(&mut cx, &cmd("shift-a"));
+            shoot(&mut cx, "amend");
+            press(&mut cx, &cmd("shift-a"));
+            let changes = cx.update(|cx| view.read(cx).changes.clone().unwrap());
+            cx.update_window(window, |_, window, cx| changes.update(cx, |changes, cx| changes.discard_all(window, cx))).unwrap();
+            cx.run_until_parked();
+            shoot(&mut cx, "discard");
+            press(&mut cx, "escape");
             if cx.update(|cx| view.read(cx).changes.as_ref().unwrap().read(cx).needs_attention()) {
                 press(&mut cx, &cmd("1"));
                 press(&mut cx, &cmd("2"));

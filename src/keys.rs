@@ -12,7 +12,7 @@ actions!(
     dogit,
     [
         Open, Reload, Quit, SwitchBranch, ShowHistory, ShowChanges, ShowStashes, Search, CurrentBranch, CloseSearch, NextMatch, PreviousMatch, Up, Down,
-        PageUp, PageDown, First, Last, NextList, Expand, Collapse, ToggleStaged, StageAll, UnstageAll, Commit, Confirm, Cancel, ShowInHistory,
+        PageUp, PageDown, First, Last, NextList, Expand, Collapse, ToggleStaged, StageAll, UnstageAll, DiscardChanges, Commit, Amend, Confirm, Cancel, ShowInHistory,
         TogglePin, RemoveRepo, Fetch, Pull, Push, OpenSettings, ShowShortcuts, ZoomIn, ZoomOut, ZoomReset
     ]
 );
@@ -48,7 +48,9 @@ fn meaning(action: Action) -> (Box<dyn gpui::Action>, &'static str) {
         Action::Unstage => (Box::new(ToggleStaged), "Staged"),
         Action::StageAll => (Box::new(StageAll), MAIN),
         Action::UnstageAll => (Box::new(UnstageAll), MAIN),
+        Action::Discard => (Box::new(DiscardChanges), "Unstaged"),
         Action::Commit => (Box::new(Commit), MAIN),
+        Action::Amend => (Box::new(Amend), MAIN),
         Action::Search => (Box::new(Search), MAIN),
         Action::CurrentBranch => (Box::new(CurrentBranch), MAIN),
         Action::ZoomIn => (Box::new(ZoomIn), "DoGit"),

@@ -34,7 +34,8 @@ from egui cheap: no Git or layout code had to change for it.
 | `src/git.rs` | Opening a repo, reading refs and history into plain structs (`RepoData`, `CommitInfo`, `RefInfo`), time formatting | No |
 | `src/graph.rs` | Commit graph lane layout (`Graph`), stored compactly as per-row lines plus pass-through spans; `Graph::row` gives a row's `Segment`s | No |
 | `src/diff.rs` | Changed files of a commit (`FileChange`) and line diffs with context (`FileDiff`, `DiffLine`) | No |
-| `src/worktree.rs` | Working-copy status (porcelain v2 parser), stage/unstage/commit via the `git` CLI, local-change diffs | No |
+| `src/worktree.rs` | Working-copy status (porcelain v2 parser), stage/unstage/commit/amend via the `git` CLI, local-change diffs | No |
+| `src/discard.rs` | Discarding unstaged changes: what is asked first, and the git commands (tested) | No |
 | `src/remote.rs` | Fetch/pull/push/publish via the `git` CLI with streamed progress lines and cancellation | No |
 | `src/fuzzy.rs` | Fuzzy matcher (best alignment, segment and run bonuses, highlight positions) | No |
 | `src/branches.rs` | Branch/tag tree by `/` and the folder a row is in, flat search, checkout plans and `git switch` | No |
@@ -62,7 +63,7 @@ from egui cheap: no Git or layout code had to change for it.
 | `src/main.rs` | The repository argument and `--hidden`; handing off to a running copy; the window, its icon and the tray | Yes |
 | `src/view.rs` | The window: toolbar, History mode, search, background jobs; the tests of the window | Yes |
 | `src/changes.rs` | The Changes mode: file lists, commit box, local diff | Yes |
-| `src/changes/resolve.rs` | Its conflicts box, Resolve menu and Abort question | Yes |
+| `src/changes/resolve.rs` | Its conflicts box, Resolve menu, and the questions before aborting and discarding | Yes |
 | `src/stashes.rs` | The Stashes mode and its dialogs | Yes |
 | `src/files.rs` | The changed files of a commit or a stash as a folder tree: rows, closed folders, the cursor | Yes |
 | `src/diff_view.rs` | The diff panel, used by all modes | Yes |
@@ -141,9 +142,10 @@ UI work (steps 23–25) is closed for now.
    characters are safe. Git runs without a console window on Windows.
    We chose the CLI over `gix` status so results match `git status` exactly
    (config, ignore rules, autocrlf, submodules). Status on a large repo: ~170 ms.
-   Still to do: discard changes (with confirmation), amend, stage single
-   hunks or lines, a commit-message summary-length hint. (Reloading only
-   the new commits after a commit is done in step 8.)
+   Discarding changes and amending came in step 30.
+   Still to do: stage single hunks or lines, a commit-message
+   summary-length hint. (Reloading only the new commits after a commit is
+   done in step 8.)
 5. 🔄 **Fetch, pull, push.**
    Done: Fetch, Pull and Push buttons in the toolbar. Pull shows `↓N` and Push
    `↑N` from the last known ahead/behind counts; a branch without an upstream
@@ -1273,6 +1275,34 @@ UI work (steps 23–25) is closed for now.
     - Tried in the app on macOS: history, file tree, diff, Changes, a second
       launch. Not seen: the Dock icon by eye, and anything on Windows and
       Linux by hand.
+
+30. ✅ **Discard changes, amend the last commit.** Both in Changes.
+    - Discard, for a file or folder of the unstaged list (its menu, Delete or
+      Cmd/Ctrl+Backspace) or all of it ("Discard all…"). It always asks, and
+      says which files go back and which new ones are deleted. A changed file
+      goes back to what is staged of it, or else committed
+      (`git restore --worktree`); an untracked one is deleted (`git clean -f`,
+      then the folders that became empty); one known by name only
+      (`git add -N`) with `git rm -f`, as `restore` would leave it empty.
+      Submodules and repositories inside this one are left alone.
+    - What is asked about follows the status while the question is open: a
+      file that was staged, or became another kind of change, is taken out.
+    - Amend: a box under the message (Cmd/Ctrl+Shift+A) puts the last
+      commit's message in the field; the draft that was there comes back
+      after. With nothing staged only the message changes
+      (`git commit --amend --cleanup=whitespace`, which keeps lines that
+      start with `#`). Not before the first commit or during a merge, rebase
+      and the like.
+    - It amends only the commit whose message was read: if HEAD is another
+      one by then, it stops, and a message that was changed stays.
+    - When the upstream has the commit already, a line says that the amended
+      one can only be pushed by force.
+    - Two more shortcuts, `discard` and `amend`: 23.
+    - Binary on macOS 7,550,608 → 7,583,824 bytes (+33,216); tests 227.
+    - Looked at in drawn pictures, light and dark; not tried by hand in the
+      app, nor on Windows and Linux.
+    - Left: force push with lease (step 5), without which an amended commit
+      that was pushed needs a terminal.
 
 Check timings on any repo with (`DOGIT_TEST_FILE` adds one file's
 history, blame and highlighting):

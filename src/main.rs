@@ -18,6 +18,7 @@ mod config;
 mod conflicts;
 mod diff;
 mod diff_view;
+mod discard;
 mod edit;
 mod errlog;
 mod field;

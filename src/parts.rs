@@ -250,6 +250,35 @@ fn radio(on: bool, theme: &Theme) -> Div {
         .when(on, |el| el.child(div().size(pt(8.0)).rounded_full().bg(dot)))
 }
 
+/// An option that is on or off, with its box; give it its `on_click` if it is `enabled`.
+pub fn check(id: &'static str, label: &'static str, on: bool, enabled: bool, theme: &Theme) -> Stateful<Div> {
+    let hover = color(theme.hover);
+    let edge = color(if on { theme.palette.badge_current } else { theme.weak });
+    let square = div()
+        .flex()
+        .items_center()
+        .justify_center()
+        .flex_shrink_0()
+        .size(pt(14.0))
+        .rounded(pt(3.0))
+        .border_1()
+        .border_color(edge)
+        .when(on, |el| el.bg(edge).text_color(gpui::white()).text_size(pt(11.0)).child("✓"));
+    div()
+        .id(id)
+        .flex()
+        .flex_shrink_0()
+        .items_center()
+        .gap_2()
+        .px_1()
+        .py(pt(2.0))
+        .rounded(pt(4.0))
+        .when(enabled, |el| el.hover(move |el| el.bg(hover)))
+        .when(!enabled, |el| el.text_color(color(theme.weak)))
+        .child(square)
+        .child(label)
+}
+
 /// The box of a dialog, with its title; show it with `over_window`.
 pub fn dialog_panel(title: impl Into<SharedString>, theme: &Theme) -> Div {
     div()

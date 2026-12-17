@@ -32,7 +32,9 @@ as they do on the command line.
   (Rust, C/C++, C#, Java, Kotlin, Swift, Go, JavaScript/TypeScript, Python,
   Ruby, PHP, shell, SQL, config files, HTML/XML, CSS, Markdown and more).
 - **Changes**: unstaged and staged files as folder trees; stage or unstage
-  a file, a folder or everything; commit with a summary and details.
+  a file, a folder or everything; commit with a summary and details, or
+  amend the last commit. Discard the changes of a file, a folder or
+  everything that is not staged, after a question.
 - **Conflicts**: when a merge, pull, cherry-pick, revert or rebase stops on
   conflicts, Changes shows what is in progress and each conflicted file:
   mark it resolved, take our or their version, open it in your editor or
@@ -177,7 +179,9 @@ Control key.
 | Fetch / Pull / Push | ⇧⌘F / ⇧⌘L / ⇧⌘P | Ctrl+Shift+F / L / P |
 | Stage or unstage the selected file or folder | Space | Space |
 | Stage all / Unstage all | ⇧⌘S / ⇧⌘U | Ctrl+Shift+S / U |
+| Discard the changes of the selected file or folder | Delete (⌦), ⌘⌫ | Delete, Ctrl+Backspace |
 | Commit | ⌘Enter | Ctrl+Enter |
+| Amend the last commit, or not | ⇧⌘A | Ctrl+Shift+A |
 | Search the history | ⌘F | Ctrl+F |
 | Show the current branch only, or everything again | ⇧⌘B | Ctrl+Shift+B |
 | Zoom in / out / actual size | ⌘= / ⌘- / ⌘0 | Ctrl+= / Ctrl+- / Ctrl+0 |

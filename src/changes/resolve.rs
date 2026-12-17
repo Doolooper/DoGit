@@ -1,7 +1,7 @@
 //! Conflicts, above the file lists of the Changes mode: the merge,
 //! cherry-pick, revert or rebase that stopped, Continue and Abort, and the
 //! conflicted files, each with a menu to resolve it. Git work is in
-//! `conflicts.rs`.
+//! `conflicts.rs`. Also the questions asked before aborting and discarding.
 
 use std::path::Path;
 
@@ -9,6 +9,7 @@ use gpui::{ClickEvent, Context, FontWeight, MouseButton, MouseDownEvent, MouseMo
 
 use super::{Changes, Outcome, Place, ROW, Side};
 use crate::conflicts::{self, ConflictKind, OpKind};
+use crate::discard::Discard;
 use crate::keys::{Cancel, Confirm, Down, Up};
 use crate::look::{self, pt};
 use crate::parts;
@@ -24,6 +25,8 @@ pub enum Popup {
     Resolve { path: String, choices: Vec<Choice>, at: usize, position: Point<Pixels> },
     /// Yes or no before aborting.
     Abort(OpKind),
+    /// Yes or no before discarding changes.
+    Discard(Discard),
 }
 
 pub struct Choice {
@@ -93,10 +96,13 @@ impl Changes {
     /// Close what is open if it is about something that is gone. The keyboard
     /// goes back to the list by itself (see `on_focus_lost` in `view.rs`).
     pub(super) fn check_popup(&mut self) {
+        if let Some(Popup::Discard(discard)) = &self.popup {
+            self.popup = self.status.as_ref().and_then(|status| discard.still_in(status)).map(Popup::Discard);
+        }
         let stale = match &self.popup {
             Some(Popup::Resolve { path, .. }) => self.conflicted(path).is_none(),
             Some(Popup::Abort(kind)) => self.operation() != Some(*kind),
-            None => false,
+            Some(Popup::Discard(_)) | None => false,
         };
         if stale {
             self.popup = None;
@@ -138,6 +144,21 @@ impl Changes {
         }
     }
 
+    /// Ask whether to discard the changes of these files of the unstaged list.
+    pub(super) fn ask_discard(&mut self, files: Vec<StatusEntry>, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy || files.is_empty() {
+            return;
+        }
+        match Discard::new(files) {
+            Some(discard) => {
+                self.popup = Some(Popup::Discard(discard));
+                self.popup_focus.focus(window, cx);
+            }
+            None => (self.error, self.info) = (None, Some("A repository inside this one is left alone: discard its changes there".into())),
+        }
+        cx.notify();
+    }
+
     fn close_popup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.popup = None;
         self.focus.focus(window, cx);
@@ -156,6 +177,15 @@ impl Changes {
             Some(Popup::Resolve { path, choices, at, .. }) => self.resolve(path, choices[at].act, cx),
             Some(Popup::Abort(kind)) => {
                 self.run(cx, true, move |repo| conflicts::abort(repo, kind).map(|()| Outcome::Finished(format!("Aborted {}", kind.noun()))));
+            }
+            Some(Popup::Discard(discard)) => {
+                // A single file, or a folder: the cursor goes to the next one.
+                if let Some((Side::Unstaged, place)) = &self.cursor
+                    && let Some(row) = self.list(Side::Unstaged).row_of(place)
+                {
+                    self.leave(Side::Unstaged, row);
+                }
+                self.run(cx, false, move |repo| discard.run(repo).map(|()| Outcome::Finished(discard.done())));
             }
             None => {}
         }
@@ -317,7 +347,6 @@ impl Changes {
 
     /// The menu or question that is open, to be drawn over the window.
     pub(super) fn popup(&self, theme: &'static Theme, window: &Window, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
-        let outside = cx.listener(|this, _: &MouseDownEvent, window, cx| this.close_popup(window, cx));
         let with_keys = |panel: gpui::Div, cx: &mut Context<Self>| {
             panel
                 .key_context("Dialog")
@@ -326,6 +355,18 @@ impl Changes {
                 .on_action(cx.listener(|this, _: &Cancel, window, cx| this.close_popup(window, cx)))
                 .on_action(cx.listener(|this, _: &Up, _, cx| this.step_choice(-1, cx)))
                 .on_action(cx.listener(|this, _: &Down, _, cx| this.step_choice(1, cx)))
+        };
+        // Yes or no, in the middle of the window.
+        let question = |title: String, text: String, yes: &'static str, cx: &mut Context<Self>| {
+            let panel = with_keys(parts::dialog_panel(title, theme), cx).child(text).child(
+                div()
+                    .flex()
+                    .justify_end()
+                    .gap_2()
+                    .child(parts::button("cancel", "Cancel", true, theme).on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.close_popup(window, cx))))
+                    .child(parts::button("confirm", yes, !self.busy, theme).on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.confirm(window, cx)))),
+            );
+            parts::over_window(panel, cx.listener(|this, _: &MouseDownEvent, window, cx| this.close_popup(window, cx)), window)
         };
         Some(match self.popup.as_ref()? {
             Popup::Resolve { choices, at, position, .. } => {
@@ -350,26 +391,13 @@ impl Changes {
                             }))
                     })
                     .collect();
+                let outside = cx.listener(|this, _: &MouseDownEvent, window, cx| this.close_popup(window, cx));
                 parts::menu_over_window(with_keys(parts::menu_panel(theme), cx).children(rows), *position, outside, window)
             }
-            Popup::Abort(kind) => {
-                let panel = with_keys(parts::dialog_panel(format!("Abort {}?", kind.noun()), theme), cx)
-                    .child("Its changes and the resolutions made so far are lost.")
-                    .child(
-                        div()
-                            .flex()
-                            .justify_end()
-                            .gap_2()
-                            .child(
-                                parts::button("cancel", "Cancel", true, theme)
-                                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.close_popup(window, cx))),
-                            )
-                            .child(
-                                parts::button("confirm", "Abort", !self.busy, theme)
-                                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.confirm(window, cx))),
-                            ),
-                    );
-                parts::over_window(panel, outside, window)
+            Popup::Abort(kind) => question(format!("Abort {}?", kind.noun()), "Its changes and the resolutions made so far are lost.".into(), "Abort", cx),
+            Popup::Discard(discard) => {
+                let asked = discard.question();
+                question(asked.title.into(), asked.text, asked.confirm, cx)
             }
         })
     }
@@ -395,6 +423,14 @@ mod tests {
 
         pub fn asks_to_abort(&self) -> bool {
             matches!(self.popup, Some(Popup::Abort(_)))
+        }
+
+        /// What is asked before discarding.
+        pub fn asks_to_discard(&self) -> Option<String> {
+            match &self.popup {
+                Some(Popup::Discard(discard)) => Some(discard.question().text),
+                _ => None,
+            }
         }
 
         /// As the Continue button.

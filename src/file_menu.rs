@@ -1,5 +1,5 @@
 //! The right-click menu of a file, in a commit's files and in Changes: its
-//! history, its blame, and copying its path.
+//! history, its blame, copying its path, and discarding its changes.
 
 use gpui::{ClickEvent, ClipboardItem, Context, EventEmitter, FocusHandle, MouseDownEvent, MouseMoveEvent, Pixels, Point, Window, prelude::*};
 
@@ -14,15 +14,19 @@ pub enum MenuEvent {
     /// Show the commits that changed the file with this path.
     History(String),
     Blame,
+    /// Ask whether to discard the changes it was opened on.
+    Discard,
 }
 
-/// The file a menu is about.
+/// The file a menu is about, or a folder in Changes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Target {
     pub path: String,
     /// Its path in the history, when it has one there.
     pub history: Option<String>,
     pub blame: bool,
+    /// What discarding its changes does, when it has any that are not staged.
+    pub discard: Option<&'static str>,
 }
 
 /// Open the menu at this point: what a list of files asks of the window.
@@ -33,6 +37,7 @@ enum Act {
     History,
     Blame,
     Copy,
+    Discard,
 }
 
 impl Act {
@@ -41,12 +46,13 @@ impl Act {
             Act::History => "Show file history",
             Act::Blame => "Blame",
             Act::Copy => "Copy path",
+            Act::Discard => "Discard changes…",
         }
     }
 }
 
 fn acts(target: &Target) -> Vec<Act> {
-    let all = [(Act::History, target.history.is_some()), (Act::Blame, target.blame), (Act::Copy, true)];
+    let all = [(Act::History, target.history.is_some()), (Act::Blame, target.blame), (Act::Copy, true), (Act::Discard, target.discard.is_some())];
     all.into_iter().filter(|(_, can)| *can).map(|(act, _)| act).collect()
 }
 
@@ -104,6 +110,7 @@ impl FileMenu {
             Act::History => cx.emit(MenuEvent::History(target.history.unwrap_or(target.path))),
             Act::Blame => cx.emit(MenuEvent::Blame),
             Act::Copy => cx.write_to_clipboard(ClipboardItem::new_string(target.path)),
+            Act::Discard => cx.emit(MenuEvent::Discard),
         }
         cx.notify();
     }
@@ -118,6 +125,7 @@ impl Render for FileMenu {
                 Act::History => "The commits that changed it, across renames",
                 Act::Blame => "Who last changed each line",
                 Act::Copy => &open.target.path,
+                Act::Discard => open.target.discard.unwrap_or_default(),
             };
             parts::menu_row(i, act.label(), hint, i == open.at, theme)
                 .on_mouse_move(cx.listener(move |this, _: &MouseMoveEvent, _, cx| {
@@ -162,9 +170,10 @@ pub mod tests {
 
     #[test]
     fn offers_what_the_file_has() {
-        let target = |history: Option<&str>, blame| Target { path: "a".into(), history: history.map(String::from), blame };
+        let target = |history: Option<&str>, blame| Target { path: "a".into(), history: history.map(String::from), blame, discard: None };
         assert_eq!(acts(&target(Some("a"), true)), [Act::History, Act::Blame, Act::Copy]);
         assert_eq!(acts(&target(Some("old"), false)), [Act::History, Act::Copy]);
         assert_eq!(acts(&target(None, false)), [Act::Copy]);
+        assert_eq!(acts(&Target { discard: Some("Delete it"), ..target(None, false) }), [Act::Copy, Act::Discard]);
     }
 }

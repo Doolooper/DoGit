@@ -156,7 +156,12 @@ impl Field {
 
     /// Empty the field, without a `Changed`.
     pub fn clear(&mut self, cx: &mut Context<Self>) {
-        self.edit.reset("");
+        self.set_text("", cx);
+    }
+
+    /// Put another text in the field, without a `Changed`.
+    pub fn set_text(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.edit.reset(text);
         self.scroll = Point::default();
         cx.notify();
     }

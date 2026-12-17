@@ -18,7 +18,9 @@ pub enum Action {
     Unstage,
     StageAll,
     UnstageAll,
+    Discard,
     Commit,
+    Amend,
     Search,
     CurrentBranch,
     ZoomIn,
@@ -66,7 +68,9 @@ const TABLE: &[Info] = &[
     Info { action: Action::Unstage, name: "unstage", description: "Unstage the selected file or folder", scope: Scope::StagedList, keys: &["Space"] },
     Info { action: Action::StageAll, name: "stage_all", description: "Stage all", scope: Scope::Everywhere, keys: &["Cmd+Shift+S"] },
     Info { action: Action::UnstageAll, name: "unstage_all", description: "Unstage all", scope: Scope::Everywhere, keys: &["Cmd+Shift+U"] },
+    Info { action: Action::Discard, name: "discard", description: "Discard the changes of the selected file or folder", scope: Scope::UnstagedList, keys: &["Delete", "Cmd+Backspace"] },
     Info { action: Action::Commit, name: "commit", description: "Commit", scope: Scope::Everywhere, keys: &["Cmd+Enter"] },
+    Info { action: Action::Amend, name: "amend", description: "Amend the last commit, or not", scope: Scope::Everywhere, keys: &["Cmd+Shift+A"] },
     Info { action: Action::Search, name: "search", description: "Search the history", scope: Scope::Everywhere, keys: &["Cmd+F"] },
     Info { action: Action::CurrentBranch, name: "current_branch", description: "Show the current branch only", scope: Scope::Everywhere, keys: &["Cmd+Shift+B"] },
     Info { action: Action::ZoomIn, name: "zoom_in", description: "Zoom in", scope: Scope::Everywhere, keys: &["Cmd+=", "Cmd+Plus"] },
@@ -77,7 +81,7 @@ const TABLE: &[Info] = &[
 ];
 
 impl Action {
-    pub const ALL: [Action; 21] = [
+    pub const ALL: [Action; 23] = [
         Action::OpenRepo,
         Action::SwitchBranch,
         Action::History,
@@ -91,7 +95,9 @@ impl Action {
         Action::Unstage,
         Action::StageAll,
         Action::UnstageAll,
+        Action::Discard,
         Action::Commit,
+        Action::Amend,
         Action::Search,
         Action::CurrentBranch,
         Action::ZoomIn,

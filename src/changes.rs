@@ -16,10 +16,12 @@ use gpui::{
 
 use crate::diff::ChangeKind;
 use crate::diff_view;
+use crate::discard;
 use crate::field::{Changed, Field};
 use crate::file_menu::{Ask, Target};
 use crate::file_tree::{self, TreeRow};
-use crate::keys::{self, Collapse, Expand, ToggleStaged};
+use crate::git;
+use crate::keys::{self, Collapse, DiscardChanges, Expand, ToggleStaged};
 use crate::look::{self, pt};
 use crate::nav::{self, TreeMove};
 use crate::parts;
@@ -47,6 +49,8 @@ enum Outcome {
     Changed,
     /// A new commit, with its summary.
     Committed(String),
+    /// The last commit replaced by this one.
+    Amended(String),
     /// An operation was continued or aborted; what to say about it.
     Finished(String),
 }
@@ -56,6 +60,16 @@ enum Outcome {
 pub enum Place {
     Folder(String),
     File(String),
+}
+
+/// The last commit is to be replaced, not followed by another.
+struct Amend {
+    /// Its id.
+    head: String,
+    /// Its message, which the field starts with.
+    was: String,
+    /// What was in the field before, to go back to.
+    draft: String,
 }
 
 #[derive(Default)]
@@ -113,18 +127,21 @@ pub struct Changes {
     diff: Option<diff_view::Read>,
     diff_scroll: UniformListScrollHandle,
     message: Entity<Field>,
+    amend: Option<Amend>,
     /// Of the lists, in points at zoom 1.0.
     width: f32,
     places: look::Places,
     busy: bool,
     error: Option<String>,
     info: Option<String>,
-    /// The Resolve menu, or the question before aborting.
+    /// The Resolve menu, or the question before aborting or discarding.
     popup: Option<resolve::Popup>,
     popup_focus: FocusHandle,
     /// Replacing one drops the older answer.
     reading: Task<()>,
     diffing: Task<()>,
+    /// Reads the message to amend.
+    recalling: Task<()>,
 }
 
 impl EventEmitter<Committed> for Changes {}
@@ -156,6 +173,7 @@ impl Changes {
             diff: None,
             diff_scroll: UniformListScrollHandle::new(),
             message,
+            amend: None,
             width: 380.0,
             places: look::Places::new(cx),
             busy: false,
@@ -165,6 +183,7 @@ impl Changes {
             popup_focus: cx.focus_handle(),
             reading: Task::ready(()),
             diffing: Task::ready(()),
+            recalling: Task::ready(()),
         };
         this.refresh(cx);
         this
@@ -230,6 +249,7 @@ impl Changes {
         self.status = Some(status);
         self.arrange();
         self.check_popup();
+        self.check_amend(cx);
         // Keep the cursor if its row is still there, else take the first file.
         let there = self.cursor.as_ref().is_some_and(|(side, place)| self.list(*side).row_of(place).is_some());
         if !there {
@@ -412,18 +432,91 @@ impl Changes {
         }
     }
 
+    /// Ask whether to discard the changes of the file or folder the cursor is on.
+    pub fn discard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((Side::Unstaged, place)) = &self.cursor
+            && let list = self.list(Side::Unstaged)
+            && let Some(row) = list.row_of(place)
+        {
+            let files = list.files(row).into_iter().map(|i| list.entries[i].clone()).collect();
+            self.ask_discard(files, window, cx);
+        }
+    }
+
+    pub fn discard_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.ask_discard(self.list(Side::Unstaged).entries.clone(), window, cx);
+    }
+
+    /// Amend the last commit, with its message to start from, or go back to
+    /// writing a new one.
+    pub fn toggle_amend(&mut self, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        if let Some(amend) = self.amend.take() {
+            self.message.update(cx, |message, cx| message.set_text(&amend.draft, cx));
+            cx.notify();
+            return;
+        }
+        let Some(status) = self.status.as_ref().filter(|status| status.cannot_amend().is_none()) else { return };
+        let Some(head) = status.head.clone() else { return };
+        let (handle, id) = (self.handle.clone(), head.clone());
+        let job = cx.background_spawn(async move { git::commit_text(&handle.to_thread_local(), gix::ObjectId::from_hex(id.as_bytes())?) });
+        self.recalling = cx.spawn(async move |this, cx| {
+            let text = job.await;
+            this.update(cx, |this, cx| {
+                match text {
+                    // Not if a commit was started meanwhile.
+                    Ok(_) if this.busy => {}
+                    Ok(text) => {
+                        let was = text.message.trim_end().to_string();
+                        let draft = this.message.read(cx).text().to_string();
+                        this.message.update(cx, |message, cx| message.set_text(&was, cx));
+                        this.amend = Some(Amend { head, was, draft });
+                        this.check_amend(cx);
+                    }
+                    Err(error) => this.error = Some(format!("{error:#}")),
+                }
+                cx.notify();
+            })
+            .ok();
+        });
+    }
+
+    /// Stop amending when the last commit is another one now, or a merge or
+    /// the like began. A message that was changed stays.
+    fn check_amend(&mut self, cx: &mut Context<Self>) {
+        let (Some(status), Some(amend)) = (&self.status, &self.amend) else { return };
+        if status.cannot_amend().is_none() && status.head.as_ref() == Some(&amend.head) {
+            return;
+        }
+        if self.message.read(cx).text().trim() == amend.was {
+            self.message.update(cx, |message, cx| message.set_text(&amend.draft, cx));
+        }
+        self.amend = None;
+        self.info = Some("No longer amending: the last commit changed, or another operation began".into());
+    }
+
+    /// Something to commit is staged, or the message of the last commit changed.
+    fn has_something(&self, cx: &App) -> bool {
+        let reworded = self.amend.as_ref().is_some_and(|amend| self.message.read(cx).text().trim() != amend.was.trim());
+        reworded || !self.list(Side::Staged).entries.is_empty()
+    }
+
     fn can_commit(&self, cx: &App) -> bool {
-        !self.busy && !self.list(Side::Staged).entries.is_empty() && !self.message.read(cx).text().trim().is_empty()
+        !self.busy && self.has_something(cx) && !self.message.read(cx).text().trim().is_empty()
     }
 
     /// What the Commit button does, or why it does nothing.
     fn about_commit(&self, cx: &App) -> String {
         if self.busy {
             "Another git command is running".into()
-        } else if self.list(Side::Staged).entries.is_empty() {
-            "Stage a file to commit it".into()
+        } else if !self.has_something(cx) {
+            if self.amend.is_some() { "Stage a file or change the message to amend the commit" } else { "Stage a file to commit it" }.into()
         } else if !self.can_commit(cx) {
             "Write a message to commit".into()
+        } else if self.amend.is_some() {
+            keys::tip("Replace the last commit", Action::Commit, cx)
         } else {
             keys::tip("Commit the staged files", Action::Commit, cx)
         }
@@ -432,7 +525,13 @@ impl Changes {
     pub fn commit(&mut self, cx: &mut Context<Self>) {
         if self.can_commit(cx) {
             let message = self.message.read(cx).text().to_string();
-            self.run(cx, true, move |repo| worktree::commit(repo, &message).map(Outcome::Committed));
+            match &self.amend {
+                Some(Amend { head, .. }) => {
+                    let head = head.clone();
+                    self.run(cx, true, move |repo| worktree::amend(repo, &head, &message).map(Outcome::Amended));
+                }
+                None => self.run(cx, true, move |repo| worktree::commit(repo, &message).map(Outcome::Committed)),
+            }
         }
     }
 
@@ -455,6 +554,11 @@ impl Changes {
                     Ok(Outcome::Committed(commit)) => {
                         this.info = Some(format!("Committed {commit}"));
                         this.message.update(cx, |message, cx| message.clear(cx));
+                    }
+                    Ok(Outcome::Amended(commit)) => {
+                        this.info = Some(format!("Amended {commit}"));
+                        let draft = this.amend.take().map_or(String::new(), |amend| amend.draft);
+                        this.message.update(cx, |message, cx| message.set_text(&draft, cx));
                     }
                     Ok(Outcome::Finished(info)) => this.info = Some(info),
                     Ok(Outcome::Changed) => {}
@@ -511,7 +615,13 @@ impl Changes {
                     .justify_between()
                     .px_3()
                     .py_1()
-                    .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child(format!("{title} ({count})")))
+                    .gap_2()
+                    .child(div().flex_1().min_w_0().truncate().font_weight(gpui::FontWeight::SEMIBOLD).child(format!("{title} ({count})")))
+                    .when(side == Side::Unstaged, |el| {
+                        let discard = parts::button("discard-all", "Discard all…", !self.busy && count > 0, theme)
+                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.discard_all(window, cx)));
+                        el.child(discard.debug_selector(|| "discard-all".into()).tooltip(parts::tip("Discard every change that is not staged")))
+                    })
                     .child(button),
             )
             .child(match (&self.status, count) {
@@ -554,7 +664,11 @@ impl Changes {
                 this.stage_row(side, row, cx);
             }));
         let menu = match &list.rows[row] {
-            TreeRow::File { index, .. } => Some((menu_target(&list.entries[*index]), place.clone())),
+            TreeRow::File { index, .. } => Some((menu_target(&list.entries[*index], side), place.clone())),
+            TreeRow::Folder { key, .. } if side == Side::Unstaged => {
+                let discard = Some("Of every file below it that is not staged");
+                Some((Target { path: key.clone(), history: None, blame: false, discard }, place.clone()))
+            }
             TreeRow::Folder { .. } => None,
         };
         Some(
@@ -594,7 +708,19 @@ impl Changes {
 
     fn commit_box(&self, theme: &'static Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let staged = self.list(Side::Staged).entries.len();
-        let label = format!("Commit {staged} file{}", if staged == 1 { "" } else { "s" });
+        let files = format!("{staged} file{}", if staged == 1 { "" } else { "s" });
+        let label = match (&self.amend, staged) {
+            (None, _) => format!("Commit {files}"),
+            (Some(_), 0) => "Amend the message".into(),
+            (Some(_), _) => format!("Amend with {files}"),
+        };
+        let cannot_amend = self.status.as_ref().and_then(WorkingStatus::cannot_amend);
+        let can_amend = !self.busy && self.status.is_some() && cannot_amend.is_none();
+        let amend = parts::check("amend", "Amend the last commit", self.amend.is_some(), can_amend, theme)
+            .debug_selector(|| "amend".into())
+            .when(can_amend, |el| el.on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_amend(cx))))
+            .tooltip(parts::tip(cannot_amend.unwrap_or_else(|| keys::tip("Put what is staged into the last commit, or change its message", Action::Amend, cx))));
+        let pushed = self.amend.is_some() && self.status.as_ref().is_some_and(|status| status.pushed);
         let message = |text: &String, color: Hsla| div().id("message").max_h(pt(90.0)).overflow_y_scroll().text_color(color).child(text.clone());
         div()
             .flex()
@@ -605,6 +731,11 @@ impl Changes {
             .border_t_1()
             .border_color(color(theme.line))
             .child(div().h(pt(96.0)).child(self.message.clone()))
+            .child(div().flex().child(amend))
+            .when(pushed, |el| {
+                let text = "This commit is already pushed. The amended one can only be pushed by force, which DoGit does not do yet.";
+                el.child(div().text_color(color(theme.palette.modified)).child(text))
+            })
             .child(
                 div()
                     .flex()
@@ -628,10 +759,15 @@ fn unstage_paths<'a>(entries: impl Iterator<Item = &'a StatusEntry>) -> Vec<Stri
 }
 
 /// A file that HEAD does not have has no history; a renamed one has its old name's.
-fn menu_target(entry: &StatusEntry) -> Target {
+fn menu_target(entry: &StatusEntry, side: Side) -> Target {
     let tracked = !entry.untracked && entry.staged != Some(ChangeKind::Added);
     let history = tracked.then(|| entry.orig_path.clone().unwrap_or_else(|| entry.path.clone()));
-    Target { path: entry.path.clone(), history, blame: false }
+    let discard = (side == Side::Unstaged && !entry.nested).then_some(match (discard::is_new(entry), entry.is_staged()) {
+        (true, _) => "Delete the new file",
+        (false, true) => "Back to what is staged",
+        (false, false) => "Back to the last commit",
+    });
+    Target { path: entry.path.clone(), history, blame: false, discard }
 }
 
 fn letter(entry: &StatusEntry, side: Side, theme: &Theme) -> (&'static str, Hsla) {
@@ -680,6 +816,7 @@ impl Render for Changes {
                             })
                             .track_focus(&self.focus)
                             .on_action(cx.listener(Self::toggle_staged))
+                            .on_action(cx.listener(|this, _: &DiscardChanges, window, cx| this.discard(window, cx)))
                             .on_action(cx.listener(|this, _: &Expand, _, cx| this.fold_cursor(true, cx)))
                             .on_action(cx.listener(|this, _: &Collapse, _, cx| this.fold_cursor(false, cx)))
                             .flex()
@@ -731,6 +868,10 @@ pub mod tests {
 
         pub fn info(&self) -> Option<&str> {
             self.info.as_deref()
+        }
+
+        pub fn is_amending(&self) -> bool {
+            self.amend.is_some()
         }
 
         pub fn error(&self) -> Option<&str> {
