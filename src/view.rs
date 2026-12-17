@@ -19,7 +19,7 @@ use gpui::{
 use crate::badges::{BadgeRules, RowBadges};
 use crate::blame_view;
 use crate::branch_picker::{BranchPicker, PickerEvent};
-use crate::changes::{Changes, Committed, Stashed};
+use crate::changes::{Changes, Committed, ShowCommit, Stashed};
 use crate::closing::{self, Closing};
 use crate::commit_menu::{self, CommitEvent, CommitMenu};
 use crate::config::Config;
@@ -353,7 +353,7 @@ impl DoGit {
                 this.reload_history(cx);
             }
             PickerEvent::Changed => this.reload_history(cx),
-            PickerEvent::Show(id) => this.show_commit(*id, window, cx),
+            PickerEvent::Show(id) => this.show_commit(*id, None, window, cx),
         })
         .detach();
         let repo_picker = cx.new(|cx| RepoPicker::new(repos, cx));
@@ -365,6 +365,7 @@ impl DoGit {
         let file_menu = cx.new(FileMenu::new);
         cx.subscribe_in(&file_menu, window, |this, _, event: &MenuEvent, window, cx| match event {
             MenuEvent::Closed => this.picker_closed(window, cx),
+            MenuEvent::Blame if this.mode == Mode::Changes => this.with_changes(cx, |changes, cx| changes.show_blame(true, cx)),
             MenuEvent::Blame => this.show_blame(true, cx),
             MenuEvent::Discard => this.with_changes(cx, |changes, cx| changes.discard(window, cx)),
             MenuEvent::History(path) => {
@@ -647,6 +648,14 @@ impl DoGit {
                 this.window.update(cx, |_, window, cx| menu.update(cx, |menu, cx| menu.open(target, position, window, cx))).ok();
             })
             .detach();
+            // After this update, as switching the mode needs the window.
+            cx.subscribe(&changes, |this, _, ShowCommit(id, path): &ShowCommit, cx| {
+                let (window, view, id, path) = (this.window, cx.entity(), *id, path.clone());
+                cx.defer(move |cx| {
+                    window.update(cx, |_, window, cx| view.update(cx, |view, cx| view.show_commit(id, Some(path), window, cx))).ok();
+                });
+            })
+            .detach();
             let remote = cx.new(|cx| Remote::new(path.clone(), changes.clone(), cx));
             cx.subscribe(&remote, |this, _, _: &Synced, cx| {
                 this.reload_history(cx);
@@ -868,12 +877,13 @@ impl DoGit {
         loaded.repo.index_of.get(&loaded.repo.head_id?).copied()
     }
 
-    /// Show a commit in the history, out of a search that hides it.
-    fn show_commit(&mut self, id: ObjectId, window: &mut Window, cx: &mut Context<Self>) {
+    /// Show a commit in the history, out of a search that hides it, with the
+    /// file at `path` open.
+    fn show_commit(&mut self, id: ObjectId, path: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         let State::Ready(loaded) = &self.state else { return };
         let Some(&commit) = loaded.repo.index_of.get(&id) else { return };
         self.show_mode(Mode::History, window, cx);
-        self.go_to(commit, None, cx);
+        self.go_to(commit, path, cx);
         self.scroll_to_selected();
     }
 
@@ -1001,7 +1011,7 @@ impl DoGit {
             if !delay.is_zero() {
                 cx.background_executor().timer(delay).await;
             }
-            let result = cx.background_spawn(async move { file_history::blame(&repo, at, &path) }).await;
+            let result = cx.background_spawn(async move { file_history::blame(&repo, Some(at), &path) }).await;
             this.update(cx, |this, cx| {
                 if let Some(selected) = &mut this.selected {
                     selected.blame = Some(result.map(Arc::new).map_err(|e| format!("{e:#}")));
@@ -2822,6 +2832,57 @@ mod tests {
     }
 
     #[gpui::test]
+    fn blames_the_working_copy(cx: &mut TestAppContext) {
+        let (_tmp, repo) = temp_repo();
+        std::fs::write(repo.join("a.txt"), "one\ntwo\n").unwrap();
+        git(&repo, &["add", "."]);
+        git(&repo, &["commit", "-q", "-m", "first"]);
+        git(&repo, &["commit", "-q", "--allow-empty", "-m", "second"]);
+        std::fs::write(repo.join("a.txt"), "one\nTWO\nthree\n").unwrap();
+        let (view, cx) = &mut open(&repo, cx);
+        keys(cx, &cmd("2"));
+        let changes = view.read_with(cx, |view, _| view.changes.clone().unwrap());
+        let blamed = |cx: &mut VisualTestContext| {
+            let lines = changes.read_with(cx, |changes, _| changes.blamed());
+            lines.into_iter().map(|(by, text)| format!("{by}:{text}")).collect::<Vec<_>>().join(" ")
+        };
+        press_on("changes-blame", MouseButton::Left, cx);
+        cx.run_until_parked();
+        assert_eq!(blamed(cx), "first:one -:TWO -:three");
+        // The find bar looks in it.
+        keys(cx, &cmd("alt-f"));
+        cx.simulate_input("t");
+        cx.run_until_parked();
+        assert_eq!(finds(view, cx).1, 2);
+        keys(cx, "escape");
+        // A file git does not know yet: all of it.
+        std::fs::write(repo.join("new.txt"), "x\ny\n").unwrap();
+        changes.update(cx, |changes, cx| changes.refresh(cx));
+        cx.run_until_parked();
+        changes.update(cx, |changes, cx| changes.step(1, cx));
+        cx.run_until_parked();
+        assert_eq!(blamed(cx), "-:x -:y");
+        // Back to the diff, and to the blame of the first file from its menu.
+        press_on("changes-diff", MouseButton::Left, cx);
+        assert!(changes.read_with(cx, |changes, _| changes.blamed().is_empty()));
+        changes.update(cx, |changes, cx| changes.step(-1, cx));
+        press_on("Unstaged-0", MouseButton::Right, cx);
+        let menu = view.read_with(cx, |view, _| view.file_menu.clone());
+        assert_eq!(menu.read_with(cx, |menu, _| menu.shown()), ["Show file history", "Blame", "Copy path", "Discard changes…"]);
+        keys(cx, "down enter");
+        cx.run_until_parked();
+        assert_eq!(blamed(cx), "first:one -:TWO -:three");
+        // A committed line shows its commit in the history; one not committed does nothing.
+        press_on("blame-1", MouseButton::Left, cx);
+        cx.run_until_parked();
+        assert_eq!(view.read_with(cx, |view, _| view.mode), Mode::Changes);
+        press_on("blame-0", MouseButton::Left, cx);
+        cx.run_until_parked();
+        assert_eq!(view.read_with(cx, |view, _| view.mode), Mode::History);
+        assert_eq!(selected_message(view, cx), "first");
+    }
+
+    #[gpui::test]
     fn finds_text_in_changes_and_stashes(cx: &mut TestAppContext) {
         let (_tmp, repo) = temp_repo();
         std::fs::write(repo.join("a.txt"), "one\ntwo\n").unwrap();
@@ -4434,14 +4495,14 @@ mod tests {
         std::fs::write(repo.join("untracked.txt"), "new\n").unwrap();
         let (view, cx) = &mut open(&repo, cx);
         keys(cx, &cmd("2"));
-        // A file that was never committed has no history to show.
+        // A file that was never committed has no history to show, only a blame.
         let menu = view.read_with(cx, |view, _| view.file_menu.clone());
         press_on("Unstaged-1", MouseButton::Right, cx);
-        assert_eq!(menu.read_with(cx, |menu, _| menu.shown()), ["Copy path", "Discard changes…"]);
-        keys(cx, "enter");
+        assert_eq!(menu.read_with(cx, |menu, _| menu.shown()), ["Blame", "Copy path", "Discard changes…"]);
+        keys(cx, "down enter");
         assert_eq!(cx.read_from_clipboard().and_then(|item| item.text()).as_deref(), Some("untracked.txt"));
         press_on("Unstaged-0", MouseButton::Right, cx);
-        assert_eq!(menu.read_with(cx, |menu, _| menu.shown()), ["Show file history", "Copy path", "Discard changes…"]);
+        assert_eq!(menu.read_with(cx, |menu, _| menu.shown()), ["Show file history", "Blame", "Copy path", "Discard changes…"]);
         keys(cx, "enter");
         assert_eq!(view.read_with(cx, |view, _| view.mode), Mode::History);
         assert_eq!((rows(view, cx), selected_message(view, cx)), (3, "edit".into()));
@@ -4451,7 +4512,7 @@ mod tests {
 
         // A commit that it leaves out brings the whole history back.
         let last = ObjectId::from_hex(git(&repo, &["rev-parse", "HEAD~1"]).trim().as_bytes()).unwrap();
-        cx.update(|window, cx| view.update(cx, |view, cx| view.show_commit(last, window, cx)));
+        cx.update(|window, cx| view.update(cx, |view, cx| view.show_commit(last, None, window, cx)));
         cx.run_until_parked();
         assert_eq!((rows(view, cx), selected_message(view, cx)), (6, "last".into()));
     }
@@ -5224,7 +5285,7 @@ mod tests {
             view.update_in(cx, |view, window, cx| {
                 let State::Ready(loaded) = &view.state else { panic!() };
                 let id = loaded.repo.commits.iter().find(|commit| commit.summary == message).unwrap().id;
-                view.show_commit(id, window, cx);
+                view.show_commit(id, None, window, cx);
             });
             cx.run_until_parked();
             assert_eq!(selected_message(view, cx), message);

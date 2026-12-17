@@ -207,11 +207,33 @@ pub struct Blame {
     pub lang: Option<&'static Language>,
 }
 
-/// Blame `path` as it is in commit `at`.
-pub fn blame(repo: &Path, at: ObjectId, path: &str) -> Result<Blame> {
-    let at = at.to_string();
-    let out = run_git(repo, &["blame", "--porcelain", &at, "--", path], None).context("git blame failed")?;
-    let mut blame = parse_blame(&out);
+/// Blame `path` as it is in commit `at`, or with `None` as it is in the
+/// working copy: git takes a file that is staged as new or renamed from the
+/// index, and gives the lines that are not committed yet the commit
+/// `ObjectId::null()`.
+pub fn blame(repo: &Path, at: Option<ObjectId>, path: &str) -> Result<Blame> {
+    let at = at.map(|at| at.to_string());
+    let mut args = vec!["blame", "--porcelain"];
+    args.extend(at.as_deref());
+    args.extend(["--", path]);
+    let out = run_git(repo, &args, None).context("git blame failed")?;
+    Ok(highlighted(parse_blame(&out), path))
+}
+
+/// The blame of a file git does not know yet: every line not committed.
+pub fn blame_untracked(repo: &Path, path: &str) -> Result<Blame> {
+    let bytes = std::fs::read(repo.join(path)).with_context(|| format!("Cannot read {path}"))?;
+    let commit = BlameCommit { id: ObjectId::null(gix::hash::Kind::Sha1), author: "Not Committed Yet".into(), time: 0, offset: 0, summary: String::new() };
+    let mut blame = Blame { commits: vec![commit], ..Default::default() };
+    for line in String::from_utf8_lossy(&bytes).lines() {
+        let text = line.replace('\t', "    ");
+        blame.max_chars = blame.max_chars.max(text.chars().count());
+        blame.lines.push(BlameLine { commit: 0, text, state: State::Code });
+    }
+    Ok(highlighted(blame, path))
+}
+
+fn highlighted(mut blame: Blame, path: &str) -> Blame {
     if let Some(lang) = highlight::language(path) {
         let states = highlight::line_states(lang, blame.lines.iter().map(|l| l.text.as_str()));
         for (line, state) in blame.lines.iter_mut().zip(states) {
@@ -219,7 +241,7 @@ pub fn blame(repo: &Path, at: ObjectId, path: &str) -> Result<Blame> {
         }
         blame.lang = Some(lang);
     }
-    Ok(blame)
+    blame
 }
 
 /// Parse `git blame --porcelain`: per line a header `<sha> <orig> <final>
@@ -494,10 +516,46 @@ mod tests {
         // From an older commit: only what led there.
         assert_eq!(log(dir, renamed, "new.txt").unwrap().len(), 2);
 
-        let blame = blame(dir, edit, "new.txt").unwrap();
+        let blame = blame(dir, Some(edit), "new.txt").unwrap();
         let by: Vec<(&str, &str)> =
             blame.lines.iter().map(|l| (blame.commits[l.commit].summary.as_str(), l.text.as_str())).collect();
         assert_eq!(by, vec![("first", "one"), ("edit", "TWO"), ("first", "three"), ("first", "four"), ("first", "five")]);
         assert_eq!(blame.commits.iter().find(|c| c.id == first).unwrap().author, "DoGit Test");
+    }
+
+    /// Lines by commit id, with "-" for those not committed yet.
+    fn blamed(blame: &Blame) -> Vec<(String, &str)> {
+        let id = |l: &BlameLine| blame.commits[l.commit].id;
+        blame.lines.iter().map(|l| (if id(l).is_null() { "-".into() } else { blame.commits[l.commit].summary.clone() }, l.text.as_str())).collect()
+    }
+
+    #[test]
+    fn blame_of_the_working_copy() {
+        let (_tmp, dir) = temp_repo();
+        let dir = dir.as_path();
+        let kept = "fn a() {}\nfn b() {}\nfn c() {}\n";
+        std::fs::write(dir.join("a.rs"), format!("fn one() {{}}\nfn two() {{}}\n{kept}")).unwrap();
+        git(dir, &["add", "-A"]);
+        git(dir, &["commit", "-q", "-m", "first"]);
+        // A changed line and a new one, not committed; then staged.
+        std::fs::write(dir.join("a.rs"), format!("fn one() {{}}\nfn TWO() {{}}\nfn three() {{}}\n{kept}")).unwrap();
+        let s = |text: &str| text.to_string();
+        let mut want = vec![(s("first"), "fn one() {}"), (s("-"), "fn TWO() {}"), (s("-"), "fn three() {}")];
+        want.extend(kept.lines().map(|line| (s("first"), line)));
+        assert_eq!(blamed(&blame(dir, None, "a.rs").unwrap()), want);
+        git(dir, &["add", "a.rs"]);
+        let staged = blame(dir, None, "a.rs").unwrap();
+        assert_eq!(blamed(&staged), want);
+        assert!(staged.lang.is_some(), "highlighted");
+        // Renamed and staged: still from the commit before.
+        git(dir, &["mv", "a.rs", "b.rs"]);
+        assert_eq!(blamed(&blame(dir, None, "b.rs").unwrap()), want);
+        // Not known to git: git blame fails, and every line is new.
+        std::fs::write(dir.join("new.txt"), "x\n\ty\n").unwrap();
+        assert!(blame(dir, None, "new.txt").is_err());
+        let new = blame_untracked(dir, "new.txt").unwrap();
+        assert_eq!(blamed(&new), vec![(s("-"), "x"), (s("-"), "    y")]);
+        assert_eq!(new.max_chars, 5);
+        assert!(blame_untracked(dir, "gone.txt").is_err());
     }
 }

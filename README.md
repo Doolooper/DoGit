@@ -40,7 +40,8 @@ as they do on the command line.
   Shift+Enter go through them; Match case and Whole words narrow them.
 - **File history and blame**: right-click a file for its history across
   renames; the Diff | Blame switch shows who last changed each line, and
-  clicking a line's commit goes there.
+  clicking a line's commit goes there. In Changes it blames the working
+  copy, with the lines not committed yet marked.
 - **Changed words** are marked inside the changed lines of a diff, and every
   file in a list shows how many lines it adds and removes.
 - **Syntax highlighting** in diffs and blame for about two dozen languages

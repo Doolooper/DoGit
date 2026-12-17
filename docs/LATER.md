@@ -68,11 +68,6 @@ the Windows installer (step 27).
 - Check with `brew install --build-from-source`, `brew test` and `brew
   audit --strict` on a macOS runner before publishing.
 
-### 4. Better diffs
-
-- **Blame of the working copy**: for the files in Changes, with the lines
-  not committed yet shown as such.
-
 ## On hold
 
 ### More custom theming

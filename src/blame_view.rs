@@ -1,5 +1,6 @@
 //! A file's blame: its lines, each run of them with the commit that last
-//! changed it. The data comes from `file_history::blame`.
+//! changed it, or "Not committed yet" in the working copy. The data comes
+//! from `file_history::blame`.
 
 use std::rc::Rc;
 use std::sync::Arc;
@@ -26,7 +27,8 @@ pub const GUTTER: f32 = COMMIT + NUMBER + 16.0;
 /// Called with the commit whose column was clicked.
 pub type OnPick = Rc<dyn Fn(ObjectId, &mut Window, &mut App)>;
 
-/// The lines; those that `current` (the commit shown) wrote are tinted.
+/// The lines; those that `current` (the commit shown, or `ObjectId::null()`
+/// for the working copy) wrote are tinted.
 pub fn body(blame: &Arc<Blame>, current: ObjectId, scroll: &UniformListScrollHandle, marks: Option<Marks>, theme: &'static Theme, pick: OnPick) -> AnyElement {
     if blame.lines.is_empty() {
         return diff_view::note("The file is empty.", color(theme.weak));
@@ -52,28 +54,26 @@ fn row(blame: &Blame, i: usize, current: ObjectId, now: i64, marks: Option<&Mark
     let (weak, hover) = (color(theme.weak), color(theme.hover));
     // The commit is written once per run of its lines, below a rule.
     let first = i == 0 || blame.lines[i - 1].commit != line.commit;
-    let hash = commit.id.to_hex_with_len(8).to_string();
-    let when = git::format_time(commit.time, commit.offset);
-    let tip = format!("{hash} {}\n{} · {when}\nClick to show this commit", commit.summary, commit.author);
-    let (id, pick) = (commit.id, Rc::clone(pick));
-    let gutter = div()
-        .id(i)
-        .debug_selector(|| format!("blame-{i}"))
-        .flex()
-        .flex_shrink_0()
-        .items_center()
-        .w(width(COMMIT))
-        .h_full()
-        .pl_2()
-        .cursor_pointer()
-        .hover(move |el| el.bg(hover))
-        .tooltip(parts::tip(tip))
-        .on_click(move |_: &ClickEvent, window, cx| pick(id, window, cx))
-        .when(first, |el| {
-            el.child(div().w(width(70.0)).flex_shrink_0().text_color(weak).child(hash))
-                .child(div().w(width(112.0)).flex_shrink_0().pr_2().truncate().child(commit.author.clone()))
-                .child(div().text_color(weak).child(branches::relative_age(now, commit.time)))
-        });
+    let gutter = div().id(i).debug_selector(|| format!("blame-{i}")).flex().flex_shrink_0().items_center().w(width(COMMIT)).h_full().pl_2();
+    let gutter = if commit.id.is_null() {
+        let label = div().text_color(color(theme.palette.modified)).child("Not committed yet");
+        gutter.tooltip(parts::tip("Changed in the working copy, staged or not")).when(first, |el| el.child(label))
+    } else {
+        let hash = commit.id.to_hex_with_len(8).to_string();
+        let when = git::format_time(commit.time, commit.offset);
+        let tip = format!("{hash} {}\n{} · {when}\nClick to show this commit", commit.summary, commit.author);
+        let (id, pick) = (commit.id, Rc::clone(pick));
+        gutter
+            .cursor_pointer()
+            .hover(move |el| el.bg(hover))
+            .tooltip(parts::tip(tip))
+            .on_click(move |_: &ClickEvent, window, cx| pick(id, window, cx))
+            .when(first, |el| {
+                el.child(div().w(width(70.0)).flex_shrink_0().text_color(weak).child(hash))
+                    .child(div().w(width(112.0)).flex_shrink_0().pr_2().truncate().child(commit.author.clone()))
+                    .child(div().text_color(weak).child(branches::relative_age(now, commit.time)))
+            })
+    };
     div()
         .flex()
         .items_center()

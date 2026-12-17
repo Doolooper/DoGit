@@ -1,7 +1,10 @@
 //! The Changes mode: unstaged and staged files as folder trees, the commit
 //! message, and the diff of the selected file; conflicts are in
-//! `changes/resolve.rs`, picking lines of the diff in `changes/lines.rs`. Git runs on background threads, one action at a time.
+//! `changes/resolve.rs`, picking lines of the diff in `changes/lines.rs`,
+//! the blame of the working copy in `changes/blame.rs`. Git runs on
+//! background threads, one action at a time.
 
+mod blame;
 mod lines;
 mod resolve;
 
@@ -10,6 +13,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 
+use gix::ObjectId;
 use gpui::{
     App, ClickEvent, Context, DragMoveEvent, Entity, EventEmitter, FocusHandle, Focusable, Hsla, MouseButton, MouseDownEvent,
     ScrollStrategy, Task, UniformListScrollHandle, Window, div, prelude::*, relative, uniform_list,
@@ -45,6 +49,9 @@ pub struct Committed;
 
 /// The same for the stash list.
 pub struct Stashed;
+
+/// Show this commit in the history, with this file of it: a line of the blame was clicked.
+pub struct ShowCommit(pub ObjectId, pub String);
 
 /// The file and folder lists, in the order the arrow keys go through them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -157,6 +164,12 @@ pub struct Changes {
     dragging: bool,
     lines_focus: FocusHandle,
     diff_scroll: UniformListScrollHandle,
+    /// The blame is shown in place of the diff.
+    blame_on: bool,
+    blame: Option<crate::blame_view::Read>,
+    /// The file that `blame` is of, or is being read for.
+    blame_of: Option<String>,
+    blame_scroll: UniformListScrollHandle,
     find: Entity<FindBar>,
     message: Entity<Field>,
     amend: Option<Amend>,
@@ -178,6 +191,7 @@ pub struct Changes {
     /// Replacing one drops the older answer.
     reading: Task<()>,
     diffing: Task<()>,
+    blaming: Task<()>,
     counting: Task<()>,
     /// Reads the message to amend.
     recalling: Task<()>,
@@ -186,6 +200,7 @@ pub struct Changes {
 impl EventEmitter<Committed> for Changes {}
 impl EventEmitter<Stashed> for Changes {}
 impl EventEmitter<Ask> for Changes {}
+impl EventEmitter<ShowCommit> for Changes {}
 
 impl Focusable for Changes {
     fn focus_handle(&self, _: &App) -> FocusHandle {
@@ -224,6 +239,10 @@ impl Changes {
             find: cx.new(|cx| FindBar::new(lines_focus.clone(), cx)),
             lines_focus,
             diff_scroll: UniformListScrollHandle::new(),
+            blame_on: false,
+            blame: None,
+            blame_of: None,
+            blame_scroll: UniformListScrollHandle::new(),
             message,
             amend: None,
             width: 380.0,
@@ -238,6 +257,7 @@ impl Changes {
             back_to_lines: false,
             reading: Task::ready(()),
             diffing: Task::ready(()),
+            blaming: Task::ready(()),
             counting: Task::ready(()),
             recalling: Task::ready(()),
         };
@@ -382,7 +402,9 @@ impl Changes {
         self.list(*side).entries.iter().find(|e| &e.path == path)
     }
 
+    /// Read the diff of the shown file, and its blame when that is shown.
     fn read_diff(&mut self, cx: &mut Context<Self>) {
+        self.read_blame(cx);
         let (Some(entry), Some((side, _))) = (self.shown_entry().cloned(), &self.shown) else {
             self.diff = None;
             self.diffing = Task::ready(());
@@ -889,7 +911,7 @@ fn menu_target(entry: &StatusEntry, side: Side) -> Target {
         (false, true) => "Back to what is staged",
         (false, false) => "Back to the last commit",
     });
-    Target { path: entry.path.clone(), history, blame: false, discard }
+    Target { path: entry.path.clone(), history, blame: blame::can_blame(entry), discard }
 }
 
 fn letter(entry: &StatusEntry, side: Side, theme: &Theme) -> (&'static str, Hsla) {

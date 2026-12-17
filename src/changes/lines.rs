@@ -183,7 +183,10 @@ impl Changes {
         // The lists' context says which keys stage, unstage or discard.
         let side = split.filter(|_| self.pick.is_some()).or(self.cursor.as_ref().map(|(side, _)| *side));
         let context = side.map_or("Lines".into(), |side| format!("Lines {side:?}"));
-        let marks = self.find.update(cx, |find, cx| find.look_in(diff_view::text(self.diff.as_ref()), &self.diff_scroll, cx));
+        let (text, scroll) = if self.blame_on { (self.blame_text(), &self.blame_scroll) } else { (diff_view::text(self.diff.as_ref()), &self.diff_scroll) };
+        let marks = self.find.update(cx, |find, cx| find.look_in(text, scroll, cx));
+        // In the blame no lines are picked, and the keys only scroll.
+        let blame = self.blame_on.then(|| div().track_focus(&self.lines_focus).flex_1().min_h_0().child(self.blame_body(marks.clone(), theme, cx)));
         let body = div()
             .key_context(context.as_str())
             .track_focus(&self.lines_focus)
@@ -209,6 +212,7 @@ impl Changes {
             .flex_1()
             .min_h_0()
             .child(diff_view::body(self.diff.as_ref(), &self.diff_scroll, split.map(|side| self.picking(side, theme, cx)), marks, theme));
+        let body = blame.unwrap_or(body);
         div()
             .flex()
             .flex_col()
@@ -219,8 +223,8 @@ impl Changes {
                 diff_view::header(file, self.diff.as_ref(), theme)
                     .items_center()
                     .child(div().flex_1())
-                    .when_some(split, |el, side| el.children(self.picked_buttons(side, theme, cx)))
-                    .when(file.is_some(), |el| el.child(find_bar::switch(&self.find, theme, cx))),
+                    .when_some(split.filter(|_| !self.blame_on), |el, side| el.children(self.picked_buttons(side, theme, cx)))
+                    .when(file.is_some(), |el| el.child(self.blame_switch(theme, cx)).child(find_bar::switch(&self.find, theme, cx))),
             )
             .child(self.find.clone())
             .child(body)

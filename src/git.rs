@@ -617,8 +617,11 @@ mod tests {
         let commits = crate::file_history::log(&repo.path, head, &file).unwrap();
         println!("  file history of {file}: {:?} ({} commits)", start.elapsed(), commits.len());
         let start = std::time::Instant::now();
-        let blame = crate::file_history::blame(&repo.path, head, &file).unwrap();
+        let blame = crate::file_history::blame(&repo.path, Some(head), &file).unwrap();
         println!("  blame with highlighting: {:?} ({} lines from {} commits)", start.elapsed(), blame.lines.len(), blame.commits.len());
+        let start = std::time::Instant::now();
+        let working = crate::file_history::blame(&repo.path, None, &file).unwrap();
+        println!("  blame of the working copy: {:?} ({} lines)", start.elapsed(), working.lines.len());
         let text = crate::find::Text::Blame(std::sync::Arc::new(blame.clone()));
         let (plain, case, words) = (crate::find::Options::default(), crate::find::Options { case: true, words: false }, crate::find::Options { case: false, words: true });
         for (wanted, options, how) in [("e", plain, ""), ("return", plain, ""), ("nowhere at all", plain, ""), ("e", case, ", match case"), ("e", words, ", whole words")] {

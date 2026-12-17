@@ -56,7 +56,7 @@ from egui cheap: no Git or layout code had to change for it.
 | `src/nav.rs` | The fixed list keys (arrows, Page Up/Down, Home/End): list and folder-tree moves, stepping over headers | No |
 | `src/highlight.rs` | Syntax highlighting: languages by file name, a scanner per line with the state carried between lines (tested) | No |
 | `src/errlog.rs` | The error log: failed git commands, load failures and panics appended to `dogit.log` with the time, moved aside past 1 MB (tested) | No |
-| `src/file_history.rs` | One file's commits across renames and copies, a name at a time and newer names first, and its blame (`git blame --porcelain`), parsed (tested) | No |
+| `src/file_history.rs` | One file's commits across renames and copies, a name at a time and newer names first, and its blame (`git blame --porcelain`) in a commit or the working copy, parsed (tested) | No |
 | `src/find.rs` | Where a text is in the lines of a diff or blame (match case, whole words), and the match after a place (tested) | No |
 | `src/search.rs` | History search: words of a query matched in summary, author, hash start and ref names, ignoring case, and in whole messages if asked, with the offsets to highlight; the filters narrow the commits first (tested) | No |
 | `src/filters.rs` | The search's filters (`author:`, `after:`, `before:`, `path:`): the text split into words and filters, quotes kept together, dates, and the commits a path's log lists (tested) | No |
@@ -73,6 +73,7 @@ from egui cheap: no Git or layout code had to change for it.
 | `src/view.rs` | The window: toolbar, History mode, search, background jobs; the tests of the window | Yes |
 | `src/changes.rs` | The Changes mode: file lists, commit box, local diff | Yes |
 | `src/changes/lines.rs` | Picking hunks and lines of its diff, with the mouse or the keys | Yes |
+| `src/changes/blame.rs` | The blame of the working copy in place of the diff, and the Diff \| Blame switch | Yes |
 | `src/changes/resolve.rs` | Its conflicts box, Resolve menu, and the questions before aborting, discarding and stashing | Yes |
 | `src/stashes.rs` | The Stashes mode and its dialogs | Yes |
 | `src/stash_form.rs` | What is asked before stashing, for Changes and Stashes: the message and what to take | Yes |
@@ -1855,6 +1856,30 @@ UI work (steps 23–25) is closed for now.
       stash's find bar, and a branch through the button and the menu (a
       bad name waits, Esc closes).
     - Binary on Windows 9,822,208 → 9,830,912 bytes (+8,704); tests 310.
+      Tried by hand on Windows.
+
+49. ✅ **Blame of the working copy** (from "Better diffs" in LATER.md).
+    In Changes, the line above the diff has the Diff | Blame switch of the
+    history, and "Blame" is in the right-click menu of a file there.
+    - `git blame --porcelain -- <path>` without a commit: the lines not
+      committed yet, staged or not, have the commit 0000000; git takes a
+      file staged as new or renamed from the index. A file git does not
+      know yet fails there, so `file_history::blame_untracked` reads it,
+      every line not committed. No blame for a deleted file or a
+      repository of its own.
+    - Lines not committed yet are tinted and say "Not committed yet";
+      a click on another line's commit shows it in the history, with the
+      file open (under its name before a staged rename).
+    - Read again with the diff, as the file changes; kept when it is the
+      same, so the find bar stays where it was. The find bar looks in it
+      while it is shown; no lines are picked in it.
+    - Timing: blame of `src/view.rs` (6,296 lines, changed in the working
+      copy) 150 ms, the same as of a commit (148 ms).
+    - Tests: changed and new lines, staged or not, a staged rename and an
+      untracked file in a repository; in the window, the switch, the find
+      bar, an untracked file, Blame from the menu, and a click going to
+      the commit.
+    - Binary on Windows 9,830,912 → 9,845,760 bytes (+14,848); tests 312.
       Tried by hand on Windows.
 
 Check timings on any repo with (`DOGIT_TEST_FILE` adds one file's
