@@ -2,17 +2,29 @@
 //! Used for a commit's files and for local changes.
 
 use std::collections::BTreeSet;
+use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{AnyElement, App, Div, Hsla, ListHorizontalSizingBehavior, UniformListScrollHandle, div, prelude::*, uniform_list};
 
 use crate::diff::{FileDiff, LineKind};
+use crate::find::Text;
+use crate::find_bar::Marks;
 use crate::look::{self, pt};
 use crate::parts;
 use crate::theme::{Theme, alpha, color};
 
 pub const ROW: f32 = 18.0;
+const NUMBER: f32 = 48.0;
+const SIGN: f32 = 20.0;
+/// What is before the text of a line.
+pub const GUTTER: f32 = 2.0 * NUMBER + SIGN;
+
+/// How high a line of a diff or a blame is on the screen.
+pub fn row_height(cx: &App) -> gpui::Pixels {
+    look::scaled(look::for_code(ROW, cx), cx)
+}
 
 /// A diff that was read, or why it could not be.
 pub type Read = Result<Arc<FileDiff>, String>;
@@ -26,12 +38,14 @@ pub struct Picking {
     pub dress: Dress,
 }
 
-/// `file` is its change letter, the letter's colour and its path.
-pub fn panel(file: Option<(&str, Hsla, &str)>, diff: Option<&Read>, scroll: &UniformListScrollHandle, theme: &'static Theme) -> Div {
-    div().flex().flex_col().child(header(file, diff, theme)).child(div().flex_1().min_h_0().child(body(diff, scroll, None, theme)))
+/// What can be searched of a diff.
+pub fn text(diff: Option<&Read>) -> Option<Text> {
+    let diff = diff?.as_ref().ok().filter(|diff| diff.note.is_none())?;
+    Some(Text::Diff(Arc::clone(diff)))
 }
 
 /// The line above a diff: the file, and how many lines were added and deleted.
+/// `file` is its change letter, the letter's colour and its path.
 pub fn header(file: Option<(&str, Hsla, &str)>, diff: Option<&Read>, theme: &Theme) -> Div {
     let counts = diff.and_then(|diff| diff.as_ref().ok()).filter(|diff| diff.note.is_none()).map(|diff| (diff.additions, diff.deletions));
     div()
@@ -54,24 +68,27 @@ pub fn note(text: &str, color: Hsla) -> AnyElement {
     div().p_3().text_color(color).child(text.to_string()).into_any_element()
 }
 
-pub fn body(diff: Option<&Read>, scroll: &UniformListScrollHandle, picking: Option<Picking>, theme: &'static Theme) -> AnyElement {
+pub fn body(diff: Option<&Read>, scroll: &UniformListScrollHandle, picking: Option<Picking>, marks: Option<Marks>, theme: &'static Theme) -> AnyElement {
     match diff {
         None => gpui::Empty.into_any_element(),
         Some(Err(error)) => note(error, color(theme.palette.deleted)),
         Some(Ok(diff)) => match &diff.note {
             Some(text) => note(text, color(theme.weak)),
-            None => lines(diff, scroll, picking, theme),
+            None => lines(diff, scroll, picking, marks, theme),
         },
     }
 }
 
-fn lines(diff: &Arc<FileDiff>, scroll: &UniformListScrollHandle, picking: Option<Picking>, theme: &'static Theme) -> AnyElement {
+fn lines(diff: &Arc<FileDiff>, scroll: &UniformListScrollHandle, picking: Option<Picking>, marks: Option<Marks>, theme: &'static Theme) -> AnyElement {
     // The list is as wide as its longest line.
     let widest = (0..diff.lines.len()).max_by_key(|&i| diff.lines[i].text.len());
     let shown = Arc::clone(diff);
-    let draw = move |i, cx: &App| match &picking {
-        None => row(&shown, i, false, theme, cx).into_any_element(),
-        Some(Picking { picked, dress }) => dress(i, row(&shown, i, picked.contains(&i), theme, cx), cx),
+    let draw = move |i, cx: &App| {
+        let found = marks.as_ref().map_or(Vec::new(), |marks| marks.in_line(i));
+        match &picking {
+            None => row(&shown, i, false, &found, theme, cx).into_any_element(),
+            Some(Picking { picked, dress }) => dress(i, row(&shown, i, picked.contains(&i), &found, theme, cx), cx),
+        }
     };
     let list = uniform_list("diff", diff.lines.len(), move |range, _, cx| range.map(|i| draw(i, cx)).collect())
         .with_width_from_item(widest)
@@ -82,7 +99,7 @@ fn lines(diff: &Arc<FileDiff>, scroll: &UniformListScrollHandle, picking: Option
     div().relative().size_full().child(list).child(parts::scrollbar("diff-bar", &handle, theme)).into_any_element()
 }
 
-fn row(diff: &FileDiff, i: usize, picked: bool, theme: &'static Theme, cx: &App) -> Div {
+fn row(diff: &FileDiff, i: usize, picked: bool, found: &[(Range<usize>, bool)], theme: &'static Theme, cx: &App) -> Div {
     let line = &diff.lines[i];
     let (bg, sign) = match line.kind {
         LineKind::Hunk => (Some(theme.palette.diff_hunk_bg), ""),
@@ -92,10 +109,10 @@ fn row(diff: &FileDiff, i: usize, picked: bool, theme: &'static Theme, cx: &App)
     };
     let weak = color(theme.weak);
     let width = |width: f32| pt(look::for_code(width, cx));
-    let number = |no: Option<u32>| div().w(width(48.0)).flex_shrink_0().text_right().text_color(weak).child(no.map(|n| n.to_string()).unwrap_or_default());
+    let number = |no: Option<u32>| div().w(width(NUMBER)).flex_shrink_0().text_right().text_color(weak).child(no.map(|n| n.to_string()).unwrap_or_default());
     let code = match line.kind {
         LineKind::Hunk => div().text_color(weak).child(line.text.clone()),
-        _ => div().child(parts::code_line(&line.text, diff.lang, line.state, theme)),
+        _ => div().child(parts::code_line(&line.text, diff.lang, line.state, found, theme)),
     };
     let gutter = div()
         .flex()
@@ -105,7 +122,7 @@ fn row(diff: &FileDiff, i: usize, picked: bool, theme: &'static Theme, cx: &App)
         .when(picked, |el| el.bg(color(theme.selection)))
         .child(number(line.old_no))
         .child(number(line.new_no))
-        .child(div().w(width(20.0)).flex_shrink_0().text_center().child(sign));
+        .child(div().w(width(SIGN)).flex_shrink_0().text_center().child(sign));
     div()
         .flex()
         .items_center()

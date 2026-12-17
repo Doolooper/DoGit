@@ -22,6 +22,7 @@ pub enum Action {
     Commit,
     Amend,
     Search,
+    Find,
     CurrentBranch,
     ZoomIn,
     ZoomOut,
@@ -72,6 +73,7 @@ const TABLE: &[Info] = &[
     Info { action: Action::Commit, name: "commit", description: "Commit", scope: Scope::Everywhere, keys: &["Cmd+Enter"] },
     Info { action: Action::Amend, name: "amend", description: "Amend the last commit, or not", scope: Scope::Everywhere, keys: &["Cmd+Shift+A"] },
     Info { action: Action::Search, name: "search", description: "Search the history", scope: Scope::Everywhere, keys: &["Cmd+F"] },
+    Info { action: Action::Find, name: "find", description: "Find in the diff or blame", scope: Scope::Everywhere, keys: &["Cmd+Alt+F"] },
     Info { action: Action::CurrentBranch, name: "current_branch", description: "Show the current branch only", scope: Scope::Everywhere, keys: &["Cmd+Shift+B"] },
     Info { action: Action::ZoomIn, name: "zoom_in", description: "Zoom in", scope: Scope::Everywhere, keys: &["Cmd+=", "Cmd+Plus"] },
     Info { action: Action::ZoomOut, name: "zoom_out", description: "Zoom out", scope: Scope::Everywhere, keys: &["Cmd+-"] },
@@ -81,7 +83,7 @@ const TABLE: &[Info] = &[
 ];
 
 impl Action {
-    pub const ALL: [Action; 23] = [
+    pub const ALL: [Action; 24] = [
         Action::OpenRepo,
         Action::SwitchBranch,
         Action::History,
@@ -99,6 +101,7 @@ impl Action {
         Action::Commit,
         Action::Amend,
         Action::Search,
+        Action::Find,
         Action::CurrentBranch,
         Action::ZoomIn,
         Action::ZoomOut,

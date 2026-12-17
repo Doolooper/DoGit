@@ -100,11 +100,20 @@ fn one_badge(badge: &Badge, theme: &Theme) -> Div {
         .when(badge.synced_with.is_some(), |el| el.child(div().ml_1().text_color(prefix).child("✓")))
 }
 
-/// `text` in its highlighting colours.
-pub fn code_line(text: &str, lang: Option<&Language>, state: State, theme: &Theme) -> StyledText {
+/// `text` in its highlighting colours, with the places in `found` standing
+/// out, one of them (`true`) more than the others.
+pub fn code_line(text: &str, lang: Option<&Language>, state: State, found: &[(Range<usize>, bool)], theme: &Theme) -> StyledText {
     let spans = lang.map(|lang| highlight::line(lang, text, state).0).unwrap_or_default();
     let styles = spans.into_iter().map(|(range, token)| (range, Hsla::into(theme.token(token))));
-    StyledText::new(SharedString::from(text.to_owned())).with_highlights(styles)
+    let text = StyledText::new(SharedString::from(text.to_owned()));
+    if found.is_empty() {
+        return text.with_highlights(styles);
+    }
+    let mark = |&(ref range, at): &(Range<usize>, bool)| {
+        let background = color(theme.palette.modified).opacity(if at { 0.6 } else { 0.25 });
+        (range.clone(), HighlightStyle { background_color: Some(background), ..Default::default() })
+    };
+    text.with_highlights(gpui::combine_highlights(styles, found.iter().map(mark)))
 }
 
 /// `text` with the characters at the byte offsets in `marks` standing out.

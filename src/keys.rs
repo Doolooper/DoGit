@@ -11,7 +11,7 @@ use crate::shortcuts::{Binding, Keymap};
 actions!(
     dogit,
     [
-        Open, Reload, Quit, SwitchBranch, ShowHistory, ShowChanges, ShowStashes, Search, CurrentBranch, CloseSearch, NextMatch, PreviousMatch, Up, Down,
+        Open, Reload, Quit, SwitchBranch, ShowHistory, ShowChanges, ShowStashes, Search, Find, CurrentBranch, CloseSearch, NextMatch, PreviousMatch, Up, Down,
         PageUp, PageDown, First, Last, ExtendUp, ExtendDown, NextList, Expand, Collapse, ToggleStaged, StageAll, UnstageAll, DiscardChanges, Commit, Amend, Confirm, Cancel, ShowInHistory,
         TogglePin, RemoveRepo, RenameBranch, DeleteBranch, Fetch, Pull, Push, OpenSettings, ShowShortcuts, ZoomIn, ZoomOut, ZoomReset
     ]
@@ -52,6 +52,7 @@ fn meaning(action: Action) -> (Box<dyn gpui::Action>, &'static str) {
         Action::Commit => (Box::new(Commit), MAIN),
         Action::Amend => (Box::new(Amend), MAIN),
         Action::Search => (Box::new(Search), MAIN),
+        Action::Find => (Box::new(Find), MAIN),
         Action::CurrentBranch => (Box::new(CurrentBranch), MAIN),
         Action::ZoomIn => (Box::new(ZoomIn), "DoGit"),
         Action::ZoomOut => (Box::new(ZoomOut), "DoGit"),
@@ -210,6 +211,7 @@ fn menus() -> [Menu; 3] {
             MenuItem::action("Changes", ShowChanges),
             MenuItem::action("Stashes", ShowStashes),
             MenuItem::action("Search the History", Search),
+            MenuItem::action("Find in the Diff", Find),
             MenuItem::action("Current Branch Only", CurrentBranch),
             MenuItem::separator(),
             MenuItem::action("Zoom In", ZoomIn),

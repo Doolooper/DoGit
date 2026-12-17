@@ -28,6 +28,8 @@ mod file_menu;
 mod file_tree;
 mod files;
 mod fonts;
+mod find;
+mod find_bar;
 mod fuzzy;
 mod git;
 mod graph;

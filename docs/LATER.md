@@ -33,7 +33,7 @@ log and add the commits from before the renames when it arrives.
 ### 3. More search
 
 The history search (Ctrl+F: summary, author, hash, branch and tag names)
-is step 28. What it does not cover yet:
+is step 28, finding text in a diff or blame step 35. Not covered yet:
 
 - **More than the summary**: the full message (`git log --grep`), the
   author's email, a date range, and commits that touch a path (`git log
@@ -42,8 +42,6 @@ is step 28. What it does not cover yet:
 - **Code changes**: commits that add or remove a string (`git log -S`) or
   match a regex in their diff (`-G`), the slow ones, so cancellable and
   shown as they come.
-- **In a diff or a blame**: find in the text shown (Ctrl+F there), next
-  and previous match, highlighted on the rows (asked for in step 11).
 - Settings: case sensitivity, and whether the box filters or only jumps
   (keeping the whole graph, with the other commits dimmed).
 

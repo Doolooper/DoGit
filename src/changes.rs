@@ -21,6 +21,7 @@ use crate::discard;
 use crate::field::{Changed, Field};
 use crate::file_menu::{Ask, Target};
 use crate::file_tree::{self, TreeRow};
+use crate::find_bar::FindBar;
 use crate::git;
 use crate::keys::{self, Collapse, DiscardChanges, Expand, ToggleStaged};
 use crate::look::{self, pt};
@@ -137,6 +138,7 @@ pub struct Changes {
     dragging: bool,
     lines_focus: FocusHandle,
     diff_scroll: UniformListScrollHandle,
+    find: Entity<FindBar>,
     message: Entity<Field>,
     amend: Option<Amend>,
     /// Of the lists, in points at zoom 1.0.
@@ -174,6 +176,7 @@ impl Changes {
         let message = cx.new(|cx| Field::new("Summary line, then optional details", true, cx));
         // The Commit button depends on the message.
         cx.subscribe(&message, |_, _, _: &Changed, cx| cx.notify()).detach();
+        let lines_focus = cx.focus_handle();
         let mut this = Self {
             path,
             handle,
@@ -188,7 +191,8 @@ impl Changes {
             pick: None,
             resume: None,
             dragging: false,
-            lines_focus: cx.focus_handle(),
+            find: cx.new(|cx| FindBar::new(lines_focus.clone(), cx)),
+            lines_focus,
             diff_scroll: UniformListScrollHandle::new(),
             message,
             amend: None,
@@ -206,6 +210,10 @@ impl Changes {
         };
         this.refresh(cx);
         this
+    }
+
+    pub fn find(&self) -> &Entity<FindBar> {
+        &self.find
     }
 
     /// How many files are changed, once known.

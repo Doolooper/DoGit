@@ -14,7 +14,8 @@ use crate::changes::Changes;
 use crate::diff;
 use crate::field::Field;
 use crate::files::Files;
-use crate::keys::{Cancel, Confirm, Down, Up};
+use crate::find_bar::{self, FindBar};
+use crate::keys::{Cancel, Confirm, Down, Search, Up};
 use crate::icons;
 use crate::look::{self, pt};
 use crate::nav::{self, TreeCursor};
@@ -74,6 +75,9 @@ pub struct Stashes {
     list_scroll: UniformListScrollHandle,
     files_scroll: UniformListScrollHandle,
     diff_scroll: UniformListScrollHandle,
+    /// The diff, once it was clicked.
+    diff_focus: FocusHandle,
+    find: Entity<FindBar>,
     /// In points at zoom 1.0.
     details_width: f32,
     diff_height: f32,
@@ -99,6 +103,7 @@ impl Stashes {
     pub fn new(path: PathBuf, handle: gix::ThreadSafeRepository, changes: Entity<Changes>, cx: &mut Context<Self>) -> Self {
         // The buttons depend on what is changed and on a running command.
         cx.observe(&changes, |_, _, cx| cx.notify()).detach();
+        let diff_focus = cx.focus_handle();
         let mut this = Self {
             path,
             handle,
@@ -119,6 +124,8 @@ impl Stashes {
             list_scroll: UniformListScrollHandle::new(),
             files_scroll: UniformListScrollHandle::new(),
             diff_scroll: UniformListScrollHandle::new(),
+            find: cx.new(|cx| FindBar::new(diff_focus.clone(), cx)),
+            diff_focus,
             details_width: 380.0,
             diff_height: 300.0,
             places: look::Places::new(cx),
@@ -567,7 +574,11 @@ impl Stashes {
         })))
     }
 
-    fn diff(&self, theme: &'static Theme) -> impl IntoElement + use<> {
+    pub fn find(&self) -> &Entity<FindBar> {
+        &self.find
+    }
+
+    fn diff(&self, theme: &'static Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let file = match &self.files {
             Some(Ok(files)) => files.open(),
             _ => None,
@@ -577,7 +588,16 @@ impl Stashes {
             None => file.path.clone(),
         });
         let file = file.zip(path.as_ref()).map(|(file, path)| (file.kind.letter(), theme.change(file.kind), path.as_str()));
-        diff_view::panel(file, self.diff.as_ref(), &self.diff_scroll, theme)
+        let marks = self.find.update(cx, |find, cx| find.look_in(diff_view::text(self.diff.as_ref()), &self.diff_scroll, cx));
+        let switch = file.is_some().then(|| find_bar::switch(&self.find, theme, cx));
+        div()
+            .flex()
+            .flex_col()
+            .track_focus(&self.diff_focus)
+            .on_action(cx.listener(|this, _: &Search, window, cx| this.find.update(cx, |find, cx| find.open(window, cx))))
+            .child(diff_view::header(file, self.diff.as_ref(), theme).child(div().flex_1()).children(switch))
+            .child(self.find.clone())
+            .child(div().flex_1().min_h_0().child(diff_view::body(self.diff.as_ref(), &self.diff_scroll, None, marks, theme)))
             .relative()
             .flex_shrink_0()
             .h(pt(self.diff_height))
@@ -701,7 +721,7 @@ impl Render for Stashes {
                     .min_w_0()
                     .child(self.bar(theme, cx))
                     .child(self.stash_list(theme, cx))
-                    .when(selected.is_some(), |el| el.child(self.diff(theme))),
+                    .when(selected.is_some(), |el| el.child(self.diff(theme, cx))),
             )
             .when_some(selected.as_ref(), |el, stash| el.child(self.details(stash, theme, cx)))
             .when_some(self.menu.as_ref(), |el, menu| el.child(self.menu_over(menu, theme, window, cx)))

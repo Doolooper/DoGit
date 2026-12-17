@@ -87,6 +87,12 @@ pub fn for_code(points: f32, cx: &App) -> f32 {
     (points * (code_points(cx) / CODE_SIZE).max(1.0)).round()
 }
 
+/// How wide a letter of code is on the screen.
+pub fn code_advance(cx: &App) -> Pixels {
+    let (text, size) = (cx.text_system(), scaled(code_points(cx), cx));
+    text.em_advance(text.resolve_font(&code_font(cx)), size).unwrap_or(size * 0.6)
+}
+
 pub fn code_font(cx: &App) -> Font {
     font(cx.try_global::<Look>().and_then(|look| look.code_font.clone()).unwrap_or_else(|| built_in_code_font().into()))
 }

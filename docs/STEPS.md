@@ -54,6 +54,7 @@ from egui cheap: no Git or layout code had to change for it.
 | `src/highlight.rs` | Syntax highlighting: languages by file name, a scanner per line with the state carried between lines (tested) | No |
 | `src/errlog.rs` | The error log: failed git commands, load failures and panics appended to `dogit.log` with the time, moved aside past 1 MB (tested) | No |
 | `src/file_history.rs` | One file's commits across renames (`git log --follow`) and its blame (`git blame --porcelain`), parsed (tested) | No |
+| `src/find.rs` | Where a text is in the lines of a diff or blame, and the match after a place (tested) | No |
 | `src/search.rs` | History search: words of a query matched in summary, author, hash start and ref names, ignoring case, with the offsets to highlight (tested) | No |
 | `src/conflicts.rs` | A merge, cherry-pick, revert or rebase in progress (gix), conflict kinds, take a side, mark resolved, continue, abort, merge tool (tested) | No |
 | `src/stash.rs` | Stash list from the `refs/stash` reflog, a stash's files, `git stash push/apply/pop/drop` (tested) | No |
@@ -70,6 +71,7 @@ from egui cheap: no Git or layout code had to change for it.
 | `src/stashes.rs` | The Stashes mode and its dialogs | Yes |
 | `src/files.rs` | The changed files of a commit or a stash as a folder tree: rows, closed folders, the cursor | Yes |
 | `src/diff_view.rs` | The diff panel, used by all modes | Yes |
+| `src/find_bar.rs` | The bar that finds text in a diff or blame, its marks and icon | Yes |
 | `src/blame_view.rs` | The lines of a blame, in the same panel | Yes |
 | `src/branch_picker.rs` | The branch window (Ctrl+B) | Yes |
 | `src/branch_picker/change.rs` | Its right-click menu, and the dialogs to rename and delete | Yes |
@@ -1423,6 +1425,32 @@ UI work (steps 23–25) is closed for now.
 
     Binary on macOS unchanged at 7,700,064 bytes; tests 255. Looked at in
     drawn pictures; not tried by hand in the app, or on Windows and Linux.
+
+35. ✅ **Find in a diff or blame** (from LATER.md). A bar between the file's
+    name and its lines, in all three modes, each with its own.
+    - It opens with Cmd+Alt+F (`find` in `[keys]`), the magnifying glass
+      beside the file's name, or Cmd+F when the keyboard is in the diff (a
+      click into it is enough). Elsewhere Cmd+F is still the history's.
+    - Text as it was typed, ignoring case; not by letters as in the
+      history, as here it is a place in the code that is looked for. The
+      headers of hunks are left out.
+    - Every match is marked, the current one more. Typing goes to the first
+      match from what is in view on; Enter, Shift+Enter, Down, Up and two
+      buttons go through them, around the ends, also sideways in long
+      lines. Page Up/Down scroll the text. Another file, or the blame, is
+      searched for the same text at once.
+    - Esc closes it before it closes the history search, and leaves the
+      keyboard in the diff.
+    - Searching 333,284 lines of Rust takes 30 ms, or 51 ms for "e" with
+      988,218 matches, so it is done as it is typed (`load_real_repo`
+      times it).
+    - Binary on macOS 7,700,064 → 7,749,872 bytes (+49,808); tests 260.
+    - A test of step 33 counted on the order of two branches that depends
+      on the second their commits were made in; it goes by name now.
+    - Looked at in drawn pictures, light and dark; not tried by hand in the
+      app, or on Windows and Linux.
+    - Still to do: match case or whole words; tabs and wide characters make
+      the sideways place a bit off.
 
 Check timings on any repo with (`DOGIT_TEST_FILE` adds one file's
 history, blame and highlighting):

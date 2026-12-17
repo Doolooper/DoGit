@@ -10,6 +10,7 @@ use gpui::{AnyElement, App, ClickEvent, ListHorizontalSizingBehavior, UniformLis
 
 use crate::diff_view::{self, ROW};
 use crate::file_history::Blame;
+use crate::find_bar::Marks;
 use crate::look::{self, pt};
 use crate::theme::{Theme, alpha, color};
 use crate::{branches, git, parts};
@@ -17,18 +18,23 @@ use crate::{branches, git, parts};
 /// A blame that was read, or why it could not be.
 pub type Read = Result<Arc<Blame>, String>;
 
+const COMMIT: f32 = 248.0;
+const NUMBER: f32 = 48.0;
+/// What is before the text of a line, with the padding.
+pub const GUTTER: f32 = COMMIT + NUMBER + 16.0;
+
 /// Called with the commit whose column was clicked.
 pub type OnPick = Rc<dyn Fn(ObjectId, &mut Window, &mut App)>;
 
 /// The lines; those that `current` (the commit shown) wrote are tinted.
-pub fn body(blame: &Arc<Blame>, current: ObjectId, scroll: &UniformListScrollHandle, theme: &'static Theme, pick: OnPick) -> AnyElement {
+pub fn body(blame: &Arc<Blame>, current: ObjectId, scroll: &UniformListScrollHandle, marks: Option<Marks>, theme: &'static Theme, pick: OnPick) -> AnyElement {
     if blame.lines.is_empty() {
         return diff_view::note("The file is empty.", color(theme.weak));
     }
     let widest = (0..blame.lines.len()).max_by_key(|&i| blame.lines[i].text.len());
     let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
     let shown = Arc::clone(blame);
-    let list = uniform_list("blame", blame.lines.len(), move |range, _, cx| range.map(|i| row(&shown, i, current, now, theme, &pick, cx)).collect())
+    let list = uniform_list("blame", blame.lines.len(), move |range, _, cx| range.map(|i| row(&shown, i, current, now, marks.as_ref(), theme, &pick, cx)).collect())
         .with_width_from_item(widest)
         .with_horizontal_sizing_behavior(ListHorizontalSizingBehavior::Unconstrained)
         .size_full()
@@ -37,7 +43,9 @@ pub fn body(blame: &Arc<Blame>, current: ObjectId, scroll: &UniformListScrollHan
     div().relative().size_full().child(list).child(parts::scrollbar("blame-bar", &handle, theme)).into_any_element()
 }
 
-fn row(blame: &Blame, i: usize, current: ObjectId, now: i64, theme: &'static Theme, pick: &OnPick, cx: &App) -> gpui::Div {
+#[allow(clippy::too_many_arguments)]
+fn row(blame: &Blame, i: usize, current: ObjectId, now: i64, marks: Option<&Marks>, theme: &'static Theme, pick: &OnPick, cx: &App) -> gpui::Div {
+    let found = marks.map_or(Vec::new(), |marks| marks.in_line(i));
     let width = |width: f32| pt(look::for_code(width, cx));
     let line = &blame.lines[i];
     let commit = &blame.commits[line.commit];
@@ -54,7 +62,7 @@ fn row(blame: &Blame, i: usize, current: ObjectId, now: i64, theme: &'static The
         .flex()
         .flex_shrink_0()
         .items_center()
-        .w(width(248.0))
+        .w(width(COMMIT))
         .h_full()
         .pl_2()
         .cursor_pointer()
@@ -77,6 +85,6 @@ fn row(blame: &Blame, i: usize, current: ObjectId, now: i64, theme: &'static The
         .when(commit.id == current, |el| el.bg(alpha(theme.palette.diff_added_bg)))
         .when(first && i > 0, |el| el.border_t_1().border_color(color(theme.line)))
         .child(gutter)
-        .child(div().w(width(48.0)).flex_shrink_0().text_right().text_color(weak).child((i + 1).to_string()))
-        .child(div().pl_4().pr_4().child(parts::code_line(&line.text, blame.lang, line.state, theme)))
+        .child(div().w(width(NUMBER)).flex_shrink_0().text_right().text_color(weak).child((i + 1).to_string()))
+        .child(div().pl_4().pr_4().child(parts::code_line(&line.text, blame.lang, line.state, &found, theme)))
 }

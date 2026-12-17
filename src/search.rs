@@ -170,7 +170,7 @@ fn hash_starts_with(id: ObjectId, word: &str) -> bool {
 
 /// The first place at or after byte `from` where `text` has `word` (lower
 /// case), ignoring case, as a byte range.
-fn find(text: &str, word: &str, from: usize) -> Option<(usize, usize)> {
+pub fn find(text: &str, word: &str, from: usize) -> Option<(usize, usize)> {
     if word.is_ascii() {
         // ASCII bytes are never part of another character in UTF-8, so bytes will do.
         let (text, word) = (text.as_bytes(), word.as_bytes());

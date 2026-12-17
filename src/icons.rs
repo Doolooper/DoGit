@@ -24,6 +24,10 @@ pub const SEARCH: Icon = include_str!("../assets/icons/search.svg");
 pub const SETTINGS: Icon = include_str!("../assets/icons/settings.svg");
 pub const CLOSE: Icon = include_str!("../assets/icons/close.svg");
 
+/// The match above and below.
+pub const UP: Icon = include_str!("../assets/icons/up.svg");
+pub const DOWN: Icon = include_str!("../assets/icons/down.svg");
+
 /// Of a hunk: stage it, unstage it, discard it (the arrow of `HISTORY`).
 pub const PLUS: Icon = include_str!("../assets/icons/plus.svg");
 pub const MINUS: Icon = include_str!("../assets/icons/minus.svg");
@@ -75,7 +79,7 @@ mod tests {
 
     #[test]
     fn every_icon_is_read_whole() {
-        for icon in [FOLDER, BRANCH, FETCH, PUBLISH, PULL, PUSH, RELOAD, HISTORY, LINE, CHANGES, STASHES, SEARCH, SETTINGS, CLOSE, PLUS, MINUS, REVERT] {
+        for icon in [FOLDER, BRANCH, FETCH, PUBLISH, PULL, PUSH, RELOAD, HISTORY, LINE, CHANGES, STASHES, SEARCH, SETTINGS, CLOSE, PLUS, MINUS, REVERT, UP, DOWN] {
             let path = icon.split('"').find(|part| part.starts_with('M')).unwrap();
             let pieces: Vec<Piece> = outline(icon).collect();
             assert_eq!(pieces.len(), path.chars().filter(char::is_ascii_alphabetic).count(), "{path}");

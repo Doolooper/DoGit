@@ -11,9 +11,10 @@ use gpui::{App, Context, Div, Hsla, MouseButton, MouseDownEvent, MouseMoveEvent,
 use super::{Changes, Outcome, Place, Side, resolve};
 use crate::diff::{FileDiff, LineKind};
 use crate::diff_view::{self, Picking};
+use crate::find_bar;
 use crate::discard::Discard;
 use crate::icons;
-use crate::keys::{self, CloseSearch, Collapse, DiscardChanges, Down, Expand, ExtendDown, ExtendUp, First, Last, PageDown, PageUp, ToggleStaged, Up};
+use crate::keys::{self, CloseSearch, Collapse, DiscardChanges, Down, Expand, ExtendDown, ExtendUp, First, Last, PageDown, PageUp, Search, ToggleStaged, Up};
 use crate::look::{self, pt};
 use crate::partial::{self, Act, Partial, Pick};
 use crate::parts;
@@ -176,12 +177,13 @@ impl Changes {
         self.run(cx, false, move |_| partial.run(&handle.to_thread_local(), act).map(|()| Outcome::Changed));
     }
 
-    /// The diff, where lines can be picked. `file` is as for `diff_view::panel`.
+    /// The diff, where lines can be picked. `file` is as for `diff_view::header`.
     pub(super) fn diff_panel(&self, file: Option<(&str, Hsla, &str)>, theme: &'static Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let split = self.split().map(|(_, _, side)| side);
         // The lists' context says which keys stage, unstage or discard.
         let side = split.filter(|_| self.pick.is_some()).or(self.cursor.as_ref().map(|(side, _)| *side));
         let context = side.map_or("Lines".into(), |side| format!("Lines {side:?}"));
+        let marks = self.find.update(cx, |find, cx| find.look_in(diff_view::text(self.diff.as_ref()), &self.diff_scroll, cx));
         let body = div()
             .key_context(context.as_str())
             .track_focus(&self.lines_focus)
@@ -206,13 +208,21 @@ impl Changes {
             }))
             .flex_1()
             .min_h_0()
-            .child(diff_view::body(self.diff.as_ref(), &self.diff_scroll, split.map(|side| self.picking(side, theme, cx)), theme));
+            .child(diff_view::body(self.diff.as_ref(), &self.diff_scroll, split.map(|side| self.picking(side, theme, cx)), marks, theme));
         div()
             .flex()
             .flex_col()
             .flex_1()
             .min_w_0()
-            .child(diff_view::header(file, self.diff.as_ref(), theme).items_center().when_some(split, |el, side| el.child(div().flex_1()).children(self.picked_buttons(side, theme, cx))))
+            .on_action(cx.listener(|this, _: &Search, window, cx| this.find.update(cx, |find, cx| find.open(window, cx))))
+            .child(
+                diff_view::header(file, self.diff.as_ref(), theme)
+                    .items_center()
+                    .child(div().flex_1())
+                    .when_some(split, |el, side| el.children(self.picked_buttons(side, theme, cx)))
+                    .when(file.is_some(), |el| el.child(find_bar::switch(&self.find, theme, cx))),
+            )
+            .child(self.find.clone())
             .child(body)
     }
 

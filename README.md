@@ -26,6 +26,9 @@ as they do on the command line.
   nowhere is looked for by its letters: "tlbr" finds "toolbar". Enter and
   Shift+Enter go through them; Esc shows the whole history again at the
   commit you found.
+- **Find in a diff or blame** (⌥⌘F / Ctrl+Alt+F, the magnifying glass above
+  it, or ⌘F / Ctrl+F after a click into it): marks every match, and Enter and
+  Shift+Enter go through them.
 - **File history and blame**: right-click a file for its history across
   renames; the Diff | Blame switch shows who last changed each line, and
   clicking a line's commit goes there.
@@ -189,6 +192,7 @@ Control key.
 | Commit | ⌘Enter | Ctrl+Enter |
 | Amend the last commit, or not | ⇧⌘A | Ctrl+Shift+A |
 | Search the history | ⌘F | Ctrl+F |
+| Find in the diff or blame | ⌥⌘F | Ctrl+Alt+F |
 | Show the current branch only, or everything again | ⇧⌘B | Ctrl+Shift+B |
 | Zoom in / out / actual size | ⌘= / ⌘- / ⌘0 | Ctrl+= / Ctrl+- / Ctrl+0 |
 | Keyboard shortcuts | F1 | F1 |

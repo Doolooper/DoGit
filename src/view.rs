@@ -26,6 +26,8 @@ use crate::diff::{self, FileChange};
 use crate::diff_view;
 use crate::field::{Changed, Field};
 use crate::file_history;
+use crate::find;
+use crate::find_bar::{self, FindBar};
 use crate::files::{self, Files};
 use crate::file_menu::{Ask, FileMenu, MenuEvent, Target};
 use crate::git::{self, CommitText, RepoData};
@@ -250,6 +252,9 @@ pub struct DoGit {
     search_field: Entity<Field>,
     history: UniformListScrollHandle,
     diff_scroll: UniformListScrollHandle,
+    /// The diff or blame, once it was clicked.
+    diff_focus: FocusHandle,
+    find: Entity<FindBar>,
     following: Option<Following>,
     /// The diff panel shows the file's blame instead.
     blame: bool,
@@ -283,6 +288,7 @@ impl DoGit {
     /// `repos` reads the list of known repositories. Without a `path` the
     /// window to choose one opens.
     pub fn new(path: Option<PathBuf>, repos: Source, config: Config, started: Instant, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let diff_focus = cx.focus_handle();
         let search_field = cx.new(|cx| Field::new("Summary, author, hash, branch or tag", false, cx));
         cx.subscribe(&search_field, |this, _, _: &Changed, cx| this.search(cx)).detach();
         // Files change while another program has the keyboard.
@@ -399,6 +405,8 @@ impl DoGit {
             search_field,
             history: UniformListScrollHandle::new(),
             diff_scroll: UniformListScrollHandle::new(),
+            find: cx.new(|cx| FindBar::new(diff_focus.clone(), cx)),
+            diff_focus,
             following: None,
             blame: false,
             blamed: None,
@@ -1196,8 +1204,22 @@ impl DoGit {
         self.search(cx);
     }
 
+    /// The one of the current mode.
+    fn find_bar(&self, cx: &App) -> Option<Entity<FindBar>> {
+        match (self.mode, &self.changes, &self.stashes) {
+            _ if !matches!(self.state, State::Ready(_)) => None,
+            (Mode::History, ..) => Some(self.find.clone()),
+            (Mode::Changes, Some(changes), _) => Some(changes.read(cx).find().clone()),
+            (Mode::Stashes, _, Some(stashes)) => Some(stashes.read(cx).find().clone()),
+            _ => None,
+        }
+    }
+
     fn close_search(&mut self, _: &CloseSearch, window: &mut Window, cx: &mut Context<Self>) {
-        if self.search_open {
+        let find = self.find_bar(cx).filter(|find| find.read(cx).is_open());
+        if let Some(find) = find {
+            find.update(cx, |find, cx| find.close(window, cx));
+        } else if self.search_open {
             self.search_open = false;
             self.focus.focus(window, cx);
             self.search(cx);
@@ -1743,8 +1765,14 @@ impl DoGit {
             .child(side("show-diff", "Diff", false, cx).tooltip(parts::tip("What this commit changed")))
             .child(side("show-blame", "Blame", true, cx).tooltip(parts::tip("Who last changed each line")));
         let weak = color(theme.weak);
+        let (text, scroll) = match (self.blame, &selected.blame) {
+            (false, _) => (diff_view::text(selected.diff.as_ref()), &self.diff_scroll),
+            (true, Some(Ok(blame))) => (Some(find::Text::Blame(Arc::clone(blame))), &self.blame_scroll),
+            (true, _) => (None, &self.blame_scroll),
+        };
+        let marks = self.find.update(cx, |find, cx| find.look_in(text, scroll, cx));
         let body = match (self.blame, file, &selected.blame) {
-            (false, ..) => diff_view::body(selected.diff.as_ref(), &self.diff_scroll, None, theme),
+            (false, ..) => diff_view::body(selected.diff.as_ref(), &self.diff_scroll, None, marks, theme),
             (true, None, _) => gpui::Empty.into_any_element(),
             (true, Some(file), _) if file.is_submodule => diff_view::note("A submodule has no blame.", weak),
             (true, Some(file), _) if !can_blame(file) => diff_view::note("The file was deleted in this commit.", weak),
@@ -1761,14 +1789,18 @@ impl DoGit {
                     })
                     .ok();
                 };
-                blame_view::body(blame, loaded.repo.commits[selected.commit].id, &self.blame_scroll, theme, Rc::new(pick))
+                blame_view::body(blame, loaded.repo.commits[selected.commit].id, &self.blame_scroll, marks, theme, Rc::new(pick))
             }
         };
         div()
             .flex()
             .flex_col()
-            .child(diff_view::header(label, selected.diff.as_ref(), theme).child(switch))
+            .child(diff_view::header(label, selected.diff.as_ref(), theme).child(switch).child(find_bar::switch(&self.find, theme, cx)))
+            .child(self.find.clone())
             .child(div().flex_1().min_h_0().child(body))
+            // Where the keyboard is, so is what is searched.
+            .track_focus(&self.diff_focus)
+            .on_action(cx.listener(|this, _: &Search, window, cx| this.find.update(cx, |find, cx| find.open(window, cx))))
             .relative()
             .flex_shrink_0()
             .h(pt(self.diff_height))
@@ -1896,6 +1928,11 @@ impl Render for DoGit {
             .on_action(cx.listener(Self::open))
             .on_action(cx.listener(Self::reload))
             .on_action(cx.listener(Self::open_search))
+            .on_action(cx.listener(|this, _: &Find, window, cx| {
+                if let Some(find) = this.find_bar(cx) {
+                    find.update(cx, |find, cx| find.open(window, cx));
+                }
+            }))
             .on_action(cx.listener(|this, _: &CurrentBranch, _, cx| this.toggle_head_only(cx)))
             .on_action(cx.listener(Self::open_settings))
             .on_action(cx.listener(Self::show_shortcuts))
@@ -2142,6 +2179,112 @@ mod tests {
         cx.update(|_, cx| view.update(cx, |view, cx| view.reload_history(cx)));
         cx.run_until_parked();
         assert_eq!((rows(view, cx), by_letters(cx).as_deref()), (1, Some("")));
+    }
+
+    /// The line of the match that was gone to, and how many there are.
+    fn finds(view: &Entity<DoGit>, cx: &mut VisualTestContext) -> (Option<usize>, usize) {
+        view.read_with(cx, |view, cx| view.find_bar(cx).unwrap().read(cx).shown())
+    }
+
+    fn finding(view: &Entity<DoGit>, cx: &mut VisualTestContext) -> bool {
+        view.read_with(cx, |view, cx| view.find_bar(cx).unwrap().read(cx).is_open())
+    }
+
+    #[gpui::test]
+    fn finds_text_in_a_diff_and_a_blame(cx: &mut TestAppContext) {
+        let (_tmp, repo) = temp_repo();
+        let lines = |from: u32, word: &str| (from..from + 200).map(|i| format!("line {i}{}\n", if i % 50 == 0 { word } else { "" })).collect::<String>();
+        std::fs::write(repo.join("a.txt"), lines(1, "")).unwrap();
+        git(&repo, &["add", "."]);
+        git(&repo, &["commit", "-q", "-m", "first"]);
+        std::fs::write(repo.join("a.txt"), lines(1, &format!("{} Needle", " far".repeat(100)))).unwrap();
+        git(&repo, &["commit", "-q", "-am", "second"]);
+        let (view, cx) = &mut open(&repo, cx);
+        keys(cx, &cmd("alt-f"));
+        assert!(finding(view, cx));
+        cx.simulate_input("needle");
+        cx.run_until_parked();
+        // Four hunks of a header, three lines before and after, a removed and an added line.
+        assert_eq!(finds(view, cx), (Some(5), 4));
+        // It is far to the right, and is scrolled to.
+        let offset = |cx: &mut VisualTestContext| view.read_with(cx, |view, _| look::of_list(&view.diff_scroll).offset());
+        assert!(offset(cx).x < px(-1000.0), "{:?}", offset(cx));
+        keys(cx, "enter down");
+        assert_eq!(finds(view, cx), (Some(23), 4));
+        keys(cx, "shift-enter shift-enter shift-enter");
+        let (last, _) = finds(view, cx);
+        assert!(last > Some(23), "around the top");
+        assert!(offset(cx).y < px(0.0), "{:?}", offset(cx));
+        // Neither moved the history, and ⌘F here is still about the diff.
+        assert_eq!((selected(view, cx), rows(view, cx)), (Some(0), 2));
+        keys(cx, &cmd("f"));
+        assert!(!view.read_with(cx, |view, _| view.search_open));
+        cx.simulate_input("line 1");
+        cx.run_until_parked();
+        assert!(finds(view, cx).1 > 4);
+        // The same words in the blame, which is another text.
+        view.update(cx, |view, cx| view.show_blame(true, cx));
+        wait_for_blame(cx);
+        assert_eq!(finds(view, cx), (None, 111));
+        keys(cx, "enter enter");
+        assert_eq!(finds(view, cx), (Some(9), 111));
+        // Esc closes it; the keyboard is in the diff then, where ⌘F opens it again.
+        keys(cx, "escape");
+        assert!(!finding(view, cx));
+        keys(cx, &cmd("f"));
+        assert!(finding(view, cx));
+        // From the history, ⌘F searches that, and Esc closes one after the other.
+        view.update_in(cx, |view, window, cx| view.focus.focus(window, cx));
+        keys(cx, &cmd("f"));
+        assert!(view.read_with(cx, |view, _| view.search_open));
+        keys(cx, "escape");
+        assert!(!finding(view, cx) && view.read_with(cx, |view, _| view.search_open));
+        keys(cx, "escape");
+        assert!(!view.read_with(cx, |view, _| view.search_open));
+    }
+
+    #[gpui::test]
+    fn finds_text_in_changes_and_stashes(cx: &mut TestAppContext) {
+        let (_tmp, repo) = temp_repo();
+        std::fs::write(repo.join("a.txt"), "one\ntwo\n").unwrap();
+        git(&repo, &["add", "."]);
+        git(&repo, &["commit", "-q", "-m", "first"]);
+        std::fs::write(repo.join("a.txt"), "one two\ntwo\nTwo\n").unwrap();
+        let (view, cx) = &mut open(&repo, cx);
+        keys(cx, &cmd("2"));
+        keys(cx, &cmd("alt-f"));
+        // A letter or Space in the field is text, not a shortcut of the list.
+        cx.simulate_input("e two");
+        cx.run_until_parked();
+        assert_eq!(finds(view, cx).1, 1);
+        keys(cx, &cmd("a"));
+        cx.simulate_input("two");
+        cx.run_until_parked();
+        // Read again without a change, it stays where it is.
+        keys(cx, "enter");
+        let at = finds(view, cx);
+        assert_eq!(at.1, 3);
+        keys(cx, "f5");
+        cx.run_until_parked();
+        assert_eq!(finds(view, cx), at);
+        // Esc goes on to the diff, whose lines are staged with the keys.
+        keys(cx, "escape");
+        assert!(!finding(view, cx));
+        keys(cx, "down space");
+        assert_eq!(git(&repo, &["diff", "--cached", "--name-only"]).trim(), "a.txt");
+
+        git(&repo, &["stash", "-q"]);
+        keys(cx, &cmd("3"));
+        assert!(!finding(view, cx), "each mode has its own");
+        let button = cx.debug_bounds("find").unwrap().center();
+        cx.simulate_click(button, Modifiers::none());
+        cx.simulate_input("two");
+        cx.run_until_parked();
+        assert_eq!(finds(view, cx).1, 3);
+        let close = cx.debug_bounds("close-find").unwrap().center();
+        cx.simulate_click(close, Modifiers::none());
+        cx.run_until_parked();
+        assert!(!finding(view, cx));
     }
 
     #[gpui::test]
@@ -3043,16 +3186,20 @@ mod tests {
     fn renames_a_branch_from_its_menu(cx: &mut TestAppContext) {
         let (_tmp, repo) = branched();
         let (view, picker, cx) = &mut open_picker(&repo, cx);
-        let menu = |row: usize, cx: &mut VisualTestContext| {
-            let position = picker.read_with(cx, |p, _| p.place(row));
+        // The order is by time, and these commits may be of the same second or not.
+        let menu = |name: &str, cx: &mut VisualTestContext| {
+            let position = picker.read_with(cx, |p, _| {
+                let row = p.shown().iter().position(|row| row.trim_matches(['[', ']']) == name).unwrap();
+                p.place(row)
+            });
             cx.simulate_mouse_down(position, MouseButton::Right, Modifiers::none());
             cx.simulate_mouse_up(position, MouseButton::Right, Modifiers::none());
             cx.run_until_parked();
         };
-        // "# Local", "topic/", "a", "b", "main". A folder has no menu.
-        menu(1, cx);
+        // A folder has no menu.
+        menu("topic/", cx);
         assert_eq!(over(picker, cx), None);
-        menu(4, cx);
+        menu("main", cx);
         assert_eq!((picked(picker, cx), over(picker, cx)), ("[main]".into(), Some("Show in history".into())));
         // Delete is not for the checked-out branch, so this is the last one.
         keys(cx, "down down down");
@@ -3076,7 +3223,7 @@ mod tests {
         assert_eq!(branch.as_deref(), Some("work/trunk"));
 
         // By mouse, from the menu to the dialog; a press outside closes only that.
-        menu(2, cx);
+        menu("a", cx);
         let delete = cx.debug_bounds("branch-Delete…").unwrap().center();
         cx.simulate_click(delete, Modifiers::none());
         cx.run_until_parked();
@@ -4907,7 +5054,11 @@ mod tests {
             shoot(&mut cx, "search-similar");
             press(&mut cx, &cmd("a"));
             press(&mut cx, &letters("step diff"));
-            press(&mut cx, "escape");
+            press(&mut cx, &cmd("alt-f"));
+            press(&mut cx, &letters("the"));
+            press(&mut cx, "enter");
+            shoot(&mut cx, "find");
+            press(&mut cx, "escape escape");
             // The history of the file whose diff is open, its blame, and the menu.
             let commit = cx.update(|cx| view.read(cx).selected.as_ref().unwrap().commit);
             let at = gpui::point(px(300.0), px(200.0));
@@ -4932,6 +5083,10 @@ mod tests {
             cx.update(|cx| view.update(cx, |view, cx| view.show_blame(true, cx)));
             cx.run_until_parked();
             shoot(&mut cx, "blame");
+            press(&mut cx, &cmd("alt-f"));
+            press(&mut cx, "enter enter");
+            shoot(&mut cx, "blame-find");
+            press(&mut cx, "escape");
             let menu = cx.update(|cx| view.read(cx).file_menu.clone());
             let at = gpui::point(px(930.0), px(560.0));
             cx.update_window(window, |_, window, cx| menu.update(cx, |menu, cx| menu.open(target, at, window, cx))).unwrap();
@@ -4969,6 +5124,10 @@ mod tests {
             press(&mut cx, &letters("a long line of details that has to wrap in the box to be seen whole and "));
             press(&mut cx, "shift-up shift-left");
             shoot(&mut cx, "changes");
+            press(&mut cx, &cmd("alt-f"));
+            press(&mut cx, &letters("e"));
+            shoot(&mut cx, "changes-find");
+            press(&mut cx, "escape");
             press(&mut cx, &cmd("shift-a"));
             shoot(&mut cx, "amend");
             press(&mut cx, &cmd("shift-a"));
