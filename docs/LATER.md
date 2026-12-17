@@ -3,7 +3,12 @@
 Ideas and requests not yet scheduled as a step in [STEPS.md](STEPS.md).
 When one is picked up, move it into STEPS.md as a step (or into an existing
 step) and remove it here. Smaller leftovers of finished steps stay in each
-step's "Still to do" / "Left for later" list in STEPS.md.
+step's "Still to do" / "Left for later" list in STEPS.md; the ones worth
+doing soon are also here.
+
+Suggested order: changed words and line counts in diffs (item 5), then
+faster file history (item 2). Before a release, try the app by hand on
+Windows and Linux.
 
 ## Recommended
 
@@ -44,6 +49,7 @@ is step 28, finding text in a diff or blame step 35, whole messages step
   shown as they come.
 - Settings: case sensitivity, and whether the box filters or only jumps
   (keeping the whole graph, with the other commits dimmed).
+- **In the find bar** of a diff or blame: match case, and whole words.
 
 Measure on the large repositories: time to the first match and to all of
 them, and memory, before and after.
@@ -75,6 +81,34 @@ the Windows installer (step 27).
 - Check with `brew install --build-from-source`, `brew test` and `brew
   audit --strict` on a macOS runner before publishing.
 
+### 5. Better diffs
+
+- **Changed words**: in a removed line and the added line that replaces
+  it, mark the words that differ, not only the whole lines.
+- **Line counts per file**: +/− beside each file in the list, as the
+  diff's header has for the open one. Counting needs the diff of every
+  file, so in the background, and measured on a commit with many files.
+- **Blame of the working copy**: for the files in Changes, with the lines
+  not committed yet shown as such.
+
+### 6. Branches, tags and commits
+
+- **Delete a branch on the remote** (`git push --delete`), after a
+  question that names the remote.
+- **New branch from the branch window**; now only from a commit's menu.
+- **Choose where to push**: the remote and the branch there; now the
+  upstream, or Publish when there is none.
+- **Annotated tags**: a message field when making a tag.
+- **Length of the summary**: a hint in the commit box when the first line
+  gets long.
+- **Skip** a step of a stopped rebase or cherry-pick (`--skip`), beside
+  Continue and Abort.
+
+### 7. Stashes
+
+- A Stash button in the Changes mode.
+- New branch from a stash (`git stash branch`).
+
 ## On hold
 
 ### More custom theming
@@ -90,5 +124,7 @@ is closed for now; what is left, to decide when it is picked up again
   double-click to maximise, and window managers on Linux.
 - The theme's colours in `config.toml` (diff rows, code colours, graph
   lanes), with the contrast rules checked on the user's colours.
+- Choosing the fonts in the settings window, from a list of the installed
+  ones; now they are set in `config.toml`.
 - macOS: follow the system's "double-click a window's title bar" setting
   (minimise or do nothing) instead of always zooming.
