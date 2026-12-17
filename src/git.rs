@@ -620,10 +620,11 @@ mod tests {
         let blame = crate::file_history::blame(&repo.path, head, &file).unwrap();
         println!("  blame with highlighting: {:?} ({} lines from {} commits)", start.elapsed(), blame.lines.len(), blame.commits.len());
         let text = crate::find::Text::Blame(std::sync::Arc::new(blame.clone()));
-        for wanted in ["e", "return", "nowhere at all"] {
+        let (plain, case, words) = (crate::find::Options::default(), crate::find::Options { case: true, words: false }, crate::find::Options { case: false, words: true });
+        for (wanted, options, how) in [("e", plain, ""), ("return", plain, ""), ("nowhere at all", plain, ""), ("e", case, ", match case"), ("e", words, ", whole words")] {
             let start = std::time::Instant::now();
-            let found = crate::find::Found::new(wanted, &text);
-            println!("  finding {wanted:?} in it: {:?} ({} matches)", start.elapsed(), found.len());
+            let found = crate::find::Found::new(wanted, options, &text);
+            println!("  finding {wanted:?}{how} in it: {:?} ({} matches)", start.elapsed(), found.len());
         }
         if let Some(lang) = blame.lang {
             let lines: Vec<&str> = blame.lines.iter().map(|l| l.text.as_str()).collect();

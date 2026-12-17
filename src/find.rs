@@ -39,19 +39,34 @@ pub struct Hit {
     pub range: Range<usize>,
 }
 
+/// How what is typed has to match.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Options {
+    /// Upper and lower case as typed.
+    pub case: bool,
+    /// Not a part of a longer word.
+    pub words: bool,
+}
+
 /// Every place that has the text, from the top down.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Found(Vec<Hit>);
 
 impl Found {
-    /// Where `wanted` is, as it was typed but for upper and lower case. The
-    /// headers of hunks are not the file's text.
-    pub fn new(wanted: &str, text: &Text) -> Self {
-        let wanted = wanted.to_lowercase();
+    /// Where `wanted` is, as it was typed but for upper and lower case,
+    /// unless `options` say otherwise. The headers of hunks are not the
+    /// file's text.
+    pub fn new(wanted: &str, options: Options, text: &Text) -> Self {
+        let wanted = if options.case { wanted.to_string() } else { wanted.to_lowercase() };
         let mut hits = Vec::new();
         let mut look = |line: usize, text: &str| {
             let mut from = 0;
-            while let Some((start, end)) = search::find(text, &wanted, from) {
+            while let Some((start, end)) = search::find_case(text, &wanted, from, options.case) {
+                if options.words && !whole(text, start..end) {
+                    // The next try starts one character on: "aa" in "aaa a" is the last one.
+                    from = start + text[start..].chars().next().map_or(1, char::len_utf8);
+                    continue;
+                }
                 hits.push(Hit { line, range: start..end });
                 from = end;
             }
@@ -86,6 +101,16 @@ impl Found {
     }
 }
 
+/// Whether the bytes `range` of `text` are a word of their own: where they
+/// start or end with a letter, digit or _, the text next to them has none.
+fn whole(text: &str, range: Range<usize>) -> bool {
+    let word = |c: char| c.is_alphanumeric() || c == '_';
+    let found = &text[range.clone()];
+    let joined_before = found.chars().next().is_some_and(word) && text[..range.start].chars().next_back().is_some_and(word);
+    let joined_after = found.chars().next_back().is_some_and(word) && text[range.end..].chars().next().is_some_and(word);
+    !joined_before && !joined_after
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -104,24 +129,46 @@ mod tests {
             (LineKind::Removed, "two"),
             (LineKind::Added, "größe: ONE"),
         ]);
-        let found = Found::new("one", &text);
+        let found = Found::new("one", Options::default(), &text);
         let places: Vec<_> = (0..found.len()).map(|i| found.get(i).unwrap()).map(|hit| (hit.line, hit.range.clone())).collect();
         assert_eq!(places, [(1, 4..7), (1, 10..13), (1, 14..17), (3, 9..12)]);
         assert_eq!((found.in_line(1).0, found.in_line(1).1.len()), (0, 3));
         assert_eq!((found.in_line(2).0, found.in_line(2).1.len()), (3, 0));
         assert_eq!((found.in_line(3).0, found.in_line(3).1.len()), (3, 1));
         // With spaces, and nothing.
-        assert_eq!(Found::new("let one ", &text).len(), 1);
-        assert_eq!(Found::new("Größe", &text).get(0).unwrap().range, 0..7);
-        assert_eq!((Found::new("", &text).len(), Found::new("three", &text).len()), (0, 0));
+        let find = |wanted| Found::new(wanted, Options::default(), &text);
+        assert_eq!(find("let one ").len(), 1);
+        assert_eq!(find("Größe").get(0).unwrap().range, 0..7);
+        assert_eq!((find("").len(), find("three").len()), (0, 0));
+    }
+
+    #[test]
+    fn matches_case_and_whole_words() {
+        let text = diff(&[(LineKind::Context, "One one(one_two) Größe"), (LineKind::Added, "oneone one-one aaa a")]);
+        let places = |wanted, case, words| {
+            let found = Found::new(wanted, Options { case, words }, &text);
+            (0..found.len()).map(|i| found.get(i).unwrap()).map(|hit| (hit.line, hit.range.start)).collect::<Vec<_>>()
+        };
+        assert_eq!(places("one", false, false).len(), 7);
+        assert_eq!(places("One", true, false), [(0, 0)]);
+        // Not in one_two or oneone; the - and ( are not part of a word.
+        assert_eq!(places("one", false, true), [(0, 0), (0, 4), (1, 7), (1, 11)]);
+        assert_eq!(places("one", true, true), [(0, 4), (1, 7), (1, 11)]);
+        // Where what is typed starts or ends with a sign, that side may join anything.
+        assert_eq!(places("one(", false, true), [(0, 4)]);
+        assert_eq!(places("(one", false, true), [], "one_ still joins");
+        assert_eq!(places("aa", false, true), []);
+        assert_eq!(places("a", false, true), [(1, 19)]);
+        assert_eq!(places("größe", false, true), [(0, 17)]);
+        assert_eq!(places("größe", true, true), []);
     }
 
     #[test]
     fn goes_on_from_a_place() {
         let text = diff(&[(LineKind::Context, "a a"), (LineKind::Context, "b"), (LineKind::Context, "a")]);
-        let found = Found::new("a", &text);
+        let found = Found::new("a", Options::default(), &text);
         assert_eq!([(0, 0), (0, 1), (1, 0), (2, 0), (2, 1)].map(|(line, byte)| found.from(line, byte)), [Some(0), Some(1), Some(2), Some(2), Some(0)]);
-        assert_eq!(Found::new("x", &text).from(0, 0), None);
+        assert_eq!(Found::new("x", Options::default(), &text).from(0, 0), None);
     }
 
     #[test]

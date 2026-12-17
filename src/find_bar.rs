@@ -8,7 +8,7 @@ use gpui::{App, ClickEvent, Context, Entity, FocusHandle, Focusable, ScrollStrat
 
 use crate::actions::Action;
 use crate::field::{Changed, Field};
-use crate::find::{Found, Text};
+use crate::find::{Found, Options, Text};
 use crate::keys::{self, Down, NextMatch, PageDown, PageUp, PreviousMatch, Up};
 use crate::look::{self, pt};
 use crate::theme::{Theme, color};
@@ -24,6 +24,8 @@ pub struct FindBar {
     found: Rc<Found>,
     /// The match that was gone to.
     at: Option<usize>,
+    /// Match case, whole words.
+    options: Options,
 }
 
 /// The matches to mark in a text.
@@ -45,7 +47,7 @@ impl FindBar {
     pub fn new(below: FocusHandle, cx: &mut Context<Self>) -> Self {
         let field = cx.new(|cx| Field::new("Find in this file", false, cx));
         cx.subscribe(&field, |this, _, _: &Changed, cx| this.typed(cx)).detach();
-        Self { field, below, open: false, text: None, found: Rc::default(), at: None }
+        Self { field, below, open: false, text: None, found: Rc::default(), at: None, options: Options::default() }
     }
 
     pub fn is_open(&self) -> bool {
@@ -88,7 +90,7 @@ impl FindBar {
 
     fn look(&mut self, cx: &App) {
         let found = match &self.text {
-            Some((text, _)) if self.open => Found::new(self.field.read(cx).text(), text),
+            Some((text, _)) if self.open => Found::new(self.field.read(cx).text(), self.options, text),
             _ => Found::default(),
         };
         // Read again without a change: stay at the match.
@@ -104,6 +106,13 @@ impl FindBar {
         let (line, byte) = last.unwrap_or_else(|| (self.top(cx), 0));
         self.look(cx);
         self.go(self.found.from(line, byte), cx);
+    }
+
+    /// Look again with other options, from the same place; the keyboard stays in the field.
+    fn set_options(&mut self, options: Options, window: &mut Window, cx: &mut Context<Self>) {
+        self.options = options;
+        self.typed(cx);
+        self.field.focus_handle(cx).focus(window, cx);
     }
 
     fn step(&mut self, back: bool, cx: &mut Context<Self>) {
@@ -192,6 +201,14 @@ impl Render for FindBar {
             (n, None) => format!("{n} matches"),
         };
         let any = self.found.len() > 0;
+        let options = self.options;
+        let check = |id: &'static str, label, on: bool, tip, flip: fn(&mut Options), cx: &mut Context<Self>| {
+            parts::check(id, label, on, true, theme).debug_selector(|| id.into()).tooltip(parts::tip(tip)).on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                let mut options = this.options;
+                flip(&mut options);
+                this.set_options(options, window, cx);
+            }))
+        };
         let step = |id, icon, back: bool, tip: &'static str, cx: &mut Context<Self>| {
             parts::button(id, "", any, theme)
                 .icon(icon)
@@ -217,6 +234,8 @@ impl Render for FindBar {
             .child(step("find-previous", icons::UP, true, "Previous match (Shift+Enter)", cx))
             .child(step("find-next", icons::DOWN, false, "Next match (Enter)", cx))
             .child(div().flex_1().min_w_0().truncate().text_color(color(theme.weak)).child(count))
+            .child(check("find-case", "Match case", options.case, "Find what is typed only in the same case", |o| o.case = !o.case, cx))
+            .child(check("find-words", "Whole words", options.words, "Not where it is a part of a longer word", |o| o.words = !o.words, cx))
             .child(
                 parts::button("close-find", "", true, theme)
                     .icon(icons::CLOSE)

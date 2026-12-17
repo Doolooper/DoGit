@@ -2859,6 +2859,15 @@ mod tests {
         cx.simulate_input("two");
         cx.run_until_parked();
         assert_eq!(finds(view, cx).1, 3);
+        // Not Two; the keyboard stays in the field, where tw is in no whole word.
+        press_on("find-case", MouseButton::Left, cx);
+        assert_eq!(finds(view, cx).1, 2);
+        press_on("find-case", MouseButton::Left, cx);
+        press_on("find-words", MouseButton::Left, cx);
+        assert_eq!(finds(view, cx).1, 3);
+        keys(cx, "backspace");
+        cx.run_until_parked();
+        assert_eq!(finds(view, cx).1, 0);
         let close = cx.debug_bounds("close-find").unwrap().center();
         cx.simulate_click(close, Modifiers::none());
         cx.run_until_parked();
@@ -5026,7 +5035,7 @@ mod tests {
         assert_eq!(menu(cx), None);
 
         press_on("stash-1", MouseButton::Right, cx);
-        keys(cx, "down down enter");
+        keys(cx, "down down down enter");
         assert!(stashes.read_with(cx, |s, _| s.dialog_open()));
         keys(cx, "enter");
         assert_eq!(titles(cx), "newest oldest");
@@ -5044,6 +5053,35 @@ mod tests {
         assert_eq!(menu(cx), None);
         keys(cx, &cmd("1"));
         assert_eq!(view.read_with(cx, |view, _| view.mode), Mode::History);
+    }
+
+    #[gpui::test]
+    fn makes_a_branch_from_a_stash(cx: &mut TestAppContext) {
+        let (_tmp, repo) = stashed(&["wip"]);
+        let first = git(&repo, &["rev-parse", "HEAD"]);
+        std::fs::write(repo.join("a.txt"), "two\n").unwrap();
+        git(&repo, &["commit", "-q", "-am", "second"]);
+        let (_view, stashes, cx) = &mut open_stashes(&repo, cx);
+        let is_open = |cx: &mut VisualTestContext| stashes.read_with(cx, |s, _| s.dialog_open());
+        press_on("stash-branch", MouseButton::Left, cx);
+        assert!(is_open(cx));
+        // A name git would not take waits; Esc closes the dialog.
+        cx.simulate_input("bad name");
+        keys(cx, "enter");
+        assert!(is_open(cx), "not with a space");
+        keys(cx, "escape");
+        assert!(!is_open(cx));
+        press_on("stash-0", MouseButton::Right, cx);
+        press_on("stash-New branch…", MouseButton::Left, cx);
+        assert!(is_open(cx));
+        cx.simulate_input("from-wip");
+        keys(cx, "enter");
+        cx.run_until_parked();
+        assert!(!is_open(cx));
+        assert_eq!(git(&repo, &["branch", "--show-current"]).trim(), "from-wip");
+        assert_eq!(git(&repo, &["rev-parse", "HEAD"]), first);
+        assert_eq!(std::fs::read_to_string(repo.join("a.txt")).unwrap(), "one\nwip\n");
+        assert_eq!(stashes.read_with(cx, |s, _| (s.titles().len(), s.result().cloned())), (0, Some(Ok("Created and checked out from-wip, with the stash's changes".into()))));
     }
 
     const HISTORY: watch::Changes = watch::Changes { history: true, status: true, stash: false };

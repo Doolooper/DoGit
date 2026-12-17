@@ -32,11 +32,11 @@ The history search (Ctrl+F: summary, author, hash, branch and tag names)
 is step 28, finding text in a diff or blame step 35, whole messages step
 36, the filters `author:`, `after:`, `before:` and `path:` with the
 list that offers them step 43, `code:` (as `git log -S`) step 44, match
-case and dimming the rest step 45. Not covered yet:
+case and dimming the rest step 45, match case and whole words in the find
+bar step 48. Not covered yet:
 
 - **A regular expression in the changes** (`git log -G`): needs a regex
   crate; measure what it adds to the binary.
-- **In the find bar** of a diff or blame: match case, and whole words.
 
 Measure on the large repositories: time to the first match and to all of
 them, and memory, before and after.
@@ -72,10 +72,6 @@ the Windows installer (step 27).
 
 - **Blame of the working copy**: for the files in Changes, with the lines
   not committed yet shown as such.
-
-### 5. Stashes
-
-- New branch from a stash (`git stash branch`).
 
 ## On hold
 

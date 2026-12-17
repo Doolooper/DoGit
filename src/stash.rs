@@ -173,12 +173,28 @@ impl StashOp {
 /// Run `op` on `stash@{index}`, first checking that it is still the stash
 /// `id`: another tool may have stashed or dropped since the list was read.
 pub fn run(repo: &Path, op: StashOp, index: usize, id: ObjectId) -> Result<()> {
+    let name = still(repo, index, id)?;
+    run_git(repo, &["stash", op.verb(), &name], None).map(drop)
+}
+
+/// Check out a new branch `branch` at the commit `stash@{index}` was made
+/// on, and put the stash's changes back there; it is dropped if that goes
+/// cleanly (`git stash branch`). The name is checked with
+/// `commit_ops::check_name` first, so it cannot be taken for an option.
+pub fn branch(repo: &Path, branch: &str, index: usize, id: ObjectId) -> Result<()> {
+    let name = still(repo, index, id)?;
+    run_git(repo, &["stash", "branch", branch, &name], None).map(drop)
+}
+
+/// `stash@{index}`, if it is still the stash `id`: another tool may have
+/// stashed or dropped since the list was read.
+fn still(repo: &Path, index: usize, id: ObjectId) -> Result<String> {
     let name = format!("stash@{{{index}}}");
     let now = crate::worktree::probe_git(repo, &["rev-parse", "--verify", "--quiet", &name]).unwrap_or_default();
     if ObjectId::from_hex(now.trim().as_bytes()).ok() != Some(id) {
         bail!("The stash list changed; nothing was done. Look at it again.");
     }
-    run_git(repo, &["stash", op.verb(), &name], None).map(drop)
+    Ok(name)
 }
 
 #[cfg(test)]
@@ -263,5 +279,30 @@ mod tests {
         push(dir, "staged", Include::Staged).unwrap();
         assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "one\n");
         assert_eq!(std::fs::read_to_string(dir.join("new.txt")).unwrap(), "changed\n", "untracked left alone");
+    }
+
+    /// A branch from a stash starts where the stash was made, with its changes.
+    #[test]
+    fn branch_from_a_stash() {
+        let (_tmp, dir) = temp_repo();
+        let dir = dir.as_path();
+        std::fs::write(dir.join("a.txt"), "one\n").unwrap();
+        git(dir, &["add", "a.txt"]);
+        git(dir, &["commit", "-q", "-m", "first"]);
+        let first = git(dir, &["rev-parse", "HEAD"]);
+        std::fs::write(dir.join("a.txt"), "one\nstashed\n").unwrap();
+        push(dir, "wip", Include::Tracked).unwrap();
+        std::fs::write(dir.join("a.txt"), "two\n").unwrap();
+        git(dir, &["commit", "-q", "-am", "second"]);
+        let stash = list(&open(dir)).unwrap().remove(0);
+
+        assert!(branch(dir, "fix", 1, stash.id).is_err(), "a stale index");
+        assert!(branch(dir, "main", 0, stash.id).is_err(), "the branch is there");
+        assert_eq!(list(&open(dir)).unwrap().len(), 1, "kept when it fails");
+        branch(dir, "fix", 0, stash.id).unwrap();
+        assert_eq!(git(dir, &["branch", "--show-current"]).trim(), "fix");
+        assert_eq!(git(dir, &["rev-parse", "HEAD"]), first);
+        assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "one\nstashed\n");
+        assert!(list(&open(dir)).unwrap().is_empty(), "dropped");
     }
 }

@@ -1,5 +1,6 @@
 //! The Stashes mode: the stash list, the selected stash's files and diff,
-//! the right-click menu, and the dialogs to stash and to drop. Git work is in `stash.rs`.
+//! the right-click menu, and the dialogs to stash, to make a branch and to
+//! drop. Git work is in `stash.rs`.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -11,7 +12,9 @@ use gpui::{
 };
 
 use crate::changes::Changes;
+use crate::commit_ops::check_name;
 use crate::diff;
+use crate::field::{Changed, Field};
 use crate::files::Files;
 use crate::find_bar::{self, FindBar};
 use crate::keys::{Cancel, Confirm, Down, Search, Up};
@@ -32,8 +35,18 @@ const ROW: f32 = 24.0;
 enum Dialog {
     /// What to take and the message are in `Stashes::form`.
     Push,
+    /// The name of a new branch for the stash, in `Stashes::name`.
+    Branch(Stash),
     /// Yes or no before dropping.
     Drop(Stash),
+}
+
+/// What a button or the menu does to a stash.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Pick {
+    Op(StashOp),
+    /// Asks for the name first.
+    Branch,
 }
 
 /// The right-click menu of a stash.
@@ -44,10 +57,11 @@ struct Menu {
     position: Point<Pixels>,
 }
 
-const MENU: [(StashOp, &str, &str); 3] = [
-    (StashOp::Apply, "Apply", "Put the changes back, keep the stash"),
-    (StashOp::Pop, "Pop", "Put the changes back, drop the stash"),
-    (StashOp::Drop, "Drop…", "Delete the stash"),
+const MENU: [(Pick, &str, &str); 4] = [
+    (Pick::Op(StashOp::Apply), "Apply", "Put the changes back, keep the stash"),
+    (Pick::Op(StashOp::Pop), "Pop", "Put the changes back, drop the stash"),
+    (Pick::Branch, "New branch…", "At the stash's commit, with its changes"),
+    (Pick::Op(StashOp::Drop), "Drop…", "Delete the stash"),
 ];
 
 pub struct Stashes {
@@ -70,6 +84,8 @@ pub struct Stashes {
     /// The keyboard's place in either.
     dialog_focus: FocusHandle,
     form: StashForm,
+    /// The name of a new branch.
+    name: Entity<Field>,
     /// What the running command is doing.
     running: Option<String>,
     /// The last command's result, shown until dismissed.
@@ -108,6 +124,9 @@ impl Stashes {
         // The buttons depend on what is changed and on a running command.
         cx.observe(&changes, |_, _, cx| cx.notify()).detach();
         let diff_focus = cx.focus_handle();
+        let name = cx.new(|cx| Field::new("Branch name", false, cx));
+        // Whether the name will do is said as it is typed.
+        cx.subscribe(&name, |_, _, _: &Changed, cx| cx.notify()).detach();
         let mut this = Self {
             path,
             handle,
@@ -123,6 +142,7 @@ impl Stashes {
             menu: None,
             dialog_focus: cx.focus_handle(),
             form: StashForm::new(cx),
+            name,
             running: None,
             result: None,
             list_scroll: UniformListScrollHandle::new(),
@@ -326,20 +346,29 @@ impl Stashes {
         }
     }
 
-    /// Run `op` on the selected stash; dropping asks first.
-    fn start_selected(&mut self, op: StashOp, window: &mut Window, cx: &mut Context<Self>) {
+    /// Do `pick` to the selected stash; a branch and dropping ask first.
+    fn start_selected(&mut self, pick: Pick, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(at) = self.position() {
-            self.start(op, self.list()[at].clone(), window, cx);
+            self.start(pick, self.list()[at].clone(), window, cx);
         }
     }
 
-    fn start(&mut self, op: StashOp, stash: Stash, window: &mut Window, cx: &mut Context<Self>) {
-        if op == StashOp::Drop {
-            self.dialog = Some(Dialog::Drop(stash));
-            self.dialog_focus.focus(window, cx);
-            cx.notify();
-        } else {
-            self.run_op(op, stash, cx);
+    fn start(&mut self, pick: Pick, stash: Stash, window: &mut Window, cx: &mut Context<Self>) {
+        match pick {
+            Pick::Branch => {
+                self.dialog = Some(Dialog::Branch(stash));
+                self.name.update(cx, |name, cx| {
+                    name.clear(cx);
+                    name.take_focus(window, cx);
+                });
+                cx.notify();
+            }
+            Pick::Op(StashOp::Drop) => {
+                self.dialog = Some(Dialog::Drop(stash));
+                self.dialog_focus.focus(window, cx);
+                cx.notify();
+            }
+            Pick::Op(op) => self.run_op(op, stash, cx),
         }
     }
 
@@ -360,12 +389,21 @@ impl Stashes {
         if !self.can_write(cx) {
             return;
         }
+        let name = self.name.read(cx).text().trim().to_string();
+        if matches!(self.dialog, Some(Dialog::Branch(_))) && check_name(&name).is_err() {
+            return;
+        }
         let dialog = self.dialog.take();
         self.close_dialog(window, cx);
         match dialog {
             Some(Dialog::Push) => {
                 let push = self.form.push(cx);
                 self.run("Stashing…".into(), "Stashed".into(), cx, push);
+            }
+            Some(Dialog::Branch(stash)) => {
+                let doing = format!("Creating branch {name} from stash@{{{}}}…", stash.index);
+                let done = format!("Created and checked out {name}, with the stash's changes");
+                self.run(doing, done, cx, move |repo| stash::branch(repo, &name, stash.index, stash.id));
             }
             Some(Dialog::Drop(stash)) => self.run_op(StashOp::Drop, stash, cx),
             None => {}
@@ -507,12 +545,16 @@ impl Stashes {
     fn details(&self, stash: &Stash, theme: &'static Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let weak = color(theme.weak);
         let can_write = self.can_write(cx);
-        let op = |id: &'static str, label: &'static str, op: StashOp, cx: &mut Context<Self>| {
-            parts::button(id, label, can_write, theme).on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.start_selected(op, window, cx))).tooltip(parts::tip(match op {
-                StashOp::Apply => "Put the changes back and keep the stash",
-                StashOp::Pop => "Put the changes back and drop the stash",
-                _ => "Delete the stash",
-            }))
+        let op = |id: &'static str, label: &'static str, pick: Pick, cx: &mut Context<Self>| {
+            parts::button(id, label, can_write, theme)
+                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.start_selected(pick, window, cx)))
+                .debug_selector(|| id.into())
+                .tooltip(parts::tip(match pick {
+                    Pick::Op(StashOp::Apply) => "Put the changes back and keep the stash",
+                    Pick::Op(StashOp::Pop) => "Put the changes back and drop the stash",
+                    Pick::Branch => "Check out a new branch at the commit the stash was made on, with its changes",
+                    Pick::Op(StashOp::Drop) => "Delete the stash",
+                }))
         };
         let origin = match &stash.branch {
             Some(branch) => format!("on {branch}"),
@@ -578,9 +620,10 @@ impl Stashes {
                         div()
                             .flex()
                             .gap_2()
-                            .child(op("apply", "Apply", StashOp::Apply, cx))
-                            .child(op("pop", "Pop", StashOp::Pop, cx))
-                            .child(op("drop", "Drop…", StashOp::Drop, cx)),
+                            .child(op("apply", "Apply", Pick::Op(StashOp::Apply), cx))
+                            .child(op("pop", "Pop", Pick::Op(StashOp::Pop), cx))
+                            .child(op("stash-branch", "New branch…", Pick::Branch, cx))
+                            .child(op("drop", "Drop…", Pick::Op(StashOp::Drop), cx)),
                     ),
             )
             .child(files)
@@ -634,7 +677,7 @@ impl Stashes {
     }
 
     fn dialog(&self, dialog: &Dialog, theme: &'static Theme, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let (title, confirm, body) = match dialog {
+        let (title, confirm, body, ready) = match dialog {
             Dialog::Push => {
                 let this = cx.weak_entity();
                 let pick = move |option, _: &mut Window, cx: &mut App| {
@@ -644,11 +687,28 @@ impl Stashes {
                     })
                     .ok();
                 };
-                ("Stash changes", "Stash", self.form.draw(theme, pick))
+                ("Stash changes", "Stash", self.form.draw(theme, pick), true)
+            }
+            Dialog::Branch(stash) => {
+                let name = self.name.read(cx).text().trim();
+                let problem = check_name(name).err();
+                let shown = problem.filter(|_| !name.is_empty()).unwrap_or(" ");
+                let text = format!(
+                    "At the commit stash@{{{}}} \"{}\" was made on, checked out. Its changes are put back there; the stash is dropped if they go back cleanly.",
+                    stash.index, stash.title
+                );
+                let body = div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(div().text_color(color(theme.weak)).child(text))
+                    .child(self.name.clone())
+                    .child(div().text_color(color(theme.palette.modified)).child(shown));
+                ("New branch from a stash", "Create", body, problem.is_none())
             }
             Dialog::Drop(stash) => {
                 let text = format!("Delete stash@{{{}}} \"{}\"? Its changes are lost.", stash.index, stash.title);
-                ("Drop stash", "Drop", div().child(text))
+                ("Drop stash", "Drop", div().child(text), true)
             }
         };
         let cancel = cx.listener(|this, _: &gpui::MouseDownEvent, window, cx| this.close_dialog(window, cx));
@@ -667,7 +727,7 @@ impl Stashes {
                     .gap_2()
                     .child(parts::button("cancel", "Cancel", true, theme).on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.close_dialog(window, cx))))
                     .child(
-                        parts::button("confirm", confirm, self.can_write(cx), theme)
+                        parts::button("confirm", confirm, ready && self.can_write(cx), theme)
                             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.confirm(window, cx))),
                     ),
             );
@@ -795,7 +855,7 @@ pub mod tests {
 
         /// As the Apply, Pop and Drop… buttons.
         pub fn press(&mut self, op: StashOp, window: &mut Window, cx: &mut Context<Self>) {
-            self.start_selected(op, window, cx);
+            self.start_selected(Pick::Op(op), window, cx);
         }
 
         /// The choice of the open menu the arrow keys are on.

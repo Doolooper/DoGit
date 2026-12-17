@@ -37,7 +37,7 @@ as they do on the command line.
   the filters, then authors, files and dates: Tab or a click takes one.
 - **Find in a diff or blame** (⌥⌘F / Ctrl+Alt+F, the magnifying glass above
   it, or ⌘F / Ctrl+F after a click into it): marks every match, and Enter and
-  Shift+Enter go through them.
+  Shift+Enter go through them; Match case and Whole words narrow them.
 - **File history and blame**: right-click a file for its history across
   renames; the Diff | Blame switch shows who last changed each line, and
   clicking a line's commit goes there.
@@ -61,7 +61,8 @@ as they do on the command line.
   also Skip the commit it stopped on, after a question.
 - **Stashes**: stash the working copy from Changes or Stashes (with or
   without untracked files, or only what is staged), see each stash's files
-  and diffs, and apply, pop or drop it.
+  and diffs, and apply, pop or drop it, or make a new branch from it (at the
+  commit it was made on, with its changes).
 - **Branches**: a branch window with search, the branch tree and checkout.
   "New branch…" makes one from the selected branch or tag. Right-click a
   branch to rename or delete it (or a tag, to delete it), also one on a

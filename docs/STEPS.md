@@ -57,13 +57,13 @@ from egui cheap: no Git or layout code had to change for it.
 | `src/highlight.rs` | Syntax highlighting: languages by file name, a scanner per line with the state carried between lines (tested) | No |
 | `src/errlog.rs` | The error log: failed git commands, load failures and panics appended to `dogit.log` with the time, moved aside past 1 MB (tested) | No |
 | `src/file_history.rs` | One file's commits across renames and copies, a name at a time and newer names first, and its blame (`git blame --porcelain`), parsed (tested) | No |
-| `src/find.rs` | Where a text is in the lines of a diff or blame, and the match after a place (tested) | No |
+| `src/find.rs` | Where a text is in the lines of a diff or blame (match case, whole words), and the match after a place (tested) | No |
 | `src/search.rs` | History search: words of a query matched in summary, author, hash start and ref names, ignoring case, and in whole messages if asked, with the offsets to highlight; the filters narrow the commits first (tested) | No |
 | `src/filters.rs` | The search's filters (`author:`, `after:`, `before:`, `path:`): the text split into words and filters, quotes kept together, dates, and the commits a path's log lists (tested) | No |
 | `src/pickaxe.rs` | Commits that add or remove a text, as `git log -S` finds them (ignoring case), with `gix` on all cores, newest first and in parts (tested) | No |
 | `src/suggest.rs` | What the search box offers while typing: the filters, then authors, files and folders, or dates for the one being typed (tested) | No |
 | `src/conflicts.rs` | A merge, cherry-pick, revert or rebase in progress (gix), conflict kinds, take a side, mark resolved, continue, abort, merge tool (tested) | No |
-| `src/stash.rs` | Stash list from the `refs/stash` reflog, a stash's files, `git stash push/apply/pop/drop` (tested) | No |
+| `src/stash.rs` | Stash list from the `refs/stash` reflog, a stash's files, `git stash push/apply/pop/drop/branch` (tested) | No |
 | `src/commit_ops.rs` | The history's right-click operations: git arguments, which ask first and their text, ref-name check (tested) | No |
 | `src/watch.rs` | Watches `.git` (notify): which changed paths mean history or status, waiting for quiet (tested) | No |
 | `src/instance.rs` | Single instance: hands a later launch's repository to the running copy over a localhost socket (tested) | No |
@@ -1828,6 +1828,33 @@ UI work (steps 23–25) is closed for now.
       window, the question (Esc keeps the cherry-pick, Enter skips) and no
       Skip button during a merge.
     - Binary on Windows 9,815,552 → 9,822,208 bytes (+6,656); tests 307.
+      Tried by hand on Windows.
+
+48. ✅ **Match case and whole words in the find bar, and a branch from a
+    stash** (from "More search" and "Stashes" in LATER.md).
+    - **The find bar** of a diff or blame has "Match case" and "Whole
+      words" beside the count, off at first and for each mode's bar on its
+      own. A click looks again from the same place and leaves the keyboard
+      in the field. Whole words: where what is typed starts or ends with a
+      letter, digit or _, the text next to the match has none on that side
+      (`one(` matches in `one(x)`; `one` not in `one_two`). `find::Options`
+      in `Found::new`.
+    - **New branch from a stash**: "New branch…" beside Apply and Pop, and
+      in the right-click menu, asks for a name (checked as typed, as for a
+      new branch in the history) and runs `git stash branch <name>
+      stash@{n}`: a branch at the commit the stash was made on, checked
+      out, with the stash's changes put back and the stash dropped if they
+      go back cleanly. As Apply, it first checks that `stash@{n}` is still
+      the same stash.
+    - Timing (6,197-line blame of `src/view.rs` in this repository):
+      finding "e" 1.1 ms (21,601 matches), with match case 0.7 ms, with
+      whole words 1.1 ms (13 matches).
+    - Tests: case and whole words, also with non-ASCII and signs at the
+      ends; a branch from a stash in a repository (a stale index and a
+      taken name refused, the stash kept); in the window, both boxes in a
+      stash's find bar, and a branch through the button and the menu (a
+      bad name waits, Esc closes).
+    - Binary on Windows 9,822,208 → 9,830,912 bytes (+8,704); tests 310.
       Tried by hand on Windows.
 
 Check timings on any repo with (`DOGIT_TEST_FILE` adds one file's
