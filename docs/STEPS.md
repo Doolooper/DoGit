@@ -1570,6 +1570,25 @@ UI work (steps 23–25) is closed for now.
       Looked at in drawn pictures, light and dark; not tried by hand in the
       app, or on Windows and Linux.
 
+40. ✅ **A line between Unstaged and Staged, which moves.** In Changes.
+    - The Staged list has a line on top, in the colour of the panel's other
+      edges.
+    - The line can be dragged: the Staged list takes what the Unstaged one
+      gives up. Until it is dragged the two share the room, as before.
+      The Staged list stays between 60 points and 75% of the column
+      (`parts::MOST_HEIGHT`), and its height zooms; it is not kept after a
+      restart, like the panels' widths.
+    - The drag has a type of its own (`StagedEdge`), handled by the column
+      of the lists, whose bottom is the Staged list's: the mode's own `Edge`
+      is measured on the whole mode, commit box included.
+    - A window test drags the line up and down to its least.
+    - First run of the GPUI app by hand on Windows 11 before this step:
+      the window opened and responded, 73 MB private working set on
+      DoGit's own repository just after start, and nothing in the error log.
+    - Binary on Windows 9,709,056 → 9,712,640 bytes (+3,584); tests 278 on
+      Windows (macOS-only ones not counted). Divider looked at on Windows;
+      the drag only in the test.
+
 Check timings on any repo with (`DOGIT_TEST_FILE` adds one file's
 history, blame and highlighting):
 

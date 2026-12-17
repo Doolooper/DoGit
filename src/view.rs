@@ -3096,6 +3096,35 @@ mod tests {
     }
 
     #[gpui::test]
+    fn the_line_between_unstaged_and_staged_moves(cx: &mut TestAppContext) {
+        let (_tmp, repo) = conflicted();
+        let (_view, changes, cx) = &mut open_changes(&repo, cx);
+        let drag = |from: gpui::Point<Pixels>, to: gpui::Point<Pixels>, cx: &mut VisualTestContext| {
+            cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+            cx.simulate_mouse_move(from + (to - from) * 0.5, MouseButton::Left, Modifiers::none());
+            cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
+            cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+            cx.run_until_parked();
+        };
+        let staged = |cx: &mut VisualTestContext| cx.debug_bounds("staged-list").expect("the Staged list is shown");
+        let height = |cx: &mut VisualTestContext| changes.read_with(cx, |c, _| c.staged_height());
+        // At first the two lists share the room.
+        assert_eq!(height(cx), None);
+        let before = staged(cx);
+        let x = before.left() + px(100.0);
+        // Up: the Staged list grows by as much, and the Unstaged one gives it the room.
+        drag(point(x, before.top() + px(2.0)), point(x, before.top() - px(100.0)), cx);
+        let wanted = f32::from(before.size.height) + 100.0;
+        let got = height(cx).expect("dragged");
+        assert!((got - wanted).abs() < 0.5, "{got} not {wanted}");
+        assert!((f32::from(staged(cx).size.height) - wanted).abs() < 0.5);
+        // Down to its bottom: a little of it is left.
+        let after = staged(cx);
+        drag(point(x, after.top() + px(2.0)), point(x, after.bottom() - px(10.0)), cx);
+        assert_eq!(height(cx), Some(60.0));
+    }
+
+    #[gpui::test]
     fn resolves_a_merge_with_the_keyboard_and_continues(cx: &mut TestAppContext) {
         let (_tmp, repo) = conflicted();
         let (view, changes, cx) = &mut open_changes(&repo, cx);

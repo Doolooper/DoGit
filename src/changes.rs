@@ -162,6 +162,9 @@ pub struct Changes {
     amend: Option<Amend>,
     /// Of the lists, in points at zoom 1.0.
     width: f32,
+    /// Of the Staged list, in points at zoom 1.0, once its edge was dragged;
+    /// until then the two lists share the room.
+    staged_height: Option<f32>,
     places: look::Places,
     busy: bool,
     error: Option<String>,
@@ -193,6 +196,10 @@ impl Focusable for Changes {
 /// Dragging the edge between the lists and the diff.
 struct Edge;
 
+/// Dragging the edge between the Unstaged and Staged lists. A type of its
+/// own: the column of the lists measures it, not the whole mode.
+struct StagedEdge;
+
 impl Changes {
     pub fn new(path: PathBuf, handle: gix::ThreadSafeRepository, cx: &mut Context<Self>) -> Self {
         let message = cx.new(|cx| Field::new("Summary line, then optional details", true, cx));
@@ -220,6 +227,7 @@ impl Changes {
             message,
             amend: None,
             width: 380.0,
+            staged_height: None,
             places: look::Places::new(cx),
             busy: false,
             error: None,
@@ -696,11 +704,17 @@ impl Changes {
         .track_scroll(&list.scroll);
         let handle = list.scroll.0.borrow().base_handle.clone();
         let bar = if side == Side::Staged { "staged-bar" } else { "unstaged-bar" };
+        let height = self.staged_height.filter(|_| side == Side::Staged);
         div()
             .flex()
             .flex_col()
-            .flex_1()
             .min_h_0()
+            .map(|el| match height {
+                Some(height) => el.flex_shrink_0().h(pt(height)).max_h(relative(parts::MOST_HEIGHT)),
+                None => el.flex_1(),
+            })
+            // The line between the two lists.
+            .when(side == Side::Staged, |el| el.relative().debug_selector(|| "staged-list".into()).border_t_1().border_color(color(theme.line)))
             .child(
                 div()
                     .flex()
@@ -723,6 +737,8 @@ impl Changes {
                 (_, 0) => parts::hint("Nothing here", theme),
                 _ => div().relative().flex_1().min_h_0().child(rows).child(parts::scrollbar(bar, &handle, theme)),
             })
+            // Last, so that it is over the header: the strip that moves the line.
+            .when(side == Side::Staged, |el| el.child(parts::splitter("staged-edge", parts::EdgeAt::Top, || StagedEdge)))
     }
 
     fn file_row(&self, side: Side, row: usize, theme: &'static Theme, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
@@ -922,6 +938,12 @@ impl Render for Changes {
                             .on_action(cx.listener(|this, _: &DiscardChanges, window, cx| this.discard(window, cx)))
                             .on_action(cx.listener(|this, _: &Expand, _, cx| this.fold_cursor(true, cx)))
                             .on_action(cx.listener(|this, _: &Collapse, _, cx| this.fold_cursor(false, cx)))
+                            .on_drag_move(cx.listener(|this, event: &DragMoveEvent<StagedEdge>, _, cx| {
+                                let (at, bounds) = (event.event.position, event.bounds);
+                                let wanted = (bounds.bottom() - at.y).min(bounds.size.height * parts::MOST_HEIGHT);
+                                this.staged_height = Some(look::points(wanted, cx).max(60.0));
+                                cx.notify();
+                            }))
                             .flex()
                             .flex_col()
                             .flex_1()
@@ -943,6 +965,11 @@ pub mod tests {
     use super::*;
 
     impl Changes {
+        /// The Staged list's height, once its edge was dragged.
+        pub fn staged_height(&self) -> Option<f32> {
+            self.staged_height
+        }
+
         /// The file's counted lines, added and removed.
         pub fn counted(&self, side: Side, path: &str) -> Option<(u32, u32)> {
             self.lines.get(&(side, path.to_string())).map(|lines| (lines.added, lines.removed))

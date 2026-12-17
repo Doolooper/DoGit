@@ -38,7 +38,8 @@ as they do on the command line.
 - **Syntax highlighting** in diffs and blame for about two dozen languages
   (Rust, C/C++, C#, Java, Kotlin, Swift, Go, JavaScript/TypeScript, Python,
   Ruby, PHP, shell, SQL, config files, HTML/XML, CSS, Markdown and more).
-- **Changes**: unstaged and staged files as folder trees; stage or unstage
+- **Changes**: unstaged and staged files as folder trees, with a line
+  between them that can be dragged; stage or unstage
   a file, a folder or everything, or single hunks and lines of the diff;
   commit with a summary and details, or amend the last commit. Discard the
   changes of a file, a folder, a hunk, some lines or everything that is not
