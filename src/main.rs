@@ -11,6 +11,7 @@ mod blame_view;
 mod branch_ops;
 mod branch_picker;
 mod branches;
+mod caption;
 mod changes;
 mod closing;
 mod commit_menu;

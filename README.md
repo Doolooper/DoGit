@@ -79,8 +79,8 @@ as they do on the command line.
 - **Light and dark theme**, following the system by default, each with
   presets (**Paper**, warm, for light; **Dim**, softer, for dark) and an
   **accent colour** for selections and the current branch (presets in the
-  settings menu, or any colour in the config file). On macOS the toolbar
-  sits in the title bar, beside the window buttons.
+  settings menu, or any colour in the config file). On macOS and Windows
+  the toolbar is the title bar, with the window buttons in it.
 - **Fonts**: any installed font, by name, or a font file, for the UI and
   for code, and a code size of its own (in the config file).
 - **Small and quick**: a single binary of 7.6 MB on macOS, 9.4 MB on

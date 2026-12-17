@@ -96,7 +96,8 @@ from egui cheap: no Git or layout code had to change for it.
 | `src/fonts.rs` | Finding the fonts of the config, and the name in a font file (tested) | Yes |
 | `src/theme.rs` | The presets of `palette.rs` for GPUI, the accent, and which are shown; contrast tests | Yes |
 | `src/icons.rs` | The icons (`assets/icons/`, Phosphor outlines) and reading them; the signs of ⌘ and the other modifiers | No |
-| `src/title_bar.rs` | Where the macOS window buttons go in the toolbar, and the room for them (tested) | No |
+| `src/title_bar.rs` | The toolbar as the title bar: where the macOS window buttons go, the width of the Windows ones, and the room for them (tested) | No |
+| `src/caption.rs` | Windows: our own minimise, maximise and close buttons at the end of the toolbar | Yes |
 | `build.rs` | Embeds `assets/icon/dogit.ico` in the Windows .exe | No |
 | `.github/workflows/ci.yml` | CI: tests, clippy and binary size on Windows, Linux and macOS | No |
 | `.github/workflows/release.yml` | Windows installer and zip: signed when the certificate secrets are set, installed and uninstalled on the runner as a check, published as a GitHub Release on a `v*` tag, then submitted to winget when `WINGET_TOKEN` is set | No |
@@ -1588,6 +1589,35 @@ UI work (steps 23–25) is closed for now.
     - Binary on Windows 9,709,056 → 9,712,640 bytes (+3,584); tests 278 on
       Windows (macOS-only ones not counted). Divider looked at on Windows;
       the drag only in the test.
+
+41. ✅ **The toolbar as the title bar on Windows** (from LATER.md's custom
+    theming, on hold; Linux keeps the system's title bar).
+    - No system title bar: the toolbar is the title bar, as on macOS, and
+      ends in our own minimise, maximise (restore when maximised) and close
+      buttons (`caption.rs`). They are drawn as the system's: 46 pixels
+      wide, 10-pixel glyphs with 1-pixel lines, red under the mouse for
+      Close, quieter while another window is in front, and they do not
+      zoom. None in full screen.
+    - The system does the rest, as GPUI tells it which area is which
+      (`window_control_area`): the empty part of the toolbar moves the
+      window, a double click there maximises it, a right click has the
+      system menu, the maximise button opens Windows 11's snap layouts, and
+      Close asks about the tray as before. GPUI keeps the system's frame, so
+      the window resizes at every edge, the top too, and snaps.
+    - What can be clicked in the toolbar now blocks the mouse with
+      `occlude`, not `block_mouse_except_scroll`: with that, GPUI still
+      tells the system the toolbar's area is under a button, and the system
+      took every press there to move the window (found by hand; GPUI's test
+      platform does not ask). See GPUI.md.
+    - The narrowest window is 138 pixels wider on Windows, for the buttons.
+    - A window test checks where the buttons are, at two zooms, and that
+      full screen has none.
+    - While a dialog or menu is open, its cover takes a click on the window
+      buttons and closes it, as for the rest of the window.
+    - Binary on Windows 9,712,640 → 9,716,224 bytes (+3,584); tests 280 on
+      Windows. Tried by hand on Windows 11: the toolbar's buttons, the
+      window buttons and moving the window. The macOS part only changed in
+      its signature, and was compiled only by CI.
 
 Check timings on any repo with (`DOGIT_TEST_FILE` adds one file's
 history, blame and highlighting):

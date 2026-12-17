@@ -106,10 +106,9 @@ presets (step 24) and the toolbar icons (step 25) are done. The UI work
 is closed for now; what is left, to decide when it is picked up again
 (with the "Left for later" lists of steps 23 and 24 in STEPS.md):
 
-- Windows and Linux: the toolbar in the title bar too, with no system
-  frame: our own drag area, minimise, maximise and close buttons, resizing
-  at the edges, Windows 11 snap layouts on the maximise button,
-  double-click to maximise, and window managers on Linux.
+- Linux: the toolbar in the title bar too (on Windows since step 41),
+  with no system frame: our own drag area, window buttons and resizing at
+  the edges, across window managers.
 - The theme's colours in `config.toml` (diff rows, code colours, graph
   lanes), with the contrast rules checked on the user's colours.
 - Choosing the fonts in the settings window, from a list of the installed

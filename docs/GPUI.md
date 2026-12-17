@@ -300,6 +300,16 @@ right after a build, used 0.1–0.3 s in four seconds, not looked into.
   `Application::on_reopen` replaces the method that the egui app adds to
   winit's delegate by hand. On Windows `closing.rs` calls `ShowWindowAsync`
   itself.
+- **On Windows the system moves the window, if nothing hides the toolbar
+  from it.** With `appears_transparent` GPUI drops the title bar but keeps
+  the frame (resizing, snapping, shadow), and an element with
+  `window_control_area` is a drag area or a window button to the system,
+  snap layouts included. GPUI answers the system's question with the first
+  such area among *all* hitboxes under the mouse, and
+  `block_mouse_except_scroll` leaves those behind in that list, for
+  scrolling: a button in the toolbar then counts as the toolbar, and its
+  press moves the window. `occlude` takes them out. The test platform
+  never asks, so only a try by hand shows it (step 41).
 - **The window buttons can be moved.** `set_traffic_light_position` puts them
   in the middle of the toolbar, where the egui app moves its toolbar to them.
   The empty part of the toolbar calls `start_window_move`; a button in it
