@@ -1,7 +1,7 @@
 //! The right-click menu of a branch or tag in the branch window, and the
-//! dialogs to make one from it, rename, push or delete it, and its
-//! fast-forward. What they do is in
-//! `branch_ops.rs`.
+//! dialogs to make one from it, rename, push or delete it, merge it into the
+//! current branch or rebase that onto it, and its fast-forward. What they do
+//! is in `branch_ops.rs` and `joining.rs`.
 
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -13,6 +13,7 @@ use super::{BranchPicker, Opened, Pick, PickerEvent, pick_of};
 use crate::branch_ops::{self, Deletion, Pushing};
 use crate::branches::BranchRef;
 use crate::git::RefKind;
+use crate::joining::{Joined, Joining, Way};
 use crate::keys::{Cancel, Confirm, Down, Up};
 use crate::nav;
 use crate::parts;
@@ -29,6 +30,7 @@ pub(super) enum Over {
     Rename { from: String },
     Push(Pushing),
     Delete(Deletion),
+    Join(Joining),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -36,6 +38,8 @@ pub(super) enum Act {
     Checkout,
     Show,
     FastForward,
+    Merge,
+    Rebase,
     Copy,
     New,
     Rename,
@@ -52,10 +56,14 @@ enum Outcome {
     Deleted { section: String, name: String },
     Pushed,
     FastForwarded,
+    /// Merged or rebased: HEAD moved.
+    Joined,
+    /// Stopped on conflicts, for Changes to finish.
+    Stopped,
 }
 
 impl Act {
-    const MENU: [Act; 8] = [Act::Checkout, Act::Show, Act::FastForward, Act::Copy, Act::New, Act::Rename, Act::Push, Act::Delete];
+    const MENU: [Act; 10] = [Act::Checkout, Act::Show, Act::FastForward, Act::Merge, Act::Rebase, Act::Copy, Act::New, Act::Rename, Act::Push, Act::Delete];
 
     #[cfg(test)]
     pub fn menu_label(at: usize, branch: &BranchRef) -> &'static str {
@@ -67,6 +75,8 @@ impl Act {
             Act::Checkout => "Check out",
             Act::Show => "Show in history",
             Act::FastForward => "Fast-forward to upstream",
+            Act::Merge => "Merge into the current branch…",
+            Act::Rebase => "Rebase the current branch onto it…",
             Act::Copy => "Copy name",
             Act::New => "New branch from here…",
             Act::Rename => "Rename…",
@@ -80,7 +90,7 @@ impl Act {
         match self {
             Act::Checkout => "Enter".into(),
             Act::Show => shortcuts::cmd("Enter"),
-            Act::Copy | Act::Push | Act::FastForward => String::new(),
+            Act::Copy | Act::Push | Act::FastForward | Act::Merge | Act::Rebase => String::new(),
             Act::New => shortcuts::cmd("N"),
             Act::Rename => "F2".into(),
             Act::Delete => "Delete".into(),
@@ -92,6 +102,7 @@ impl Act {
             Act::Checkout => !branch.is_head,
             Act::Show => branch.target.is_some(),
             Act::FastForward => branch_ops::can_fast_forward(branch),
+            Act::Merge | Act::Rebase => !branch.is_head && branch.kind != RefKind::Head && branch.target.is_some(),
             Act::Copy | Act::New => true,
             Act::Rename => branch_ops::can_rename(branch),
             Act::Push => branch_ops::can_push(branch),
@@ -109,6 +120,7 @@ fn refusal(act: Act, branch: &BranchRef) -> String {
         Act::FastForward if branch.is_head => format!("{} is checked out; Pull brings it up to date.", branch.full),
         Act::FastForward if branch.ahead > 0 => format!("{} has commits that its upstream does not; check it out to merge or rebase.", branch.full),
         Act::FastForward => format!("{} is not behind a branch it follows.", branch.full),
+        Act::Merge | Act::Rebase => format!("{} is checked out: pick another branch to merge or rebase onto.", branch.full),
         _ => format!("{} is on a remote; only local branches can be renamed here.", branch.full),
     }
 }
@@ -183,7 +195,34 @@ impl BranchPicker {
             Act::New => self.ask_for_new(window, cx),
             Act::Push => self.ask_to_push(branch, window, cx),
             Act::Delete => self.ask_to_delete(branch, window, cx),
+            Act::Merge | Act::Rebase if open.changes.is_none() => open.error = Some("A bare repository has no branch checked out to merge into.".into()),
+            Act::Merge => self.ask_to_join(branch, Way::Merge, window, cx),
+            Act::Rebase => self.ask_to_join(branch, Way::Rebase, window, cx),
         }
+    }
+
+    /// Count the commits on each side, then ask.
+    fn ask_to_join(&mut self, branch: BranchRef, way: Way, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(open) = &mut self.open else { return };
+        open.busy = Some("Counting the commits…");
+        let repo = open.repo.clone();
+        let job = cx.background_spawn(async move { Joining::read(&repo, way, &branch.full) });
+        open.reading = cx.spawn_in(window, async move |this, cx| {
+            let result = job.await;
+            this.update_in(cx, |this, window, cx| {
+                let Some(open) = &mut this.open else { return };
+                open.busy = None;
+                match result {
+                    Ok(joining) => {
+                        open.over = Some(Over::Join(joining));
+                        this.over_focus.focus(window, cx);
+                    }
+                    Err(error) => open.error = Some(parts::git_said(&format!("{error:#}"))),
+                }
+                cx.notify();
+            })
+            .ok();
+        });
     }
 
     /// Find where it goes, then ask.
@@ -310,6 +349,16 @@ impl BranchPicker {
                     open.stop = Some(stop);
                 }
             }
+            Some(Over::Join(joining)) => {
+                let (joining, repo, done, doing) = (joining.clone(), open.repo.clone(), joining.done(), joining.running());
+                let job = cx.background_spawn(async move {
+                    Ok(match joining.run(&repo)? {
+                        Joined::Done => Outcome::Joined,
+                        Joined::Stopped => Outcome::Stopped,
+                    })
+                });
+                self.change(doing, done, job, window, cx);
+            }
             Some(Over::Delete(deletion)) => {
                 let (deletion, repo, done) = (deletion.clone(), open.repo.clone(), deletion.done());
                 // Only what waits for a remote can take long.
@@ -354,6 +403,14 @@ impl BranchPicker {
                         }
                         return cx.emit(PickerEvent::CheckedOut);
                     }
+                    // Changes has the conflicts.
+                    Ok(Outcome::Stopped) => {
+                        if open {
+                            this.close(cx);
+                        }
+                        return cx.emit(PickerEvent::Stopped);
+                    }
+                    Ok(Outcome::Joined) => cx.emit(PickerEvent::CheckedOut),
                     Ok(_) => cx.emit(PickerEvent::Changed),
                     Err(_) => {}
                 }
@@ -382,7 +439,7 @@ impl BranchPicker {
         self.read_tracking(cx);
         let Some(open) = &mut self.open else { return };
         let shown = match outcome {
-            Outcome::CheckedOut | Outcome::Pushed | Outcome::FastForwarded => None,
+            Outcome::CheckedOut | Outcome::Pushed | Outcome::FastForwarded | Outcome::Joined | Outcome::Stopped => None,
             Outcome::New { name, at, time } => {
                 // What was searched for would hide it.
                 self.search.update(cx, |search, cx| search.clear(cx));
@@ -424,6 +481,10 @@ impl BranchPicker {
         let Some(open) = &mut self.open else { return };
         if let Some(Over::New { checkout, .. }) = &mut open.over {
             *checkout = by < 0;
+            return cx.notify();
+        }
+        if let Some(Over::Join(joining)) = &mut open.over {
+            joining.no_ff = joining.can_fast_forward() && by > 0;
             return cx.notify();
         }
         let Some((_, _, branch)) = open.branch() else { return };
@@ -505,6 +566,21 @@ impl BranchPicker {
                 (dialog(format!("Rename {from}"), body, "Rename".into(), problem.is_none(), cx), None)
             }
             Over::Push(pushing) => (dialog(pushing.title(), div().child(pushing.question()), pushing.yes(), true, cx), None),
+            Over::Join(joining) => {
+                let choice = |i: usize, label: &'static str, no_ff: bool, cx: &mut Context<Self>| {
+                    parts::choice(i, label, joining.no_ff == no_ff, theme).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        if let Some(Over::Join(joining)) = this.open.as_mut().and_then(|open| open.over.as_mut()) {
+                            joining.no_ff = no_ff;
+                            cx.notify();
+                        }
+                    }))
+                };
+                let body = div()
+                    .child(joining.question())
+                    .children(joining.warning().map(warning))
+                    .when(joining.can_fast_forward(), |el| el.child(div().child(choice(0, "Move up to it (fast-forward)", false, cx)).child(choice(1, "Make a merge commit", true, cx))));
+                (dialog(joining.title(), body, joining.yes(), true, cx), None)
+            }
             Over::Delete(deletion) => {
                 let body = div().child(deletion.question()).when(deletion.loses_commits(), |el| {
                     el.child(warning("They can be found again only by their hash, until git cleans up.".into()))

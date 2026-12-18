@@ -20,7 +20,8 @@ as they do on the command line.
   "Current branch only" view (⇧⌘B / Ctrl+Shift+B); commit details with the changed files as a
   folder tree, and a diff for each file. Right-click a commit to copy its
   hash or message, check it out, put a branch or tag on it (a tag with a
-  message is an annotated one), cherry-pick or revert it, or reset the
+  message is an annotated one), cherry-pick or revert it, merge it into the
+  current branch or rebase the current branch onto it, or reset the
   current branch to it.
 - **Search** (⌘F / Ctrl+F): filters the history as you type, by summary,
   author, hash, branch or tag, with the matches highlighted. A word that is
@@ -88,6 +89,12 @@ as they do on the command line.
   follows shows how far (↓3 ↑1, as last fetched); one that is only behind,
   and not checked out, has "Fast-forward to upstream" in its menu, which
   moves it without checking it out.
+- **Merge and rebase**: right-click a branch or tag in the branch window to
+  merge it into the current branch or rebase the current branch onto it.
+  A question says how many commits come in or are made again; a merge that
+  could just move up can still make a merge commit. When it stops on
+  conflicts, Changes opens with them, to resolve and Continue. The history's
+  commit menu does the same for a commit.
 - **Repositories**: a repository window with pinned and recent repositories.
 - **Remotes**: fetch, pull and push (or publish a new branch) with progress
   and Cancel. The arrow beside Push asks for the remote and the branch there.

@@ -32,6 +32,8 @@ pub enum PickerEvent {
     CheckedOut,
     /// A branch or tag was made, renamed or deleted.
     Changed,
+    /// A merge or rebase stopped on conflicts: Changes has them.
+    Stopped,
     /// Select this commit in the history.
     Show(ObjectId),
 }
@@ -556,6 +558,7 @@ pub mod tests {
                 Over::Rename { from } => Some(format!("Rename {from}")),
                 Over::Push(pushing) => Some(pushing.question()),
                 Over::Delete(deletion) => Some(deletion.question()),
+                Over::Join(joining) => Some(format!("{}{}", joining.question(), if joining.no_ff { " [merge commit]" } else { "" })),
             }
         }
 

@@ -359,6 +359,11 @@ impl DoGit {
                 this.reload_history(cx);
             }
             PickerEvent::Changed => this.reload_history(cx),
+            PickerEvent::Stopped => {
+                this.to_head = true;
+                this.reload_history(cx);
+                this.show_mode(Mode::Changes, window, cx);
+            }
             PickerEvent::Show(id) => this.show_commit(*id, None, window, cx),
         })
         .detach();
@@ -4250,6 +4255,113 @@ mod tests {
         cx.simulate_input("main");
         cx.run_until_parked();
         assert!(cx.debug_bounds("track-1").is_none());
+    }
+
+    /// main with one commit of its own; `topic` with two on other files, and
+    /// `clash` with one that changes main's file.
+    fn parted() -> (TempDir, PathBuf) {
+        let (tmp, repo) = temp_repo();
+        commit_file(&repo, "main.txt", "base\n");
+        git(&repo, &["switch", "-q", "-c", "topic"]);
+        commit_file(&repo, "topic.txt", "one\n");
+        commit_file(&repo, "topic.txt", "two\n");
+        git(&repo, &["switch", "-q", "-c", "clash", "main"]);
+        commit_file(&repo, "main.txt", "theirs\n");
+        git(&repo, &["switch", "-q", "main"]);
+        commit_file(&repo, "main.txt", "ours\n");
+        (tmp, repo)
+    }
+
+    #[gpui::test]
+    fn merges_and_rebases_from_the_branch_window(cx: &mut TestAppContext) {
+        let (_tmp, repo) = parted();
+        let (view, picker, cx) = &mut open_picker(&repo, cx);
+        let menu = |cx: &mut VisualTestContext| {
+            let position = picker.read_with(cx, |p, _| p.place(1));
+            cx.simulate_mouse_down(position, MouseButton::Right, Modifiers::none());
+            cx.simulate_mouse_up(position, MouseButton::Right, Modifiers::none());
+            cx.run_until_parked();
+        };
+        cx.simulate_input("topic");
+        cx.run_until_parked();
+        assert_eq!(picked(picker, cx), "[topic]");
+        menu(cx);
+        press_on("branch-Merge into the current branch…", MouseButton::Left, cx);
+        cx.run_until_parked();
+        let question = over(picker, cx).unwrap();
+        assert!(question.starts_with("Merge the 2 commits of topic into main?"), "{question}");
+        keys(cx, "enter");
+        cx.run_until_parked();
+        assert_eq!(picker.read_with(cx, |p, _| p.note().map(String::from)).as_deref(), Some("Merged topic into main"));
+        assert_eq!(git(&repo, &["log", "-1", "--format=%s"]).trim(), "Merge branch 'topic'");
+        // The window stays; the history is at the new HEAD.
+        assert!(picker.read_with(cx, |p, _| p.is_open()));
+        assert_eq!(selected_message(view, cx), "Merge branch 'topic'");
+
+        // Nothing more to merge from it.
+        menu(cx);
+        press_on("branch-Merge into the current branch…", MouseButton::Left, cx);
+        cx.run_until_parked();
+        assert!(picker.read_with(cx, |p, _| p.error().map(String::from)).unwrap().contains("nothing to merge"));
+
+        // A rebase that stops: the window closes, and Changes has the conflict.
+        keys(cx, &cmd("a"));
+        cx.simulate_input("clash");
+        cx.run_until_parked();
+        menu(cx);
+        press_on("branch-Rebase the current branch onto it…", MouseButton::Left, cx);
+        cx.run_until_parked();
+        assert!(over(picker, cx).unwrap().starts_with("Rebase main onto clash? Its 4 commits that clash has not"));
+        keys(cx, "enter");
+        cx.run_until_parked();
+        assert!(!picker.read_with(cx, |p, _| p.is_open()));
+        assert_eq!(view.read_with(cx, |view, _| view.mode), Mode::Changes);
+        let changes = view.read_with(cx, |view, _| view.changes.clone().unwrap());
+        assert_eq!(lists(&changes, cx)[0], "main.txt");
+    }
+
+    #[gpui::test]
+    fn a_merge_can_make_a_merge_commit_where_it_could_move_up(cx: &mut TestAppContext) {
+        let (_tmp, repo) = parted();
+        git(&repo, &["reset", "-q", "--hard", "HEAD~1"]);
+        let (_view, picker, cx) = &mut open_picker(&repo, cx);
+        cx.simulate_input("topic");
+        cx.run_until_parked();
+        let position = picker.read_with(cx, |p, _| p.place(1));
+        cx.simulate_mouse_down(position, MouseButton::Right, Modifiers::none());
+        cx.simulate_mouse_up(position, MouseButton::Right, Modifiers::none());
+        cx.run_until_parked();
+        press_on("branch-Merge into the current branch…", MouseButton::Left, cx);
+        cx.run_until_parked();
+        assert!(over(picker, cx).unwrap().ends_with("move up to the 2 commits of topic."));
+        keys(cx, "down");
+        assert!(over(picker, cx).unwrap().ends_with("[merge commit]"));
+        keys(cx, "enter");
+        cx.run_until_parked();
+        assert_eq!(git(&repo, &["rev-list", "--count", "--merges", "HEAD"]).trim(), "1");
+    }
+
+    #[gpui::test]
+    fn the_commit_menu_merges_and_rebases(cx: &mut TestAppContext) {
+        let (_tmp, repo) = parted();
+        let (view, cx) = &mut open(&repo, cx);
+        // It asks first.
+        choose(view, "topic.txt: two", "Rebase the current branch onto here…", cx);
+        keys(cx, "enter");
+        assert_eq!(view.read_with(cx, |view, cx| view.commit_menu.read(cx).status()), None);
+        keys(cx, "enter");
+        cx.run_until_parked();
+        assert_eq!(view.read_with(cx, |view, cx| view.commit_menu.read(cx).status()).unwrap(), format!("✓ Rebased onto {}", &git(&repo, &["rev-parse", "topic"])[..8]));
+        assert_eq!(git(&repo, &["rev-list", "--count", "main..topic"]).trim(), "0");
+        assert_eq!(git(&repo, &["log", "-1", "--format=%s"]).trim(), "main.txt: ours");
+        assert_eq!(selected_message(view, cx), "main.txt: ours");
+        // A merge that stops: git says why, and Changes has the rest.
+        choose(view, "main.txt: theirs", "Merge into the current branch…", cx);
+        keys(cx, "enter enter");
+        cx.run_until_parked();
+        assert!(view.read_with(cx, |view, cx| view.commit_menu.read(cx).error().is_some_and(|(name, _)| name == "Merge")));
+        let changes = view.read_with(cx, |view, _| view.changes.clone().unwrap());
+        assert_eq!(lists(&changes, cx)[0], "main.txt");
     }
 
     #[gpui::test]

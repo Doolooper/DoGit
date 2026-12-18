@@ -31,12 +31,14 @@ enum Act {
     NewTag,
     CherryPick,
     Revert,
+    Merge,
+    Rebase,
     Reset(ResetMode),
 }
 
 impl Act {
     /// With `None` where a line goes between.
-    const MENU: [Option<Act>; 13] = [
+    const MENU: [Option<Act>; 15] = [
         Some(Act::CopyHash),
         Some(Act::CopyMessage),
         None,
@@ -46,6 +48,8 @@ impl Act {
         None,
         Some(Act::CherryPick),
         Some(Act::Revert),
+        Some(Act::Merge),
+        Some(Act::Rebase),
         None,
         Some(Act::Reset(ResetMode::Soft)),
         Some(Act::Reset(ResetMode::Mixed)),
@@ -61,6 +65,8 @@ impl Act {
             Act::NewTag => "New tag here…",
             Act::CherryPick => "Cherry-pick",
             Act::Revert => "Revert",
+            Act::Merge => "Merge into the current branch…",
+            Act::Rebase => "Rebase the current branch onto here…",
             Act::Reset(ResetMode::Soft) => "Reset to here, soft…",
             Act::Reset(ResetMode::Mixed) => "Reset to here, mixed…",
             Act::Reset(ResetMode::Hard) => "Reset to here, hard…",
@@ -73,6 +79,8 @@ impl Act {
             Act::Checkout => "Leaves the branch",
             Act::CherryPick => "Apply it on the current branch",
             Act::Revert => "A new commit that undoes it",
+            Act::Merge => "Join it to the current branch",
+            Act::Rebase => "Its own commits, made again on this one",
             Act::Reset(ResetMode::Soft) => "Keep later changes, staged",
             Act::Reset(ResetMode::Mixed) => "Keep later changes, unstaged",
             Act::Reset(ResetMode::Hard) => "Drop later and uncommitted changes",
@@ -85,7 +93,7 @@ impl Act {
         match self {
             Act::CopyHash | Act::CopyMessage => true,
             Act::NewBranch | Act::NewTag | Act::Revert => free,
-            Act::Checkout | Act::CherryPick | Act::Reset(_) => free && !is_head,
+            Act::Checkout | Act::CherryPick | Act::Merge | Act::Rebase | Act::Reset(_) => free && !is_head,
         }
     }
 }
@@ -275,6 +283,8 @@ impl CommitMenu {
             Act::Checkout => CommitOp::Checkout,
             Act::CherryPick => CommitOp::CherryPick,
             Act::Revert => CommitOp::Revert,
+            Act::Merge => CommitOp::Merge,
+            Act::Rebase => CommitOp::Rebase,
             Act::Reset(mode) => CommitOp::Reset(mode),
         };
         match op.confirmation(&target.short(), target.repo.head_branch.as_deref()) {
@@ -408,6 +418,8 @@ fn title(op: &CommitOp) -> &'static str {
         CommitOp::NewTag { .. } => "New tag",
         CommitOp::CherryPick => "Cherry-pick",
         CommitOp::Revert => "Revert",
+        CommitOp::Merge => "Merge",
+        CommitOp::Rebase => "Rebase",
         CommitOp::Reset(ResetMode::Soft) => "Reset (soft)",
         CommitOp::Reset(ResetMode::Mixed) => "Reset (mixed)",
         CommitOp::Reset(ResetMode::Hard) => "Reset (hard)",
@@ -484,7 +496,7 @@ mod tests {
                 at = next;
             }
         };
-        assert_eq!(down(false, true).len(), 10);
+        assert_eq!(down(false, true).len(), 12);
         assert_eq!(down(true, true), [Act::CopyHash, Act::CopyMessage, Act::NewBranch, Act::NewTag, Act::Revert]);
         assert_eq!(down(false, false), [Act::CopyHash, Act::CopyMessage]);
     }

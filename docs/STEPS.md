@@ -66,6 +66,7 @@ from egui cheap: no Git or layout code had to change for it.
 | `src/conflicts.rs` | A merge, cherry-pick, revert or rebase in progress (gix) and git's message for it, conflict kinds, take a side, mark resolved, continue with an edited message, abort, merge tool (tested) | No |
 | `src/stash.rs` | Stash list from the `refs/stash` reflog, a stash's files, `git stash push/apply/pop/drop/branch`, whether a stash has a staged part (tested) | No |
 | `src/commit_ops.rs` | The history's right-click operations: git arguments, which ask first and their text, ref-name check (tested) | No |
+| `src/joining.rs` | Merging a branch or tag into the current branch, or rebasing that onto one: the commits on each side, the question, git's command, whether it stopped on conflicts (tested) | No |
 | `src/watch.rs` | Watches `.git` (notify): which changed paths mean history or status, waiting for quiet (tested) | No |
 | `src/instance.rs` | Single instance: hands a later launch's repository to the running copy over a localhost socket (tested) | No |
 | `src/autostart.rs` | Start at sign-in: macOS LaunchAgent, Windows Run value via `reg.exe`; their text formats (tested) | No |
@@ -895,8 +896,8 @@ UI work (steps 23–25) is closed for now.
     Checked on macOS: a Fetch from a repository whose remote does not
     exist wrote the entry above; Open log folder opened it in Finder.
     Not tried: a panic or a failed load in the app.
-    Left for later: a "Show log" view inside DoGit; logging the toasts of
-    actions that fail without running git.
+    Left for later: a "Show log" view inside DoGit (done in step 52);
+    logging the toasts of actions that fail without running git.
 
 22. ✅ **Syntax highlighting** (from LATER.md).
     - Diffs (History, Changes, Stashes) and blame color code by language:
@@ -942,8 +943,8 @@ UI work (steps 23–25) is closed for now.
     kept). Not tried: the language tooltip, Changes and Stashes diffs (the
     same painter), Windows and Linux.
     Left for later: a setting to turn it off; nested block comments
-    (Rust, Swift); C++ raw strings; JS regex literals; more languages
-    (Dart, Zig, Elixir, Haskell, …).
+    (Rust, Swift); more languages (Dart, Zig, Elixir, Haskell, …) (these
+    three done in step 52); C++ raw strings; JS regex literals.
 23. ✅ **A little custom theming: macOS title bar and accent colour** (part
     of LATER.md's custom theming; the rest stays there).
     - macOS: the toolbar is the title bar. The window draws under a
@@ -2040,6 +2041,38 @@ UI work (steps 23–25) is closed for now.
       whitespace changed; lines staged and unstaged from such a diff; in the
       window, the switch and its key in the history, and Show whitespace.
     - Binary on Windows 9,955,840 → 9,973,760 bytes (+17,920); tests 333.
+      Tried by hand on Windows.
+
+54. ✅ **Merge and rebase branches** (a request).
+    - The branch window's right-click menu of a branch or tag, other than
+      the one checked out: **Merge into the current branch…** and **Rebase
+      the current branch onto it…**. First the commits on each side are
+      counted (`git rev-list --left-right --count HEAD...<name>`), then a
+      question says what happens: "Merge the 2 commits of topic into main?
+      A merge commit joins the two; …", or for a rebase how many commits
+      are made again on top. With nothing to bring in, it says so instead.
+      A rebase of a branch that follows a remote one warns that pushing it
+      then has to replace what was pushed.
+    - A merge that could only move up (a fast-forward) offers "Move up to
+      it" or "Make a merge commit" (`--no-ff`); Up and Down pick.
+    - Git runs as `git merge --no-edit <name>` or `git rebase <name>`, with
+      the name as git knows it, so the commit says "Merge branch 'topic'"
+      or "Merge remote-tracking branch 'origin/main'". The window stays open
+      after it with what was done, and the history goes to the new HEAD.
+      When it stops on conflicts (`joining.rs` sees the merge or rebase in
+      progress), the window closes and Changes opens with them, to resolve
+      and Continue (step 44's conflict box); git's other refusals, such as
+      uncommitted changes in the way, show in the window.
+    - The history's commit menu has the same two for a commit: **Merge into
+      the current branch…** and **Rebase the current branch onto here…**,
+      after a question, as a cherry-pick does: when it stops, git's message
+      shows and Changes has the conflicts.
+    - Tests: counts, questions and warnings; a merge with and without a
+      merge commit; a rebase; a merge and a rebase that stop; a refusal; in
+      the window, a merge and a rebase that stops from the branch window, a
+      merge commit where it could move up, and a rebase and a merge that
+      stops from the commit menu.
+    - Binary on Windows 9,973,760 → 9,992,704 bytes (+18,944); tests 340.
       Tried by hand on Windows.
 
 Check timings on any repo with (`DOGIT_TEST_FILE` adds one file's

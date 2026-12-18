@@ -1,6 +1,6 @@
 //! What the history's right-click menu does to a commit: check it out,
-//! put a branch or tag on it, cherry-pick or revert it, or reset the
-//! current branch to it. Every one runs through the `git` CLI, like the
+//! put a branch or tag on it, cherry-pick or revert it, merge it into the
+//! current branch or rebase that onto it, or reset the current branch to it. Every one runs through the `git` CLI, like the
 //! other writes, so the user's hooks and config apply.
 //!
 //! Which operations ask first, what they say, the git arguments and the
@@ -64,6 +64,10 @@ pub enum CommitOp {
     CherryPick,
     /// `git revert --no-edit <commit>`: a new commit undoing it.
     Revert,
+    /// `git merge --no-edit <commit>` into the current branch.
+    Merge,
+    /// `git rebase <commit>`: the current branch's own commits made again on it.
+    Rebase,
     /// `git reset --soft|--mixed|--hard <commit>`
     Reset(ResetMode),
 }
@@ -95,6 +99,8 @@ impl CommitOp {
                 args.push(id);
                 args
             }
+            CommitOp::Merge => vec!["merge".into(), "--no-edit".into(), id],
+            CommitOp::Rebase => vec!["rebase".into(), id],
             CommitOp::Reset(mode) => vec!["reset".into(), mode.flag().into(), id],
         }
     }
@@ -110,6 +116,16 @@ impl CommitOp {
                 let target = branch.map_or_else(|| "HEAD".to_string(), |b| format!("branch {b}"));
                 Some(format!("Reset {target} to {short}? Commits after it leave the branch and {}.", mode.keeps()))
             }
+            CommitOp::Merge => {
+                let into = branch.unwrap_or("the checked-out commit");
+                Some(format!("Merge {short} into {into}? If both change the same lines, it stops for you to resolve them in Changes."))
+            }
+            CommitOp::Rebase => {
+                let what = branch.map_or_else(|| "the checked-out commit".to_string(), |b| format!("branch {b}"));
+                Some(format!(
+                    "Rebase {what} onto {short}? Its commits that {short} has not are made again on top of it, with new hashes; if one changes the same lines, it stops for you to resolve them in Changes."
+                ))
+            }
             _ => None,
         }
     }
@@ -122,6 +138,8 @@ impl CommitOp {
             CommitOp::NewTag { name, .. } => format!("Creating tag {name}…"),
             CommitOp::CherryPick => format!("Cherry-picking {short}…"),
             CommitOp::Revert => format!("Reverting {short}…"),
+            CommitOp::Merge => format!("Merging {short}…"),
+            CommitOp::Rebase => format!("Rebasing onto {short}…"),
             CommitOp::Reset(mode) => format!("Resetting ({}) to {short}…", mode.name().to_lowercase()),
         }
     }
@@ -135,6 +153,8 @@ impl CommitOp {
             CommitOp::NewTag { name, .. } => format!("Created tag {name}"),
             CommitOp::CherryPick => format!("Cherry-picked {short}"),
             CommitOp::Revert => format!("Reverted {short}"),
+            CommitOp::Merge => format!("Merged {short}"),
+            CommitOp::Rebase => format!("Rebased onto {short}"),
             CommitOp::Reset(mode) => format!("Reset ({}) to {short}", mode.name().to_lowercase()),
         }
     }
@@ -198,6 +218,8 @@ mod tests {
         assert_eq!(args(CommitOp::CherryPick, true), format!("cherry-pick -m 1 {A}"));
         assert_eq!(args(CommitOp::Revert, true), format!("revert --no-edit -m 1 {A}"));
         assert_eq!(args(CommitOp::Reset(ResetMode::Hard), false), format!("reset --hard {A}"));
+        assert_eq!(args(CommitOp::Merge, true), format!("merge --no-edit {A}"));
+        assert_eq!(args(CommitOp::Rebase, false), format!("rebase {A}"));
     }
 
     #[test]
@@ -207,6 +229,8 @@ mod tests {
         assert!(hard.contains("branch main") && hard.contains("dropped"));
         assert!(CommitOp::Reset(ResetMode::Soft).confirmation("1a2b", None).unwrap().starts_with("Reset HEAD"));
         assert!(CommitOp::CherryPick.confirmation("1a2b", Some("main")).is_none());
+        assert!(CommitOp::Merge.confirmation("1a2b", Some("main")).unwrap().starts_with("Merge 1a2b into main?"));
+        assert!(CommitOp::Rebase.confirmation("1a2b", None).unwrap().starts_with("Rebase the checked-out commit onto 1a2b?"));
         assert!(CommitOp::NewTag { name: "v1".into(), message: String::new() }.confirmation("1a2b", None).is_none());
         assert!(!CommitOp::NewTag { name: "v1".into(), message: String::new() }.moves_head());
         assert!(CommitOp::NewBranch { name: "x".into(), checkout: true }.moves_head());
