@@ -172,9 +172,26 @@ impl StashOp {
 
 /// Run `op` on `stash@{index}`, first checking that it is still the stash
 /// `id`: another tool may have stashed or dropped since the list was read.
-pub fn run(repo: &Path, op: StashOp, index: usize, id: ObjectId) -> Result<()> {
+/// With `staged`, Apply and Pop also put back what was staged as staged
+/// (`--index`); without, everything comes back unstaged, as git does.
+pub fn run(repo: &Path, op: StashOp, index: usize, id: ObjectId, staged: bool) -> Result<()> {
     let name = still(repo, index, id)?;
-    run_git(repo, &["stash", op.verb(), &name], None).map(drop)
+    let mut args = vec!["stash", op.verb()];
+    if staged && op != StashOp::Drop {
+        args.push("--index");
+    }
+    args.push(&name);
+    run_git(repo, &args, None).map(drop)
+}
+
+/// Whether the stash `id` holds staged changes: its second parent (the
+/// index when it was made) differs from the commit it was made on.
+pub fn has_staged(repo: &gix::Repository, id: ObjectId) -> Result<bool> {
+    let commit = repo.find_commit(id).context("stash not found")?;
+    let parents: Vec<ObjectId> = commit.parent_ids().map(|id| id.detach()).collect();
+    let [base, index, ..] = parents[..] else { return Ok(false) };
+    let tree = |id: ObjectId| -> Result<ObjectId> { Ok(repo.find_commit(id)?.tree_id()?.detach()) };
+    Ok(tree(base)? != tree(index)?)
 }
 
 /// Check out a new branch `branch` at the commit `stash@{index}` was made
@@ -261,15 +278,15 @@ mod tests {
         assert_eq!(paths(stashes[0].id), vec![(ChangeKind::Added, "new.txt".to_string())]);
 
         // A stale index is refused.
-        assert!(run(dir, StashOp::Drop, 0, stashes[1].id).is_err());
-        run(dir, StashOp::Apply, 1, stashes[1].id).unwrap();
+        assert!(run(dir, StashOp::Drop, 0, stashes[1].id, false).is_err());
+        run(dir, StashOp::Apply, 1, stashes[1].id, false).unwrap();
         assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "two\n");
         assert_eq!(list(&open(dir)).unwrap().len(), 2, "apply keeps it");
-        run(dir, StashOp::Pop, 0, stashes[0].id).unwrap();
+        run(dir, StashOp::Pop, 0, stashes[0].id, false).unwrap();
         assert!(dir.join("new.txt").exists());
         let left = list(&open(dir)).unwrap();
         assert_eq!(left.len(), 1);
-        run(dir, StashOp::Drop, 0, left[0].id).unwrap();
+        run(dir, StashOp::Drop, 0, left[0].id, true).unwrap();
         assert!(list(&open(dir)).unwrap().is_empty());
 
         // Only staged changes.
@@ -279,6 +296,35 @@ mod tests {
         push(dir, "staged", Include::Staged).unwrap();
         assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "one\n");
         assert_eq!(std::fs::read_to_string(dir.join("new.txt")).unwrap(), "changed\n", "untracked left alone");
+    }
+
+    /// What was staged comes back staged only when asked.
+    #[test]
+    fn apply_keeps_what_was_staged() {
+        let (_tmp, dir) = temp_repo();
+        let dir = dir.as_path();
+        std::fs::write(dir.join("a.txt"), "one\n").unwrap();
+        std::fs::write(dir.join("b.txt"), "one\n").unwrap();
+        git(dir, &["add", "."]);
+        git(dir, &["commit", "-q", "-m", "first"]);
+        std::fs::write(dir.join("b.txt"), "two\n").unwrap();
+        push(dir, "unstaged only", Include::Tracked).unwrap();
+        std::fs::write(dir.join("a.txt"), "two\n").unwrap();
+        git(dir, &["add", "a.txt"]);
+        std::fs::write(dir.join("b.txt"), "two\n").unwrap();
+        push(dir, "both", Include::Tracked).unwrap();
+        let stashes = list(&open(dir)).unwrap();
+        assert!(has_staged(&open(dir), stashes[0].id).unwrap());
+        assert!(!has_staged(&open(dir), stashes[1].id).unwrap());
+
+        let staged = || git(dir, &["diff", "--cached", "--name-only"]);
+        run(dir, StashOp::Apply, 0, stashes[0].id, false).unwrap();
+        assert_eq!(staged(), "", "git's way: all unstaged");
+        git(dir, &["checkout", "--", "."]);
+        run(dir, StashOp::Pop, 0, stashes[0].id, true).unwrap();
+        assert_eq!(staged(), "a.txt\n");
+        assert_eq!(git(dir, &["diff", "--name-only"]), "b.txt\n");
+        assert_eq!(list(&open(dir)).unwrap().len(), 1, "popped");
     }
 
     /// A branch from a stash starts where the stash was made, with its changes.

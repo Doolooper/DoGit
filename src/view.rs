@@ -133,6 +133,8 @@ type Place = (ObjectId, usize);
 /// The file whose history is shown, or being read.
 struct Following {
     path: String,
+    /// The commits that changed a file below the folder `path`.
+    folder: bool,
     /// Back from this commit, or from HEAD wherever it goes.
     from: Option<ObjectId>,
     error: Option<String>,
@@ -368,10 +370,10 @@ impl DoGit {
             MenuEvent::Blame if this.mode == Mode::Changes => this.with_changes(cx, |changes, cx| changes.show_blame(true, cx)),
             MenuEvent::Blame => this.show_blame(true, cx),
             MenuEvent::Discard => this.with_changes(cx, |changes, cx| changes.discard(window, cx)),
-            MenuEvent::History(path) => {
+            MenuEvent::History(path, folder) => {
                 // From the commit it was asked in, or from HEAD in Changes.
                 let from = if this.mode == Mode::History { this.selected_id() } else { None };
-                this.show_file_history(path.clone(), from, window, cx);
+                this.show_history_of(path.clone(), *folder, from, window, cx);
             }
         })
         .detach();
@@ -908,8 +910,9 @@ impl DoGit {
         }
     }
 
-    /// Show only the commits that changed the file at `path`, across renames.
-    fn show_file_history(&mut self, path: String, from: Option<ObjectId>, window: &mut Window, cx: &mut Context<Self>) {
+    /// Show only the commits that changed the file at `path`, across renames,
+    /// or with `folder` those that changed a file below it.
+    fn show_history_of(&mut self, path: String, folder: bool, from: Option<ObjectId>, window: &mut Window, cx: &mut Context<Self>) {
         self.show_mode(Mode::History, window, cx);
         if self.search_open {
             self.search_open = false;
@@ -917,7 +920,7 @@ impl DoGit {
         }
         self.in_files = false;
         self.focus_mode(window, cx);
-        self.following = Some(Following { path, from, error: None, more: false });
+        self.following = Some(Following { path, folder, from, error: None, more: false });
         self.read_file_history(true, cx);
         cx.notify();
     }
@@ -926,10 +929,16 @@ impl DoGit {
     fn read_file_history(&mut self, opened: bool, cx: &mut Context<Self>) {
         let (State::Ready(loaded), Some(following)) = (&self.state, &self.following) else { return };
         let Some(from) = following.from.or(loaded.repo.head_id) else { return };
-        let (repo, path) = (loaded.repo.path.clone(), following.path.clone());
+        let (repo, path, folder) = (loaded.repo.path.clone(), following.path.clone(), following.folder);
         // The newer names' commits come first, while the older names are read.
         let (parts, arrive) = async_channel::unbounded();
-        let job = cx.background_spawn(async move { file_history::log_in_parts(&repo, from, &path, |so_far| parts.try_send(so_far.to_vec()).is_ok()) });
+        let job = cx.background_spawn(async move {
+            if folder {
+                drop(parts);
+                return file_history::folder_log(&repo, from, &path);
+            }
+            file_history::log_in_parts(&repo, from, &path, |so_far| parts.try_send(so_far.to_vec()).is_ok())
+        });
         self.tracing = cx.spawn(async move |this, cx| {
             let mut opened = opened;
             while let Ok(part) = arrive.recv().await {
@@ -1924,7 +1933,7 @@ impl DoGit {
             .border_b_1()
             .border_color(color(theme.line))
             .child(div().flex_shrink_0().child("History of"))
-            .child(parts::cut("followed", following.path.clone()).font_weight(gpui::FontWeight::SEMIBOLD))
+            .child(parts::cut("followed", if following.folder { format!("{}/", following.path) } else { following.path.clone() }).font_weight(gpui::FontWeight::SEMIBOLD))
             .child(parts::cut("state", format!("·  {state}")).flex_1().text_color(state_color))
             .child(
                 parts::button("all-commits", "All commits", true, theme)
@@ -2068,10 +2077,12 @@ impl DoGit {
         let files = self.selected.as_ref()?.files.as_ref()?.as_ref().ok()?;
         let (el, target) = files.row(row, theme)?;
         let menu = match &target {
-            TreeCursor::File(index) => Some((*index, &files.all()[*index])),
-            TreeCursor::Folder(_) => None,
+            TreeCursor::File(index) => {
+                let file = &files.all()[*index];
+                (Some(*index), Target { path: file.path.clone(), folder: false, history: Some(file.path.clone()), blame: can_blame(file), discard: None })
+            }
+            TreeCursor::Folder(key) => (None, Target { path: key.clone(), folder: true, history: Some(key.clone()), blame: false, discard: None }),
         };
-        let menu = menu.map(|(index, file)| (index, Target { path: file.path.clone(), history: Some(file.path.clone()), blame: can_blame(file), discard: None }));
         let el = el.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| match &target {
             TreeCursor::Folder(key) => this.move_in_files(cx, |files, _| {
                 files.press(key);
@@ -2079,17 +2090,20 @@ impl DoGit {
             }),
             TreeCursor::File(index) => this.select_file(*index, cx),
         }));
-        Some(el.when_some(menu, |el, (index, target)| {
+        let (index, target) = menu;
+        Some({
             el.on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |this, event: &MouseDownEvent, window, cx| {
-                    this.select_file(index, cx);
+                    if let Some(index) = index {
+                        this.select_file(index, cx);
+                    }
                     // The keyboard comes back here after the menu.
                     this.in_files = true;
                     this.file_menu.update(cx, |menu, cx| menu.open(target.clone(), event.position, window, cx));
                 }),
             )
-        }))
+        })
     }
 
     /// The diff of the selected file, or its blame.
@@ -3043,8 +3057,8 @@ mod tests {
         // By the menu of a folder.
         press_on("Unstaged-0", MouseButton::Right, cx);
         let menu = view.read_with(cx, |view, _| view.file_menu.clone());
-        assert_eq!(menu.read_with(cx, |menu, _| menu.shown()), ["Copy path", "Discard changes…"]);
-        keys(cx, "down enter");
+        assert_eq!(menu.read_with(cx, |menu, _| menu.shown()), ["Show folder history", "Copy path", "Discard changes…"]);
+        keys(cx, "down down enter");
         assert!(asked(cx).starts_with("Discard the changes to src/c.txt and delete src/new.txt?"), "{}", asked(cx));
         keys(cx, "enter");
         assert_eq!((read("src/c.txt").replace('\r', ""), repo.join("src/new.txt").exists()), ("one\n".into(), false));
@@ -3988,8 +4002,10 @@ mod tests {
         assert_eq!(over(picker, cx), None);
         menu("main", cx);
         assert_eq!((picked(picker, cx), over(picker, cx)), ("[main]".into(), Some("Show in history".into())));
-        // Delete is not for the checked-out branch, so this is the last one.
         keys(cx, "down down down down");
+        assert_eq!(over(picker, cx).as_deref(), Some("Push…"));
+        // Delete is not for the checked-out branch, so that is the last one.
+        keys(cx, "down up");
         assert_eq!(over(picker, cx).as_deref(), Some("Rename…"));
         keys(cx, "enter");
         assert_eq!(over(picker, cx).as_deref(), Some("Rename main"));
@@ -4070,6 +4086,72 @@ mod tests {
         assert_eq!((head(&repo), picker.read_with(cx, |p, _| p.is_open())), ("zzz".into(), false));
         assert_eq!(selected_message(view, cx), "third");
         assert!(!view.read_with(cx, |view, cx| view.changes.as_ref().unwrap().read(cx).is_busy()));
+    }
+
+    #[gpui::test]
+    fn shows_a_branch_behind_and_fast_forwards_it(cx: &mut TestAppContext) {
+        let (_tmp, a, _b) = cloned();
+        git(&a, &["branch", "-q", "--track", "side", "origin/main"]);
+        commit_file(&a, "file.txt", "two\n");
+        commit_file(&a, "file.txt", "three\n");
+        git(&a, &["push", "-q", "origin", "main"]);
+        let (_view, picker, cx) = &mut open_picker(&a, cx);
+        cx.run_until_parked();
+        cx.simulate_input("side");
+        cx.run_until_parked();
+        assert_eq!(picked(picker, cx), "[side]");
+        assert!(cx.debug_bounds("track-1").is_some(), "2 behind");
+        let position = picker.read_with(cx, |p, _| p.place(1));
+        cx.simulate_mouse_down(position, MouseButton::Right, Modifiers::none());
+        cx.simulate_mouse_up(position, MouseButton::Right, Modifiers::none());
+        cx.run_until_parked();
+        press_on("branch-Fast-forward to upstream", MouseButton::Left, cx);
+        cx.run_until_parked();
+        assert_eq!(picker.read_with(cx, |p, _| p.note().map(String::from)).as_deref(), Some("Fast-forwarded side to origin/main"));
+        assert_eq!(git(&a, &["rev-parse", "side"]), git(&a, &["rev-parse", "origin/main"]));
+        assert_eq!(git(&a, &["branch", "--show-current"]).trim(), "main", "not checked out");
+        assert!(cx.debug_bounds("track-1").is_none(), "even now");
+        // main is even with origin/main, and checked out: no count, no fast-forward.
+        keys(cx, &cmd("a"));
+        cx.simulate_input("main");
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("track-1").is_none());
+    }
+
+    #[gpui::test]
+    fn pushes_a_branch_that_is_not_checked_out_and_a_tag(cx: &mut TestAppContext) {
+        let (tmp, a, _b) = cloned();
+        git(&a, &["branch", "topic"]);
+        git(&a, &["tag", "v1"]);
+        let bare = tmp.0.join("remote.git");
+        let (_view, picker, cx) = &mut open_picker(&a, cx);
+        let push = |name: &str, cx: &mut VisualTestContext| {
+            keys(cx, &cmd("a"));
+            cx.simulate_input(name);
+            cx.run_until_parked();
+            assert_eq!(picked(picker, cx), format!("[{name}]"));
+            let position = picker.read_with(cx, |p, _| p.place(1));
+            cx.simulate_mouse_down(position, MouseButton::Right, Modifiers::none());
+            cx.simulate_mouse_up(position, MouseButton::Right, Modifiers::none());
+            cx.run_until_parked();
+            press_on("branch-Push…", MouseButton::Left, cx);
+            cx.run_until_parked();
+            over(picker, cx).unwrap()
+        };
+        assert_eq!(push("topic", cx), "Push the branch topic to origin? It makes topic there, and topic follows it from then on.");
+        keys(cx, "enter");
+        cx.run_until_parked();
+        assert_eq!(picker.read_with(cx, |p, _| p.note().map(String::from)).as_deref(), Some("Pushed topic to origin"));
+        assert_eq!(git(&bare, &["for-each-ref", "--format=%(refname:short)", "refs/heads"]).trim().replace('\n', " "), "main topic");
+        assert_eq!(git(&a, &["branch", "--show-current"]).trim(), "main", "not checked out");
+
+        assert!(push("v1", cx).starts_with("Push the tag v1 to origin?"));
+        keys(cx, "escape");
+        assert_eq!((over(picker, cx), git(&bare, &["tag"])), (None, String::new()));
+        push("v1", cx);
+        keys(cx, "enter");
+        cx.run_until_parked();
+        assert_eq!(git(&bare, &["tag"]).trim(), "v1");
     }
 
     #[gpui::test]
@@ -4520,6 +4602,42 @@ mod tests {
         cx.update(|window, cx| view.update(cx, |view, cx| view.show_commit(last, None, window, cx)));
         cx.run_until_parked();
         assert_eq!((rows(view, cx), selected_message(view, cx)), (6, "last".into()));
+    }
+
+    #[gpui::test]
+    fn shows_a_folders_history(cx: &mut TestAppContext) {
+        let (_tmp, repo) = temp_repo();
+        let commit = |file: &str, text: &str, message: &str| {
+            let path = repo.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, text).unwrap();
+            git(&repo, &["add", "-A"]);
+            git(&repo, &["commit", "-q", "-m", message]);
+        };
+        commit("src/a.txt", "one\n", "add a");
+        commit("doc/b.txt", "one\n", "add b");
+        commit("src/c.txt", "one\n", "add c");
+        std::fs::write(repo.join("src/a.txt"), "two\n").unwrap();
+        let (view, cx) = &mut open(&repo, cx);
+        let menu = view.read_with(cx, |view, _| view.file_menu.clone());
+        // From a folder in a commit's files.
+        keys(cx, "home");
+        assert_eq!(selected_message(view, cx), "add c");
+        press_on("folder-src", MouseButton::Right, cx);
+        assert_eq!(menu.read_with(cx, |menu, _| menu.shown()), ["Show folder history", "Copy path"]);
+        keys(cx, "enter");
+        assert_eq!(shown(view, cx), ["add c", "add a"]);
+        // Selecting a commit opens a file of the folder that it changed.
+        keys(cx, "down");
+        assert_eq!((selected_message(view, cx), shown_file(view, cx)), ("add a".into(), "src/a.txt".into()));
+        press_on("all-commits", MouseButton::Left, cx);
+        // From a folder in Changes, back from HEAD.
+        keys(cx, &cmd("2"));
+        press_on("Unstaged-0", MouseButton::Right, cx);
+        assert_eq!(menu.read_with(cx, |menu, _| menu.shown()), ["Show folder history", "Copy path", "Discard changes…"]);
+        keys(cx, "enter");
+        assert_eq!(view.read_with(cx, |view, _| view.mode), Mode::History);
+        assert_eq!(shown(view, cx), ["add c", "add a"]);
     }
 
     #[gpui::test]
@@ -5150,6 +5268,37 @@ mod tests {
         assert_eq!(stashes.read_with(cx, |s, _| (s.titles().len(), s.result().cloned())), (0, Some(Ok("Created and checked out from-wip, with the stash's changes".into()))));
     }
 
+    #[gpui::test]
+    fn applies_a_stash_with_what_was_staged(cx: &mut TestAppContext) {
+        let (_tmp, repo) = stashed(&["unstaged only"]);
+        std::fs::write(repo.join("a.txt"), "one\nstaged\n").unwrap();
+        git(&repo, &["add", "a.txt"]);
+        std::fs::write(repo.join("b.txt"), "new\n").unwrap();
+        git(&repo, &["add", "b.txt"]);
+        std::fs::write(repo.join("b.txt"), "new\nnot staged\n").unwrap();
+        git(&repo, &["stash", "push", "-q", "-m", "both"]);
+        let (_view, _stashes, cx) = &mut open_stashes(&repo, cx);
+        cx.run_until_parked();
+        let staged = || git(&repo, &["diff", "--cached", "--name-only"]).trim().replace('\n', " ");
+        assert!(cx.debug_bounds("stash-index").is_some(), "it has a staged part");
+        press_on("apply", MouseButton::Left, cx);
+        cx.run_until_parked();
+        assert_eq!(staged(), "a.txt b.txt");
+        assert_eq!(git(&repo, &["diff", "--name-only"]).trim(), "b.txt");
+        git(&repo, &["reset", "-q", "--hard"]);
+        git(&repo, &["clean", "-qf"]);
+        // Off, everything comes back unstaged, as git does.
+        press_on("stash-index", MouseButton::Left, cx);
+        press_on("apply", MouseButton::Left, cx);
+        cx.run_until_parked();
+        assert_eq!(staged(), "b.txt", "a new file is staged either way");
+        git(&repo, &["reset", "-q", "--hard"]);
+        git(&repo, &["clean", "-qf"]);
+        press_on("stash-1", MouseButton::Left, cx);
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("stash-index").is_none(), "nothing staged in it");
+    }
+
     const HISTORY: watch::Changes = watch::Changes { history: true, status: true, stash: false };
 
     /// As the watcher says it, once the folder is quiet.
@@ -5308,7 +5457,7 @@ mod tests {
         let (view, cx) = &mut open(&repo, cx);
         press_on("head-only", MouseButton::Left, cx);
         let from = git_id(&repo, "topic/a");
-        view.update_in(cx, |view, window, cx| view.show_file_history("a.txt".into(), Some(from), window, cx));
+        view.update_in(cx, |view, window, cx| view.show_history_of("a.txt".into(), false, Some(from), window, cx));
         cx.run_until_parked();
         assert_eq!(shown(view, cx), ["on topic", "first"]);
         assert!(cx.debug_bounds("head-only").is_none());
@@ -5336,7 +5485,7 @@ mod tests {
         git(&repo, &["mv", "b.txt", "c.txt"]);
         commit("to c");
         let (view, cx) = &mut open(&repo, cx);
-        view.update_in(cx, |view, window, cx| view.show_file_history("c.txt".into(), None, window, cx));
+        view.update_in(cx, |view, window, cx| view.show_history_of("c.txt".into(), false, None, window, cx));
         cx.run_until_parked();
         assert_eq!(shown(view, cx), ["to c", "to b", "add a"]);
         // Nothing is still being read.
@@ -6134,8 +6283,8 @@ mod tests {
             shoot(&mut cx, "reset");
             press(&mut cx, "escape");
             let file = cx.update(|cx| view.read(cx).selected.as_ref().and_then(|s| s.change()).unwrap().path.clone());
-            let target = Target { path: file.clone(), history: Some(file.clone()), blame: true, discard: None };
-            cx.update_window(window, |_, window, cx| view.update(cx, |view, cx| view.show_file_history(file, None, window, cx))).unwrap();
+            let target = Target { path: file.clone(), folder: false, history: Some(file.clone()), blame: true, discard: None };
+            cx.update_window(window, |_, window, cx| view.update(cx, |view, cx| view.show_history_of(file, false, None, window, cx))).unwrap();
             cx.run_until_parked();
             cx.update(|cx| view.update(cx, |view, cx| view.show_blame(true, cx)));
             cx.run_until_parked();

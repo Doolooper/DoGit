@@ -1,4 +1,4 @@
-//! One file's history across renames, and its blame (`git blame
+//! One file's history across renames, a folder's history, and a file's blame (`git blame
 //! --porcelain`). Both through the `git` CLI: gix's blame would add its size
 //! to the binary, and git's rename detection is what users know. UI-free;
 //! `view.rs` and `blame_view.rs` draw them.
@@ -40,6 +40,27 @@ const ASKED_ONE_BY_ONE: usize = 6;
 #[cfg_attr(not(test), allow(dead_code))]
 pub fn log(repo: &Path, from: ObjectId, path: &str) -> Result<Vec<(ObjectId, String)>> {
     log_in_parts(repo, from, path, |_| true)
+}
+
+/// The commits that changed a file below `folder`, newest first, each with
+/// the first such file: the one shown when the commit is selected. As `git
+/// log -- folder` shows them, without merges; files moved in from elsewhere
+/// count from the move.
+pub fn folder_log(repo: &Path, from: ObjectId, folder: &str) -> Result<Vec<(ObjectId, String)>> {
+    let below = format!("{}/", folder.trim_end_matches('/'));
+    let out = run_git(repo, &["-c", "core.quotePath=false", "log", "--no-merges", "--format=%x01%H", "--name-only", &from.to_string(), "--", &below], None)?;
+    Ok(parse_folder_log(&out, folder))
+}
+
+fn parse_folder_log(out: &str, folder: &str) -> Vec<(ObjectId, String)> {
+    out.split('\u{1}')
+        .filter_map(|entry| {
+            let mut lines = entry.lines();
+            let id = ObjectId::from_hex(lines.next()?.trim().as_bytes()).ok()?;
+            let file = lines.map(str::trim).find(|line| !line.is_empty()).unwrap_or(folder);
+            Some((id, file.to_string()))
+        })
+        .collect()
 }
 
 /// `log`, which hands what it has to `part` before it reads each older
@@ -321,6 +342,32 @@ mod tests {
         // A merge without a status line keeps the newer path.
         let out = format!("\u{1}{A}\n\u{1}{B}\n\nM\ta.txt\n");
         assert_eq!(parse_log(&out, "a.txt"), vec![(id(A), "a.txt".into()), (id(B), "a.txt".into())]);
+    }
+
+    #[test]
+    fn a_folders_log_names_a_file_in_each_commit() {
+        let out = format!("\u{1}{A}\n\nsrc/b.rs\nsrc/a.rs\n\u{1}{B}\n\nsrc/c.rs\n");
+        assert_eq!(parse_folder_log(&out, "src"), vec![(id(A), "src/b.rs".into()), (id(B), "src/c.rs".into())]);
+
+        let (_tmp, repo) = temp_repo();
+        let commit = |file: &str, message: &str| {
+            let path = repo.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, message).unwrap();
+            git(&repo, &["add", "-A"]);
+            git(&repo, &["commit", "-q", "-m", message]);
+        };
+        commit("src/a.txt", "one");
+        commit("doc/b.txt", "two");
+        commit("src/deep/c.txt", "three");
+        commit("srcx/d.txt", "four");
+        let head = id(git(&repo, &["rev-parse", "HEAD"]).trim());
+        let summaries = |folder: &str| -> Vec<(String, String)> {
+            folder_log(&repo, head, folder).unwrap().into_iter().map(|(commit, file)| (git(&repo, &["log", "-1", "--format=%s", &commit.to_string()]).trim().to_string(), file)).collect()
+        };
+        assert_eq!(summaries("src"), [("three".into(), "src/deep/c.txt".into()), ("one".into(), "src/a.txt".into())], "not srcx");
+        assert_eq!(summaries("src/deep/"), [("three".to_string(), "src/deep/c.txt".to_string())]);
+        assert!(summaries("gone").is_empty());
     }
 
     #[test]

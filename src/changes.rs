@@ -801,11 +801,13 @@ impl Changes {
             }));
         let menu = match &list.rows[row] {
             TreeRow::File { index, .. } => Some((menu_target(&list.entries[*index], side), place.clone())),
-            TreeRow::Folder { key, .. } if side == Side::Unstaged => {
-                let discard = Some("Of every file below it that is not staged");
-                Some((Target { path: key.clone(), history: None, blame: false, discard }, place.clone()))
+            TreeRow::Folder { key, files, .. } => {
+                let discard = (side == Side::Unstaged).then_some("Of every file below it that is not staged");
+                // One with only new files below it has no history yet.
+                let tracked = files.iter().any(|&i| menu_target(&list.entries[i], side).history.is_some());
+                let history = tracked.then(|| key.clone());
+                Some((Target { path: key.clone(), folder: true, history, blame: false, discard }, place.clone()))
             }
-            TreeRow::Folder { .. } => None,
         };
         Some(
             div()
@@ -911,7 +913,7 @@ fn menu_target(entry: &StatusEntry, side: Side) -> Target {
         (false, true) => "Back to what is staged",
         (false, false) => "Back to the last commit",
     });
-    Target { path: entry.path.clone(), history, blame: blame::can_blame(entry), discard }
+    Target { path: entry.path.clone(), folder: false, history, blame: blame::can_blame(entry), discard }
 }
 
 fn letter(entry: &StatusEntry, side: Side, theme: &Theme) -> (&'static str, Hsla) {

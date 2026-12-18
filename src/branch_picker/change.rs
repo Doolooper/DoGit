@@ -1,5 +1,6 @@
 //! The right-click menu of a branch or tag in the branch window, and the
-//! dialogs to make one from it, rename or delete it. What they do is in
+//! dialogs to make one from it, rename, push or delete it, and its
+//! fast-forward. What they do is in
 //! `branch_ops.rs`.
 
 use std::sync::Arc;
@@ -9,7 +10,7 @@ use gix::ObjectId;
 use gpui::{ClickEvent, ClipboardItem, Context, MouseDownEvent, MouseMoveEvent, Pixels, Point, Task, Window, div, prelude::*};
 
 use super::{BranchPicker, Opened, Pick, PickerEvent, pick_of};
-use crate::branch_ops::{self, Deletion};
+use crate::branch_ops::{self, Deletion, Pushing};
 use crate::branches::BranchRef;
 use crate::git::RefKind;
 use crate::keys::{Cancel, Confirm, Down, Up};
@@ -26,6 +27,7 @@ pub(super) enum Over {
     New { from: Option<BranchRef>, checkout: bool },
     /// The new name is in `BranchPicker::name`.
     Rename { from: String },
+    Push(Pushing),
     Delete(Deletion),
 }
 
@@ -33,9 +35,11 @@ pub(super) enum Over {
 pub(super) enum Act {
     Checkout,
     Show,
+    FastForward,
     Copy,
     New,
     Rename,
+    Push,
     Delete,
 }
 
@@ -46,10 +50,12 @@ enum Outcome {
     New { name: String, at: ObjectId, time: i64 },
     Renamed { from: String, to: String },
     Deleted { section: String, name: String },
+    Pushed,
+    FastForwarded,
 }
 
 impl Act {
-    const MENU: [Act; 6] = [Act::Checkout, Act::Show, Act::Copy, Act::New, Act::Rename, Act::Delete];
+    const MENU: [Act; 8] = [Act::Checkout, Act::Show, Act::FastForward, Act::Copy, Act::New, Act::Rename, Act::Push, Act::Delete];
 
     #[cfg(test)]
     pub fn menu_label(at: usize, branch: &BranchRef) -> &'static str {
@@ -60,9 +66,11 @@ impl Act {
         match self {
             Act::Checkout => "Check out",
             Act::Show => "Show in history",
+            Act::FastForward => "Fast-forward to upstream",
             Act::Copy => "Copy name",
             Act::New => "New branch from here…",
             Act::Rename => "Rename…",
+            Act::Push => "Push…",
             Act::Delete if branch.kind == RefKind::Remote => "Delete on the remote…",
             Act::Delete => "Delete…",
         }
@@ -72,7 +80,7 @@ impl Act {
         match self {
             Act::Checkout => "Enter".into(),
             Act::Show => shortcuts::cmd("Enter"),
-            Act::Copy => String::new(),
+            Act::Copy | Act::Push | Act::FastForward => String::new(),
             Act::New => shortcuts::cmd("N"),
             Act::Rename => "F2".into(),
             Act::Delete => "Delete".into(),
@@ -83,8 +91,10 @@ impl Act {
         match self {
             Act::Checkout => !branch.is_head,
             Act::Show => branch.target.is_some(),
+            Act::FastForward => branch_ops::can_fast_forward(branch),
             Act::Copy | Act::New => true,
             Act::Rename => branch_ops::can_rename(branch),
+            Act::Push => branch_ops::can_push(branch),
             Act::Delete => branch_ops::can_delete(branch),
         }
     }
@@ -95,6 +105,10 @@ fn refusal(act: Act, branch: &BranchRef) -> String {
     match act {
         Act::Delete if branch.is_head => format!("{} is checked out; check out another branch to delete it.", branch.full),
         Act::Rename if branch.kind == RefKind::Tag => "Tags cannot be renamed.".into(),
+        Act::Push => format!("{} is on a remote already.", branch.full),
+        Act::FastForward if branch.is_head => format!("{} is checked out; Pull brings it up to date.", branch.full),
+        Act::FastForward if branch.ahead > 0 => format!("{} has commits that its upstream does not; check it out to merge or rebase.", branch.full),
+        Act::FastForward => format!("{} is not behind a branch it follows.", branch.full),
         _ => format!("{} is on a remote; only local branches can be renamed here.", branch.full),
     }
 }
@@ -152,6 +166,12 @@ impl BranchPicker {
         match act {
             Act::Checkout => self.checkout(section, index, cx),
             Act::Show => self.show_in_history(cx),
+            Act::FastForward => {
+                let (repo, upstream) = (open.repo.clone(), branch.upstream.clone().unwrap_or_default());
+                let done = format!("Fast-forwarded {} to {upstream}", branch.full);
+                let job = cx.background_spawn(async move { branch_ops::fast_forward(&repo, &branch).map(|()| Outcome::FastForwarded) });
+                self.change("Fast-forwarding…", done, job, window, cx);
+            }
             Act::Copy => cx.write_to_clipboard(ClipboardItem::new_string(branch.full)),
             Act::Rename => {
                 self.name.update(cx, |name, cx| {
@@ -161,8 +181,33 @@ impl BranchPicker {
                 open.over = Some(Over::Rename { from: branch.full });
             }
             Act::New => self.ask_for_new(window, cx),
+            Act::Push => self.ask_to_push(branch, window, cx),
             Act::Delete => self.ask_to_delete(branch, window, cx),
         }
+    }
+
+    /// Find where it goes, then ask.
+    fn ask_to_push(&mut self, branch: BranchRef, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(open) = &mut self.open else { return };
+        open.busy = Some("Looking for where to push it…");
+        let repo = open.repo.clone();
+        let job = cx.background_spawn(async move { Pushing::read(&repo, &branch) });
+        open.reading = cx.spawn_in(window, async move |this, cx| {
+            let result = job.await;
+            this.update_in(cx, |this, window, cx| {
+                let Some(open) = &mut this.open else { return };
+                open.busy = None;
+                match result {
+                    Ok(pushing) => {
+                        open.over = Some(Over::Push(pushing));
+                        this.over_focus.focus(window, cx);
+                    }
+                    Err(error) => open.error = Some(parts::git_said(&format!("{error:#}"))),
+                }
+                cx.notify();
+            })
+            .ok();
+        });
     }
 
     /// Ask for the name of a branch that starts at the selected branch or tag,
@@ -255,6 +300,16 @@ impl BranchPicker {
                     self.change("Renaming…", done, job, window, cx);
                 }
             }
+            Some(Over::Push(pushing)) => {
+                let (pushing, repo, done) = (pushing.clone(), open.repo.clone(), pushing.done());
+                let cancel = Arc::new(AtomicBool::new(false));
+                let stop = Arc::clone(&cancel);
+                let job = cx.background_spawn(async move { pushing.run(&repo, &cancel).map(|()| Outcome::Pushed) });
+                self.change("Pushing…  ·  Esc: cancel", done, job, window, cx);
+                if let Some(open) = &mut self.open {
+                    open.stop = Some(stop);
+                }
+            }
             Some(Over::Delete(deletion)) => {
                 let (deletion, repo, done) = (deletion.clone(), open.repo.clone(), deletion.done());
                 // Only what waits for a remote can take long.
@@ -323,8 +378,11 @@ impl BranchPicker {
             }
         };
         open.note = Some(done);
+        // A push or fast-forward changes it; a new or renamed branch has it to read.
+        self.read_tracking(cx);
+        let Some(open) = &mut self.open else { return };
         let shown = match outcome {
-            Outcome::CheckedOut => None,
+            Outcome::CheckedOut | Outcome::Pushed | Outcome::FastForwarded => None,
             Outcome::New { name, at, time } => {
                 // What was searched for would hide it.
                 self.search.update(cx, |search, cx| search.clear(cx));
@@ -446,6 +504,7 @@ impl BranchPicker {
                     .child(warning(shown.unwrap_or_else(|| " ".into())));
                 (dialog(format!("Rename {from}"), body, "Rename".into(), problem.is_none(), cx), None)
             }
+            Over::Push(pushing) => (dialog(pushing.title(), div().child(pushing.question()), pushing.yes(), true, cx), None),
             Over::Delete(deletion) => {
                 let body = div().child(deletion.question()).when(deletion.loses_commits(), |el| {
                     el.child(warning("They can be found again only by their hash, until git cleans up.".into()))

@@ -1,7 +1,9 @@
-//! Deleting a branch or tag, also a branch on its remote, renaming a branch
-//! and making one: what is asked first, the checks of a new name, and the git
-//! commands. No UI code here.
+//! Deleting a branch or tag, also a branch on its remote, renaming a branch,
+//! making one, pushing a branch or tag, and how far a branch is from its
+//! upstream, with a fast-forward: what is asked first, the checks of
+//! a new name, and the git commands. No UI code here.
 
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -53,6 +55,118 @@ pub fn can_delete(branch: &BranchRef) -> bool {
 
 pub fn can_rename(branch: &BranchRef) -> bool {
     branch.kind == RefKind::Local
+}
+
+/// How far each local branch that follows a remote branch is from it, as
+/// last fetched: name to (ahead, behind). One `git for-each-ref`, 0.15 s
+/// on Katimavik.
+pub fn tracking(repo: &Path) -> Result<HashMap<String, (u32, u32)>> {
+    let out = run_git(repo, &["for-each-ref", "--format=%(refname:lstrip=2)%00%(upstream:track,nobracket)", "refs/heads"], None)?;
+    Ok(out.lines().filter_map(|line| line.split_once('\0')).map(|(name, track)| (name.to_string(), parse_track(track))).filter(|(_, counts)| *counts != (0, 0)).collect())
+}
+
+/// "ahead 2, behind 3", "behind 1", "gone" or "".
+fn parse_track(track: &str) -> (u32, u32) {
+    let mut counts = (0, 0);
+    for part in track.split(", ") {
+        match part.split_once(' ') {
+            Some(("ahead", n)) => counts.0 = n.parse().unwrap_or(0),
+            Some(("behind", n)) => counts.1 = n.parse().unwrap_or(0),
+            _ => {}
+        }
+    }
+    counts
+}
+
+/// A branch that is behind its upstream and has nothing of its own, other
+/// than the one checked out (Pull is for that one).
+pub fn can_fast_forward(branch: &BranchRef) -> bool {
+    branch.kind == RefKind::Local && !branch.is_head && branch.behind > 0 && branch.ahead == 0 && branch.upstream.is_some()
+}
+
+/// Move `branch` up to its upstream as last fetched, without checking it
+/// out (`git fetch . <upstream>:<branch>`, which refuses anything but a
+/// fast-forward and the branch that is checked out, here or in a worktree).
+pub fn fast_forward(repo: &Path, branch: &BranchRef) -> Result<()> {
+    let Some(upstream) = &branch.upstream else { bail!("{} follows no remote branch", branch.full) };
+    let refspec = format!("{}:{}", full_name(RefKind::Remote, upstream), full_name(RefKind::Local, &branch.full));
+    run_git(repo, &["fetch", "--quiet", ".", &refspec], None).map(drop)
+}
+
+/// A local branch, checked out or not, or a tag.
+pub fn can_push(branch: &BranchRef) -> bool {
+    matches!(branch.kind, RefKind::Local | RefKind::Tag)
+}
+
+/// A branch or tag to push, and where to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Pushing {
+    pub kind: RefKind,
+    pub name: String,
+    remote: String,
+    /// Its name there.
+    there: String,
+    /// A branch that follows nothing there: it follows what the push makes.
+    follow: bool,
+}
+
+impl Pushing {
+    /// A branch goes to the branch it follows; one that follows none, and a
+    /// tag, to `origin` or else the first remote, under the same name.
+    pub fn read(repo: &Path, branch: &BranchRef) -> Result<Self> {
+        let mut remotes: Vec<String> = run_git(repo, &["remote"], None)?.lines().map(|line| line.trim().to_string()).filter(|name| !name.is_empty()).collect();
+        remotes.sort_by(|a, b| (a != "origin", a).cmp(&(b != "origin", b)));
+        let Some(first) = remotes.first().cloned() else { bail!("This repository has no remote to push to.") };
+        let name = branch.full.clone();
+        let upstream = if branch.kind == RefKind::Local {
+            let format = "--format=%(upstream:remotename)%00%(upstream:remoteref)";
+            let out = run_git(repo, &["for-each-ref", format, &full_name(RefKind::Local, &name)], None)?;
+            let (remote, there) = out.trim_end_matches(['\r', '\n']).split_once('\0').unwrap_or_default();
+            // One that follows another local branch has the remote ".".
+            there.strip_prefix("refs/heads/").filter(|_| remotes.iter().any(|r| r == remote)).map(|there| (remote.to_string(), there.to_string()))
+        } else {
+            None
+        };
+        let follow = branch.kind == RefKind::Local && upstream.is_none();
+        let (remote, there) = upstream.unwrap_or_else(|| (first, name.clone()));
+        Ok(Self { kind: branch.kind, name, remote, there, follow })
+    }
+
+    pub fn title(&self) -> String {
+        format!("Push {}", word(self.kind))
+    }
+
+    pub fn yes(&self) -> String {
+        format!("Push to {}", self.remote)
+    }
+
+    pub fn question(&self) -> String {
+        let (name, remote, there) = (&self.name, &self.remote, &self.there);
+        match self.kind {
+            RefKind::Tag => format!("Push the tag {name} to {remote}? Git refuses if {remote} has a tag {name} at another commit."),
+            _ if self.follow => format!("Push the branch {name} to {remote}? It makes {name} there, and {name} follows it from then on."),
+            _ => format!("Push the branch {name} to {there} on {remote}, which it follows? Git refuses if {there} has commits that {name} does not have."),
+        }
+    }
+
+    pub fn done(&self) -> String {
+        let there = if self.there == self.name { String::new() } else { format!(" as {}", self.there) };
+        format!("Pushed {}{there} to {}", self.name, self.remote)
+    }
+
+    /// Setting `cancel` stops git, for a remote that does not answer.
+    pub fn run(&self, repo: &Path, cancel: &Arc<AtomicBool>) -> Result<()> {
+        let kind = if self.kind == RefKind::Tag { RefKind::Tag } else { RefKind::Local };
+        let refspec = format!("{}:{}", full_name(kind, &self.name), full_name(kind, &self.there));
+        let mut args = vec!["push"];
+        if self.follow {
+            args.push("--set-upstream");
+        }
+        args.extend([self.remote.as_str(), &refspec]);
+        remote::run_streaming(repo, &args, &channel().0, cancel).map(drop).map_err(|error| {
+            if error.to_string() == "cancelled" { anyhow!("Cancelled. Fetch to see whether it reached {}.", self.remote) } else { error }
+        })
+    }
 }
 
 impl Deletion {
@@ -341,6 +455,80 @@ mod tests {
         assert!(far.done().starts_with("Deleted team/far on origin; it was at "));
         assert_eq!(there(&bare), "main");
         assert!(!catalog(&repo).sections.iter().any(|section| section.refs.iter().any(|r| r.full == "origin/team/far")));
+    }
+
+    #[test]
+    fn counts_and_fast_forwards_without_checkout() {
+        assert_eq!(parse_track("ahead 2, behind 3"), (2, 3));
+        assert_eq!(parse_track("behind 6"), (0, 6));
+        assert_eq!(parse_track("gone"), (0, 0));
+        let (_tmp, repo, _bare) = with_origin();
+        // far follows origin/team/far; two more commits there.
+        git(&repo, &["update-ref", "refs/remotes/origin/team/far", "topic"]);
+        git(&repo, &["branch", "-q", "-f", "far", "topic~2"]);
+        let counts = tracking(&repo).unwrap();
+        assert_eq!(counts.get("far"), Some(&(0, 2)));
+        assert_eq!(counts.len(), 1, "main is even with origin/main: {counts:?}");
+        let mut catalog = catalog(&repo);
+        catalog.set_tracking(&counts);
+        let far = catalog.sections[0].refs.iter().find(|r| r.full == "far").unwrap().clone();
+        assert_eq!((far.ahead, far.behind), (0, 2));
+        assert!(can_fast_forward(&far) && !can_fast_forward(&find(&repo, "main")));
+        fast_forward(&repo, &far).unwrap();
+        assert_eq!(git(&repo, &["rev-parse", "far"]), git(&repo, &["rev-parse", "topic"]));
+        assert_eq!(git(&repo, &["branch", "--show-current"]).trim(), "main");
+        assert!(tracking(&repo).unwrap().is_empty());
+        // Not when it has commits of its own, nor the checked-out one.
+        git(&repo, &["switch", "-q", "far"]);
+        git(&repo, &["commit", "-q", "--allow-empty", "-m", "own"]);
+        git(&repo, &["switch", "-q", "main"]);
+        assert_eq!(tracking(&repo).unwrap().get("far"), Some(&(1, 0)));
+        let other = git(&repo, &["commit-tree", "topic^{tree}", "-p", "topic", "-m", "other"]);
+        git(&repo, &["update-ref", "refs/remotes/origin/team/far", other.trim()]);
+        assert_eq!(tracking(&repo).unwrap().get("far"), Some(&(1, 1)));
+        assert!(fast_forward(&repo, &far).is_err());
+        git(&repo, &["switch", "-q", "far"]);
+        git(&repo, &["reset", "-q", "--hard", "topic~1"]);
+        assert!(fast_forward(&repo, &far).is_err(), "checked out");
+    }
+
+    #[test]
+    fn pushes_branches_and_tags() {
+        let (_tmp, repo, bare) = with_origin();
+        let go = Arc::new(AtomicBool::new(false));
+        let read = |name: &str| Pushing::read(&repo, &find(&repo, name)).unwrap();
+        assert!(can_push(&find(&repo, "main")) && can_push(&find(&repo, "v1")) && !can_push(&find(&repo, "origin/team/far")));
+
+        // Not checked out, following nothing: made there, and followed.
+        let topic = read("topic");
+        assert_eq!((topic.title().as_str(), topic.yes().as_str()), ("Push branch", "Push to origin"));
+        assert_eq!(topic.question(), "Push the branch topic to origin? It makes topic there, and topic follows it from then on.");
+        topic.run(&repo, &go).unwrap();
+        assert_eq!(topic.done(), "Pushed topic to origin");
+        assert_eq!(there(&bare), "main team/far topic");
+        assert_eq!(git(&repo, &["rev-parse", "--abbrev-ref", "topic@{upstream}"]).trim(), "origin/topic");
+
+        // To the branch it follows, under another name.
+        git(&repo, &["commit", "-q", "--allow-empty", "-m", "on main"]);
+        git(&repo, &["branch", "-q", "-f", "far", "main"]);
+        let far = read("far");
+        assert_eq!(far.question(), "Push the branch far to team/far on origin, which it follows? Git refuses if team/far has commits that far does not have.");
+        assert!(far.run(&repo, &go).is_err(), "team/far has a commit far does not");
+        git(&repo, &["branch", "-q", "-f", "far", "origin/team/far"]);
+        git(&repo, &["switch", "-q", "far"]);
+        git(&repo, &["commit", "-q", "--allow-empty", "-m", "far two"]);
+        git(&repo, &["switch", "-q", "main"]);
+        far.run(&repo, &go).unwrap();
+        assert_eq!(far.done(), "Pushed far as team/far to origin");
+        assert_eq!(git(&bare, &["rev-parse", "team/far"]), git(&repo, &["rev-parse", "far"]));
+
+        let v1 = read("v1");
+        assert_eq!(v1.question(), "Push the tag v1 to origin? Git refuses if origin has a tag v1 at another commit.");
+        v1.run(&repo, &go).unwrap();
+        assert_eq!(git(&bare, &["tag"]).trim(), "v1");
+
+        git(&repo, &["remote", "remove", "origin"]);
+        assert!(Pushing::read(&repo, &find(&repo, "main")).unwrap_err().to_string().contains("no remote"));
     }
 
     #[test]

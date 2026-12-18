@@ -3,7 +3,7 @@
 //!
 //! UI-free: the window in `branch_picker.rs` only draws the rows built here.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use anyhow::Result;
@@ -28,6 +28,10 @@ pub struct BranchRef {
     pub is_head: bool,
     /// The remote branch that a local one follows.
     pub upstream: Option<String>,
+    /// Commits it has that its upstream has not, and the other way round, as
+    /// last fetched. 0 until read (`Catalog::set_tracking`).
+    pub ahead: u32,
+    pub behind: u32,
 }
 
 /// A folder in a section's tree.
@@ -206,10 +210,19 @@ impl Catalog {
         let at = self.sections.iter().position(|s| s.id == "local")?;
         let s = &mut self.sections[at];
         let mut refs = std::mem::take(&mut s.refs);
-        refs.push(BranchRef { full: name.into(), short: name.into(), kind: RefKind::Local, target: Some(target), time: Some(time), is_head: false, upstream: None });
+        refs.push(BranchRef { full: name.into(), short: name.into(), kind: RefKind::Local, target: Some(target), time: Some(time), is_head: false, upstream: None, ahead: 0, behind: 0 });
         let index = refs.len() - 1;
         *s = Section::new(std::mem::take(&mut s.id), std::mem::take(&mut s.title), refs);
         Some((at, index))
+    }
+
+    /// How far each local branch is from its upstream: name to (ahead, behind).
+    pub fn set_tracking(&mut self, tracking: &HashMap<String, (u32, u32)>) {
+        for section in self.sections.iter_mut().filter(|section| section.id == "local") {
+            for branch in &mut section.refs {
+                (branch.ahead, branch.behind) = tracking.get(&branch.full).copied().unwrap_or_default();
+            }
+        }
     }
 
     pub fn local_names(&self) -> HashSet<&str> {
@@ -275,7 +288,7 @@ fn finish(folder: &mut Folder, refs: &[BranchRef]) {
 }
 
 fn to_ref(r: &RefInfo, short: String, kind: RefKind, is_head: bool) -> BranchRef {
-    BranchRef { full: r.name.clone(), short, kind, target: r.target, time: r.time, is_head, upstream: r.upstream.clone() }
+    BranchRef { full: r.name.clone(), short, kind, target: r.target, time: r.time, is_head, upstream: r.upstream.clone(), ahead: 0, behind: 0 }
 }
 
 pub fn folder_key(section_id: &str, path: &str) -> String {

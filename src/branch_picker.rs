@@ -76,6 +76,8 @@ struct Opened {
     over: Option<Over>,
     /// Reads what a deletion takes with it. Dropped with the window.
     reading: gpui::Task<()>,
+    /// Reads how far the branches are from their upstreams.
+    tracking: gpui::Task<()>,
     now: i64,
 }
 
@@ -140,6 +142,7 @@ impl BranchPicker {
             note: None,
             over: None,
             reading: gpui::Task::ready(()),
+            tracking: gpui::Task::ready(()),
             now: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64),
         });
         self.search.update(cx, |search, cx| {
@@ -148,7 +151,26 @@ impl BranchPicker {
         });
         self.arrange(cx);
         self.reveal(ScrollStrategy::Center);
+        self.read_tracking(cx);
         cx.notify();
+    }
+
+    /// How far each branch is behind and ahead of its upstream, as last
+    /// fetched; shown when it comes.
+    fn read_tracking(&mut self, cx: &mut Context<Self>) {
+        let Some(open) = &mut self.open else { return };
+        let repo = open.repo.clone();
+        let job = cx.background_spawn(async move { crate::branch_ops::tracking(&repo) });
+        open.tracking = cx.spawn(async move |this, cx| {
+            let Ok(tracking) = job.await else { return };
+            this.update(cx, |this, cx| {
+                if let Some(open) = &mut this.open {
+                    open.catalog.set_tracking(&tracking);
+                    cx.notify();
+                }
+            })
+            .ok();
+        });
     }
 
     pub fn close(&mut self, cx: &mut Context<Self>) {
@@ -351,10 +373,23 @@ impl BranchPicker {
                 let name = parts::cut_styled("name", label.clone(), parts::marked(label, highlight, theme))
                     .flex_1()
                     .when(branch.is_head, |el| el.font_weight(gpui::FontWeight::SEMIBOLD));
+                let track = [(branch.behind, "↓", "behind"), (branch.ahead, "↑", "ahead of")].into_iter().filter(|(n, _, _)| *n > 0);
+                let tip = track.clone().map(|(n, _, word)| format!("{n} {} {word}", if n == 1 { "commit" } else { "commits" })).collect::<Vec<_>>();
+                let tip = format!("{} {}, as last fetched", tip.join(", "), branch.upstream.as_deref().unwrap_or_default());
+                let track = track.map(|(n, arrow, _)| format!("{arrow}{n}")).collect::<Vec<_>>().join(" ");
                 let base = base
                     .pl(indent(*depth))
                     .child(picker::mark().when(branch.is_head, |el| el.text_color(color(theme.palette.badge_current)).child("●")))
-                    .child(name);
+                    .child(name)
+                    .when(!track.is_empty(), |el| {
+                        el.child(
+                            picker::small(track, theme)
+                                .id(("track", i))
+                                .debug_selector(move || format!("track-{i}"))
+                                .text_color(color(theme.palette.modified))
+                                .tooltip(parts::tip(tip)),
+                        )
+                    });
                 if on {
                     let button = |id, label, enabled| parts::button(id, label, enabled && open.busy.is_none(), theme);
                     base.child(button("checkout", "Checkout", !branch.is_head).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
@@ -519,6 +554,7 @@ pub mod tests {
                     Some(format!("New from {from}{}", if *checkout { ", checked out" } else { "" }))
                 }
                 Over::Rename { from } => Some(format!("Rename {from}")),
+                Over::Push(pushing) => Some(pushing.question()),
                 Over::Delete(deletion) => Some(deletion.question()),
             }
         }

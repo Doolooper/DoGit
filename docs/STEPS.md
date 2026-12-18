@@ -43,7 +43,7 @@ from egui cheap: no Git or layout code had to change for it.
 | `src/push_to.rs` | Pushing to a chosen remote and branch: what there is to choose, where it starts, the git arguments (tested) | No |
 | `src/fuzzy.rs` | Fuzzy matcher (best alignment, segment and run bonuses, highlight positions), and the stricter one of the history search | No |
 | `src/branches.rs` | Branch/tag tree by `/` and the folder a row is in, flat search, checkout plans and `git switch` | No |
-| `src/branch_ops.rs` | Deleting a branch (also on its remote) or tag, renaming a branch and making one: what is asked first, the checks of a new name, the git commands (tested) | No |
+| `src/branch_ops.rs` | Deleting a branch (also on its remote) or tag, renaming a branch, making one, pushing a branch or tag, how far each branch is from its upstream, and a fast-forward without checkout: what is asked first, the checks of a new name, the git commands (tested) | No |
 | `src/repos.rs` | Pinned / recent / last repository list in `repos.txt`, settings folder, current branch from `HEAD` | No |
 | `src/badges.rs` | Which badges a history row shows: upstream merging, important remotes, order, 3-badge limit, `+N` | No |
 | `src/file_tree.rs` | Folder-tree rows for the changed-file lists: merged single-folder chains, collapsing, files per folder | No |
@@ -56,14 +56,14 @@ from egui cheap: no Git or layout code had to change for it.
 | `src/nav.rs` | The fixed list keys (arrows, Page Up/Down, Home/End): list and folder-tree moves, stepping over headers | No |
 | `src/highlight.rs` | Syntax highlighting: languages by file name, a scanner per line with the state carried between lines (tested) | No |
 | `src/errlog.rs` | The error log: failed git commands, load failures and panics appended to `dogit.log` with the time, moved aside past 1 MB (tested) | No |
-| `src/file_history.rs` | One file's commits across renames and copies, a name at a time and newer names first, and its blame (`git blame --porcelain`) in a commit or the working copy, parsed (tested) | No |
+| `src/file_history.rs` | One file's commits across renames and copies, a name at a time and newer names first, a folder's commits, and a file's blame (`git blame --porcelain`) in a commit or the working copy, parsed (tested) | No |
 | `src/find.rs` | Where a text is in the lines of a diff or blame (match case, whole words), and the match after a place (tested) | No |
 | `src/search.rs` | History search: words of a query matched in summary, author, hash start and ref names, ignoring case, and in whole messages if asked, with the offsets to highlight; the filters narrow the commits first (tested) | No |
 | `src/filters.rs` | The search's filters (`author:`, `after:`, `before:`, `path:`, `code:`, `regex:`): the text split into words and filters, quotes kept together, dates, and the commits a path's log lists (tested) | No |
 | `src/pickaxe.rs` | Commits that add or remove a text, as `git log -S` finds them, or a line a regular expression matches, as `git log -G` (ignoring case unless asked), with `gix` on all cores, newest first and in parts (tested) | No |
 | `src/suggest.rs` | What the search box offers while typing: the filters, then authors, files and folders, or dates for the one being typed (tested) | No |
 | `src/conflicts.rs` | A merge, cherry-pick, revert or rebase in progress (gix), conflict kinds, take a side, mark resolved, continue, abort, merge tool (tested) | No |
-| `src/stash.rs` | Stash list from the `refs/stash` reflog, a stash's files, `git stash push/apply/pop/drop/branch` (tested) | No |
+| `src/stash.rs` | Stash list from the `refs/stash` reflog, a stash's files, `git stash push/apply/pop/drop/branch`, whether a stash has a staged part (tested) | No |
 | `src/commit_ops.rs` | The history's right-click operations: git arguments, which ask first and their text, ref-name check (tested) | No |
 | `src/watch.rs` | Watches `.git` (notify): which changed paths mean history or status, waiting for quiet (tested) | No |
 | `src/instance.rs` | Single instance: hands a later launch's repository to the running copy over a localhost socket (tested) | No |
@@ -88,7 +88,7 @@ from egui cheap: no Git or layout code had to change for it.
 | `src/remote_view.rs` | Fetch, pull and push in the toolbar: progress, Cancel, last result; the question before a force push | Yes |
 | `src/remote_view/choose.rs` | The dialog that asks where to push | Yes |
 | `src/commit_menu.rs` | The right-click menu of a commit and its dialogs | Yes |
-| `src/file_menu.rs` | The right-click menu of a file | Yes |
+| `src/file_menu.rs` | The right-click menu of a file or folder | Yes |
 | `src/settings.rs` | The config: applying it, and the settings menu | Yes |
 | `src/shortcut_list.rs` | The Keyboard shortcuts window | Yes |
 | `src/closing.rs` | What closing the window does: the question, hiding and showing; icons as pixels | Yes |
@@ -1913,6 +1913,55 @@ UI work (steps 23–25) is closed for now.
       the suggestion and its error, the search with other filters; in the
       window, a `regex:` search.
     - Binary on Windows 9,845,760 → 9,853,952 bytes (+8,192); tests 312.
+      Tried by hand on Windows.
+
+51. ✅ **Small things: a stash's staged part, push a branch or tag, a
+    folder's history, and branches behind their upstream** (from the "Left
+    for later" lists of steps 18, 20 and 38, and a request).
+    - **Restore what was staged**: a stash whose index differs from the
+      commit it was made on shows a checkbox under Apply and Pop, on at
+      first. On, they run with `--index` and what was staged comes back
+      staged; off, everything comes back unstaged, as plain `git stash
+      apply` does. Kept while DoGit runs. The right-click menu uses it too
+      (`--index` does nothing to a stash with nothing staged).
+    - **Push…** in the branch window's right-click menu, for a local branch,
+      checked out or not, and for a tag. A branch goes to the branch it
+      follows, under that name; one that follows nothing goes to `origin`
+      (or the first remote) under its own name and follows it from then on
+      (`--set-upstream`); a tag goes to `origin`. A question says where,
+      and that git refuses what is not a fast-forward or a tag that is there
+      at another commit; Esc cancels while it waits for the remote.
+    - **Folder history**: "Show folder history" in the right-click menu of
+      a folder, in a commit's files (from that commit) and in Changes (from
+      HEAD; not for a folder of new files only): `git log --no-merges --
+      <folder>/`, no rename following. Selecting a commit opens the first
+      file of the folder that it changed. The bar says "History of
+      <folder>/".
+    - **Behind and ahead in the branch window**: each local branch that is
+      not even with the branch it follows shows ↓N ↑M after its name (in
+      the modified colour; the tooltip says it in words, "as last fetched").
+      Read when the window opens and after each change made from it, with
+      one `git for-each-ref --format=%(upstream:track)` in the background
+      (`branch_ops::tracking`; 0.15 s on Katimavik, 11 branches).
+    - **Fast-forward to upstream** in the menu of a branch that is behind and
+      has nothing of its own, other than the checked-out one (Pull is for
+      that): `git fetch . <upstream>:<branch>`, which moves the branch
+      without checking it out, offline, and refuses anything but a
+      fast-forward and a branch checked out in another worktree.
+    - Measured on Windows, Katimavik's HEAD (78,808 commits): a folder log
+      with its file names takes 0.16–0.26 s for small folders and 2.6 s for
+      the busiest top folder (15,196 commits); the list shows "Reading…"
+      meanwhile.
+    - Tests: `--index` and `has_staged` in a real repository; pushing a
+      branch that follows nothing, one that follows a branch of another
+      name (refused, then pushed), a tag, and no remote; the folder log
+      against a sibling folder with the same prefix; in the window, the
+      checkbox, Push… of a branch and a tag, and a folder's history from a
+      commit and from Changes; the counts parsed and read, a fast-forward
+      and its refusals (commits of its own, checked out), and in the window
+      a branch 2 behind that is fast-forwarded.
+    - Binary on Windows 9,853,952 → 9,885,696 bytes (+31,744; the counts and
+      fast-forward +13,312 of it); tests 320.
       Tried by hand on Windows.
 
 Check timings on any repo with (`DOGIT_TEST_FILE` adds one file's

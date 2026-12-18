@@ -40,7 +40,7 @@ as they do on the command line.
   it, or ⌘F / Ctrl+F after a click into it): marks every match, and Enter and
   Shift+Enter go through them; Match case and Whole words narrow them.
 - **File history and blame**: right-click a file for its history across
-  renames; the Diff | Blame switch shows who last changed each line, and
+  renames, or a folder for the commits that changed a file in it; the Diff | Blame switch shows who last changed each line, and
   clicking a line's commit goes there. In Changes it blames the working
   copy, with the lines not committed yet marked.
 - **Changed words** are marked inside the changed lines of a diff, and every
@@ -64,12 +64,18 @@ as they do on the command line.
 - **Stashes**: stash the working copy from Changes or Stashes (with or
   without untracked files, or only what is staged), see each stash's files
   and diffs, and apply, pop or drop it, or make a new branch from it (at the
-  commit it was made on, with its changes).
+  commit it was made on, with its changes). For a stash with staged changes,
+  "Restore what was staged" (on at first) brings them back staged.
 - **Branches**: a branch window with search, the branch tree and checkout.
   "New branch…" makes one from the selected branch or tag. Right-click a
-  branch to rename or delete it (or a tag, to delete it), also one on a
-  remote; before deleting it says how many commits are on no other branch
-  or tag.
+  branch to rename, push or delete it (or a tag, to push or delete it), also
+  delete one on a remote; before deleting it says how many commits are on no
+  other branch or tag. Push sends a branch, checked out or not, to the
+  branch it follows (or makes it on `origin` and follows it), and a tag to
+  `origin`, after a question. A local branch behind or ahead of the branch it
+  follows shows how far (↓3 ↑1, as last fetched); one that is only behind,
+  and not checked out, has "Fast-forward to upstream" in its menu, which
+  moves it without checking it out.
 - **Repositories**: a repository window with pinned and recent repositories.
 - **Remotes**: fetch, pull and push (or publish a new branch) with progress
   and Cancel. The arrow beside Push asks for the remote and the branch there.

@@ -76,6 +76,10 @@ pub struct Stashes {
     /// The stash `files` is of, or is being read for.
     read: Option<ObjectId>,
     files: Option<Result<Files, String>>,
+    /// Whether the stash `files` is of holds staged changes.
+    has_staged: bool,
+    /// Apply and Pop put back what was staged as staged (`--index`).
+    keep_staged: bool,
     diff: Option<diff_view::Read>,
     /// Files and diffs are read only while the mode is shown.
     visible: bool,
@@ -136,6 +140,8 @@ impl Stashes {
             selected: None,
             read: None,
             files: None,
+            has_staged: false,
+            keep_staged: true,
             diff: None,
             visible: false,
             dialog: None,
@@ -248,6 +254,7 @@ impl Stashes {
         }
         self.read = self.selected;
         self.files = None;
+        self.has_staged = false;
         self.diff = None;
         self.counting = Task::ready(());
         let Some(id) = self.selected else {
@@ -255,10 +262,14 @@ impl Stashes {
             return;
         };
         let handle = self.handle.clone();
-        let job = cx.background_spawn(async move { stash::changes(&handle.to_thread_local(), id) });
+        let job = cx.background_spawn(async move {
+            let repo = handle.to_thread_local();
+            (stash::changes(&repo, id), stash::has_staged(&repo, id).unwrap_or(false))
+        });
         self.reading = cx.spawn(async move |this, cx| {
-            let files = job.await;
+            let (files, has_staged) = job.await;
             this.update(cx, |this, cx| {
+                this.has_staged = has_staged;
                 this.files = Some(files.map(Files::new).map_err(|e| format!("{e:#}")));
                 this.files_scroll.scroll_to_item_strict(0, ScrollStrategy::Top);
                 this.select_file(0, cx);
@@ -375,7 +386,9 @@ impl Stashes {
     fn run_op(&mut self, op: StashOp, stash: Stash, cx: &mut Context<Self>) {
         let name = format!("stash@{{{}}}", stash.index);
         let (doing, done) = (format!("{} {name}…", op.running()), format!("{} {name}", op.done()));
-        self.run(doing, done, cx, move |repo| stash::run(repo, op, stash.index, stash.id));
+        // `--index` is harmless on a stash with nothing staged.
+        let staged = self.keep_staged;
+        self.run(doing, done, cx, move |repo| stash::run(repo, op, stash.index, stash.id, staged));
     }
 
     fn close_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -624,7 +637,18 @@ impl Stashes {
                             .child(op("pop", "Pop", Pick::Op(StashOp::Pop), cx))
                             .child(op("stash-branch", "New branch…", Pick::Branch, cx))
                             .child(op("drop", "Drop…", Pick::Op(StashOp::Drop), cx)),
-                    ),
+                    )
+                    .when(self.has_staged, |el| {
+                        el.child(
+                            parts::check("stash-index", "Restore what was staged", self.keep_staged, true, theme)
+                                .debug_selector(|| "stash-index".into())
+                                .tooltip(parts::tip("Apply and Pop put back what was staged as staged; off, everything comes back unstaged"))
+                                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                    this.keep_staged = !this.keep_staged;
+                                    cx.notify();
+                                })),
+                        )
+                    }),
             )
             .child(files)
             .child(parts::splitter("stash-details-edge", EdgeAt::Left, || Edge::Details))
