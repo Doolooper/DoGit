@@ -13,6 +13,7 @@ mod branch_picker;
 mod branches;
 mod caption;
 mod changes;
+mod cloning;
 mod closing;
 mod commit_menu;
 mod commit_ops;

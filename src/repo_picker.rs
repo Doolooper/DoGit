@@ -1,19 +1,26 @@
 //! The repository window (Cmd/Ctrl+O): pinned and recent repositories, search,
-//! the system folder picker, and opening a typed path. The list itself is
-//! kept by `repos.rs`.
+//! the system folder picker, opening a typed path, and the forms to clone a
+//! repository and to make a new one. The list itself is kept by `repos.rs`,
+//! the git work is in `cloning.rs`.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, channel};
+use std::time::Duration;
 
-use gpui::{ClickEvent, Context, Entity, EventEmitter, MouseDownEvent, PathPromptOptions, ScrollStrategy, UniformListScrollHandle, Window, div, prelude::*, uniform_list};
+use gpui::{ClickEvent, Context, Entity, EventEmitter, Focusable, MouseDownEvent, PathPromptOptions, ScrollStrategy, Task, UniformListScrollHandle, Window, div, prelude::*, uniform_list};
 
+use crate::cloning;
 use crate::field::{Changed, Field};
 use crate::fuzzy::fuzzy_match;
-use crate::keys::{Cancel, Confirm, Down, First, Last, PageDown, PageUp, RemoveRepo, TogglePin, Up};
+use crate::keys::{Cancel, Confirm, Down, First, Last, NextList, PageDown, PageUp, RemoveRepo, TogglePin, Up};
 use crate::look::{self, pt};
 use crate::nav;
 use crate::parts;
 use crate::picker::{self, ROW};
+use crate::remote;
 use crate::repos::{self, RepoList};
 use crate::shortcuts;
 use crate::theme::{Theme, color};
@@ -43,6 +50,34 @@ enum Pick {
     Repo(PathBuf),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Making {
+    Clone,
+    /// A new, empty repository (`git init`).
+    New,
+}
+
+/// The form to clone or to make a repository, in place of the list.
+struct Form {
+    making: Making,
+    /// The folder a clone goes into, as the folder field was last set.
+    base: PathBuf,
+    /// The folder field's text as it was last set here: while it is still
+    /// that, a new URL changes it.
+    suggested: String,
+    running: Option<Running>,
+}
+
+/// A clone on its way.
+struct Running {
+    progress: Receiver<String>,
+    cancel: Arc<AtomicBool>,
+    line: String,
+    percent: Option<f32>,
+}
+
+const PROGRESS: Duration = Duration::from_millis(100);
+
 /// What the disk says of a repository in the list.
 #[derive(Debug)]
 struct OnDisk {
@@ -53,9 +88,14 @@ struct OnDisk {
 pub struct RepoPicker {
     source: Source,
     search: Entity<Field>,
+    /// The form's fields.
+    url: Entity<Field>,
+    folder: Entity<Field>,
     scroll: UniformListScrollHandle,
     /// `None` while the window is closed.
     open: Option<Opened>,
+    /// Reads a clone's progress.
+    watching: Task<()>,
 }
 
 struct Opened {
@@ -68,6 +108,8 @@ struct Opened {
     /// Read in the background; a repository not in it yet is taken to exist.
     disk: HashMap<PathBuf, OnDisk>,
     error: Option<String>,
+    /// Cloning or making a repository, in place of the list.
+    form: Option<Form>,
 }
 
 impl Opened {
@@ -128,7 +170,17 @@ impl RepoPicker {
     pub fn new(source: Source, cx: &mut Context<Self>) -> Self {
         let search = cx.new(|cx| Field::new("Search, or paste a folder path", false, cx));
         cx.subscribe(&search, |this, _, _: &Changed, cx| this.searched(cx)).detach();
-        Self { source, search, scroll: UniformListScrollHandle::new(), open: None }
+        let url = cx.new(|cx| Field::new("https://… or git@…", false, cx));
+        cx.subscribe(&url, |this, _, _: &Changed, cx| this.url_changed(cx)).detach();
+        let folder = cx.new(|cx| Field::new("Folder", false, cx));
+        cx.subscribe(&folder, |this, _, _: &Changed, cx| {
+            if let Some(open) = &mut this.open {
+                open.error = None;
+            }
+            cx.notify();
+        })
+        .detach();
+        Self { source, search, url, folder, scroll: UniformListScrollHandle::new(), open: None, watching: Task::ready(()) }
     }
 
     pub fn is_open(&self) -> bool {
@@ -144,7 +196,7 @@ impl RepoPicker {
         let list = (self.source)();
         let paths: Vec<PathBuf> = list.pinned.iter().chain(&list.recent).cloned().collect();
         let pick = current.as_deref().map(|path| Pick::Repo(repos::normalize(path)));
-        self.open = Some(Opened { list, current, rows: Vec::new(), pick, disk: HashMap::new(), error: None });
+        self.open = Some(Opened { list, current, rows: Vec::new(), pick, disk: HashMap::new(), error: None, form: None });
         self.search.update(cx, |search, cx| {
             search.clear(cx);
             search.take_focus(window, cx);
@@ -172,6 +224,10 @@ impl RepoPicker {
     }
 
     pub fn close(&mut self, cx: &mut Context<Self>) {
+        // A clone stops, and takes its folder away.
+        if let Some(running) = self.open.as_ref().and_then(|open| open.form.as_ref()?.running.as_ref()) {
+            running.cancel.store(true, Ordering::Relaxed);
+        }
         if self.open.take().is_some() {
             cx.emit(RepoEvent::Closed);
             cx.notify();
@@ -294,6 +350,232 @@ impl RepoPicker {
         .detach();
     }
 
+    /// Show the form to clone, or to make a new repository, with the folder
+    /// beside the one open.
+    fn open_form(&mut self, making: Making, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(open) = &mut self.open else { return };
+        let base = cloning::default_parent(open.current.as_deref());
+        let suggested = in_folder(&base);
+        open.error = None;
+        open.form = Some(Form { making, base, suggested: suggested.clone(), running: None });
+        self.folder.update(cx, |folder, cx| folder.set_text(&suggested, cx));
+        match making {
+            Making::Clone => self.url.update(cx, |url, cx| {
+                url.clear(cx);
+                url.take_focus(window, cx);
+            }),
+            // The name is typed after the folder.
+            Making::New => self.folder.focus_handle(cx).focus(window, cx),
+        }
+        cx.notify();
+    }
+
+    /// Back to the list.
+    fn close_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(open) = &mut self.open else { return };
+        open.form = None;
+        open.error = None;
+        self.search.focus_handle(cx).focus(window, cx);
+        cx.notify();
+    }
+
+    /// The folder follows the URL's name, until it is changed by hand.
+    fn url_changed(&mut self, cx: &mut Context<Self>) {
+        let Some(open) = &mut self.open else { return };
+        let Some(form) = &mut open.form else { return };
+        open.error = None;
+        if self.folder.read(cx).text() == form.suggested {
+            let name = cloning::name_from_url(self.url.read(cx).text());
+            form.suggested = match name {
+                Some(name) => form.base.join(name).to_string_lossy().into_owned(),
+                None => in_folder(&form.base),
+            };
+            let text = form.suggested.clone();
+            self.folder.update(cx, |folder, cx| folder.set_text(&text, cx));
+        }
+        cx.notify();
+    }
+
+    /// Choose the folder with the system's dialog: a clone goes inside it.
+    fn choose_folder(&mut self, cx: &mut Context<Self>) {
+        let options = PathPromptOptions { files: false, directories: true, multiple: false, prompt: Some("Choose".into()) };
+        let paths = cx.prompt_for_paths(options);
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = paths.await else { return };
+            let Some(chosen) = paths.into_iter().next() else { return };
+            this.update(cx, |this, cx| {
+                let Some(form) = this.open.as_mut().and_then(|open| open.form.as_mut()) else { return };
+                form.base = chosen.clone();
+                let name = cloning::name_from_url(this.url.read(cx).text()).filter(|_| form.making == Making::Clone);
+                form.suggested = match name {
+                    Some(name) => chosen.join(name).to_string_lossy().into_owned(),
+                    None if form.making == Making::Clone => in_folder(&chosen),
+                    None => chosen.to_string_lossy().into_owned(),
+                };
+                let text = form.suggested.clone();
+                this.folder.update(cx, |folder, cx| folder.set_text(&text, cx));
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// What is wrong with the form, or the folder it is for.
+    fn check(&self, making: Making, cx: &Context<Self>) -> Result<PathBuf, String> {
+        let folder = self.folder.read(cx).text();
+        match making {
+            Making::Clone => cloning::check_clone(self.url.read(cx).text(), folder),
+            Making::New => cloning::check_init(folder),
+        }
+    }
+
+    /// Clone, or make the repository, then open it.
+    fn make(&mut self, cx: &mut Context<Self>) {
+        let Some(open) = &self.open else { return };
+        let Some(form) = open.form.as_ref().filter(|form| form.running.is_none()) else { return };
+        let making = form.making;
+        let folder = match self.check(making, cx) {
+            Ok(folder) => folder,
+            Err(problem) => {
+                if let Some(open) = &mut self.open {
+                    open.error = Some(problem);
+                }
+                return cx.notify();
+            }
+        };
+        let (sender, progress) = channel();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let url = self.url.read(cx).text().to_string();
+        let job = {
+            let cancel = Arc::clone(&cancel);
+            cx.background_spawn(async move {
+                match making {
+                    Making::Clone => cloning::clone(&url, &folder, &sender, &cancel),
+                    Making::New => cloning::init(&folder),
+                }
+            })
+        };
+        if let Some(form) = self.open.as_mut().and_then(|open| open.form.as_mut()) {
+            form.running = Some(Running { progress, cancel, line: String::new(), percent: None });
+        }
+        if let Some(open) = &mut self.open {
+            open.error = None;
+        }
+        self.watching = cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(PROGRESS).await;
+                if this.update(cx, |this, cx| this.read_progress(cx)).is_err() {
+                    break;
+                }
+            }
+        });
+        cx.spawn(async move |this, cx| {
+            let result = job.await;
+            this.update(cx, |this, cx| {
+                this.watching = Task::ready(());
+                let Some(open) = &mut this.open else { return };
+                let cancelled = open.form.as_mut().and_then(|form| form.running.take()).is_some_and(|running| running.cancel.load(Ordering::Relaxed));
+                match result {
+                    Ok(path) => {
+                        this.close(cx);
+                        cx.emit(RepoEvent::Open(path));
+                    }
+                    Err(_) if cancelled => open.error = Some("Cancelled.".into()),
+                    Err(error) => open.error = Some(parts::git_said(&format!("{error:#}"))),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn read_progress(&mut self, cx: &mut Context<Self>) {
+        let Some(running) = self.open.as_mut().and_then(|open| open.form.as_mut()?.running.as_mut()) else { return };
+        if let Some(line) = running.progress.try_iter().last() {
+            running.percent = remote::parse_percent(&line);
+            running.line = line;
+            cx.notify();
+        }
+    }
+
+    /// Esc stops a clone, or goes back to the list.
+    fn cancel_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(form) = self.open.as_ref().and_then(|open| open.form.as_ref()) else { return };
+        match &form.running {
+            Some(running) => running.cancel.store(true, Ordering::Relaxed),
+            None => self.close_form(window, cx),
+        }
+        cx.notify();
+    }
+
+    /// The form to clone or make a repository.
+    fn form(&self, form: &Form, error: Option<&String>, theme: &'static Theme, cx: &mut Context<Self>) -> gpui::Div {
+        let running = form.running.is_some();
+        let label = |text: &'static str| div().w(pt(56.0)).flex_shrink_0().text_color(color(theme.weak)).child(text);
+        let choose = parts::button("choose-folder", "Choose…", !running, theme)
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.choose_folder(cx)))
+            .tooltip(parts::tip("Choose the folder with the system's dialog"));
+        let problem = self.check(form.making, cx).err();
+        // Said only once something is typed: an empty form is not wrong yet.
+        let typed = !self.url.read(cx).text().trim().is_empty() || form.making == Making::New && self.folder.read(cx).text() != form.suggested;
+        let (status, hue) = match (&form.running, error) {
+            (Some(running), _) => {
+                let line = if running.line.is_empty() { "Starting git…".to_string() } else { running.line.clone() };
+                (line, theme.weak)
+            }
+            (None, Some(error)) => (error.clone(), theme.palette.deleted),
+            (None, None) => match &problem {
+                Some(problem) if typed => (problem.clone(), theme.palette.modified),
+                _ => (String::new(), theme.weak),
+            },
+        };
+        let (yes, about) = match form.making {
+            Making::Clone => ("Clone", "Clones it with git into the folder, then opens it. The folder has to be new or empty."),
+            Making::New => ("Create", "Makes the folder if it is not there and a new, empty repository in it (git init), then opens it."),
+        };
+        let percent = form.running.as_ref().and_then(|running| running.percent);
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .key_context("TwoFields")
+            .on_action(cx.listener(|this, _: &NextList, window, cx| {
+                let to = if this.url.focus_handle(cx).is_focused(window) { &this.folder } else { &this.url };
+                to.focus_handle(cx).focus(window, cx);
+            }))
+            .child(div().text_color(color(theme.weak)).child(about))
+            .when(form.making == Making::Clone, |el| el.child(div().flex().items_center().gap_2().child(label("URL")).child(div().flex_1().min_w_0().debug_selector(|| "clone-url".into()).child(self.url.clone()))))
+            .child(div().flex().items_center().gap_2().child(label("Folder")).child(div().flex_1().min_w_0().debug_selector(|| "clone-folder".into()).child(self.folder.clone())).child(choose))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .min_h(pt(20.0))
+                    .child(parts::cut("form-status", status).flex_1().text_color(color(hue)))
+                    .when_some(percent, |el, percent| el.child(div().flex_shrink_0().text_color(color(theme.weak)).child(format!("{percent:.0}%")))),
+            )
+            .child(
+                div()
+                    .flex()
+                    .justify_end()
+                    .gap_2()
+                    .child(
+                        parts::button("form-cancel", if running { "Stop" } else { "Back" }, true, theme)
+                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.cancel_form(window, cx)))
+                            .debug_selector(|| "form-cancel".into()),
+                    )
+                    .child(
+                        parts::button("form-make", yes, !running && problem.is_none(), theme)
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.make(cx)))
+                            .debug_selector(|| "form-make".into()),
+                    ),
+            )
+    }
+
     /// Change the list as it is on disk now.
     fn change(&mut self, change: impl FnOnce(&mut RepoList), cx: &mut Context<Self>) {
         let Some(open) = &mut self.open else { return };
@@ -390,10 +672,38 @@ impl RepoPicker {
     }
 }
 
+/// A folder's path with the separator after it, for a name to be typed.
+fn in_folder(folder: &Path) -> String {
+    let text = folder.to_string_lossy();
+    if text.is_empty() || text.ends_with(std::path::MAIN_SEPARATOR) { text.into_owned() } else { format!("{text}{}", std::path::MAIN_SEPARATOR) }
+}
+
 impl Render for RepoPicker {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let Some(open) = &self.open else { return gpui::Empty.into_any_element() };
         let theme = Theme::of(window, cx);
+        if let Some(form) = &open.form {
+            let title = match form.making {
+                Making::Clone => "Clone a repository",
+                Making::New => "New repository",
+            };
+            let body = self.form(form, open.error.as_ref(), theme, cx);
+            let panel = parts::dialog_panel(title, theme)
+                .w(pt(picker::WIDTH))
+                .key_context("Dialog")
+                .debug_selector(|| "repo-form".into())
+                .on_action(cx.listener(|this, _: &Confirm, _, cx| this.make(cx)))
+                .on_action(cx.listener(|this, _: &Cancel, window, cx| this.cancel_form(window, cx)))
+                .child(body);
+            // A click outside does not drop a clone on its way.
+            let running = form.running.is_some();
+            let outside = cx.listener(move |this, _: &MouseDownEvent, _, cx| {
+                if !running {
+                    this.close(cx);
+                }
+            });
+            return parts::over_window(panel, outside, window).into_any_element();
+        }
         // As high as the whole list needs, whatever the search leaves of it.
         let all = open.list.pinned.len() + open.list.recent.len() + 3;
         let height = look::scaled(ROW * all.max(5) as f32, cx).min(picker::list_height(window, cx));
@@ -457,7 +767,19 @@ impl Render for RepoPicker {
                     .items_center()
                     .gap_2()
                     .child(div().flex_1().min_w_0().child(self.search.clone()))
-                    .child(parts::button("add", "Add…", true, theme).on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.add(cx))).tooltip(parts::tip("Choose a folder with a Git repository"))),
+                    .child(parts::button("add", "Add…", true, theme).on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.add(cx))).tooltip(parts::tip("Choose a folder with a Git repository")))
+                    .child(
+                        parts::button("clone", "Clone…", true, theme)
+                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.open_form(Making::Clone, window, cx)))
+                            .debug_selector(|| "repo-clone".into())
+                            .tooltip(parts::tip("Clone a repository from a URL")),
+                    )
+                    .child(
+                        parts::button("new", "New…", true, theme)
+                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.open_form(Making::New, window, cx)))
+                            .debug_selector(|| "repo-new".into())
+                            .tooltip(parts::tip("Make a new, empty repository")),
+                    ),
             )
             .child(list)
             .child(footer);

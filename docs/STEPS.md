@@ -68,6 +68,7 @@ from egui cheap: no Git or layout code had to change for it.
 | `src/commit_ops.rs` | The history's right-click operations: git arguments, which ask first and their text, ref-name check (tested) | No |
 | `src/joining.rs` | Merging a branch or tag into the current branch, or rebasing that onto one: the commits on each side, the question, git's command, whether it stopped on conflicts (tested) | No |
 | `src/rebasing.rs` | Interactive rebase: the commits after one, their steps, order and new messages, git's todo list, running `rebase -i` with it and whether it stopped (tested) | No |
+| `src/cloning.rs` | Cloning (`git clone --progress`, the folder taken away again if it fails) and `git init`: the folder a URL suggests, the checks before (tested) | No |
 | `src/compare.rs` | Comparing two commits (all that differs, older first) or a branch with the current one (what it has, against where they parted): the files, the commits on each side, the title and the line about it (tested) | No |
 | `src/watch.rs` | Watches `.git` (notify): which changed paths mean history or status, waiting for quiet (tested) | No |
 | `src/instance.rs` | Single instance: hands a later launch's repository to the running copy over a localhost socket (tested) | No |
@@ -89,7 +90,7 @@ from egui cheap: no Git or layout code had to change for it.
 | `src/rebase_view.rs` | The interactive rebase window: the commits, their steps and order, the selected one's message | Yes |
 | `src/branch_picker.rs` | The branch window (Ctrl+B) | Yes |
 | `src/branch_picker/change.rs` | Its right-click menu, and the dialogs to make, rename and delete a branch | Yes |
-| `src/repo_picker.rs` | The repository window (Ctrl+O), folder picker | Yes |
+| `src/repo_picker.rs` | The repository window (Ctrl+O), folder picker, the forms to clone and to make a repository | Yes |
 | `src/picker.rs` | What those two share: rows, list height, footer | Yes |
 | `src/remote_view.rs` | Fetch, pull and push in the toolbar: progress, Cancel, last result; the question before a force push | Yes |
 | `src/remote_view/choose.rs` | The dialog that asks where to push | Yes |
@@ -2168,6 +2169,32 @@ UI work (steps 23–25) is closed for now.
       the commit menu's three entries, Esc, the branch window's entry, Swap
       and Close.
     - Binary on Windows 10,076,672 → 10,128,896 bytes (+52,224); tests 352.
+      Tried by hand on Windows.
+59. ✅ **Clone and init** (a request).
+    - The repository window has **Clone…** and **New…** beside Add…. Each
+      shows a form in place of the list; Back or Esc goes back to it.
+    - Clone: the URL (https, ssh, or a folder), and the folder it goes into.
+      The folder starts beside the repository open (or in the home folder)
+      and follows the URL's name ("dogit" for `…/dogit.git` or
+      `git@host:a/dogit`) until it is changed by hand; Choose… picks the
+      folder with the system's dialog, and Tab goes between the two fields.
+      It has to be new or empty, which is said as it is typed. `git clone
+      --progress` runs with git's progress line and percent under the
+      fields; Stop (or Esc) kills git, and a folder the clone made is taken
+      away again when it fails or is stopped. Closing the window stops it
+      too; a click outside does not close it while it runs. Then the new
+      repository opens and goes into Recent.
+    - New: the folder, with the cursor after the folder beside the one
+      open, so only the name is typed. Its folders are made, `git init`
+      runs (the user's `init.defaultBranch` applies), and it opens; a folder
+      that is a repository already is opened as it is.
+    - `cloning.rs` is UI-free and uses `remote::run_streaming`, as fetch
+      does, so credential helpers apply and nothing waits for a terminal.
+    - Tests: names from URLs, the checks, a clone from a folder with its
+      progress, a failed clone that leaves nothing, init and a second init;
+      in the window, a clone refused for a folder that is not empty and
+      then made, and a new repository after Esc went back to the list.
+    - Binary on Windows 10,128,896 → 10,171,904 bytes (+43,008); tests 358.
       Tried by hand on Windows.
 
 Check timings on any repo with (`DOGIT_TEST_FILE` adds one file's

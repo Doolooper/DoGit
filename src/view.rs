@@ -4830,6 +4830,61 @@ mod tests {
         assert_eq!(selected(view, cx), Some(0));
     }
 
+    /// The folder of the repository in the window.
+    fn opened_path(view: &Entity<DoGit>, cx: &mut VisualTestContext) -> Option<PathBuf> {
+        view.read_with(cx, |view, _| match &view.state {
+            State::Ready(loaded) => Some(loaded.repo.path.clone()),
+            _ => None,
+        })
+    }
+
+    #[gpui::test]
+    fn clones_a_repository_and_opens_it(cx: &mut TestAppContext) {
+        let (_tmp, dir, file) = known();
+        let (view, picker, cx) = &mut open_repos(Some(&dir.join("one")), &file, cx);
+        let error = |cx: &mut VisualTestContext| picker.read_with(cx, |p, _| p.error().map(str::to_owned));
+        press_on("repo-clone", MouseButton::Left, cx);
+        // The folder follows the URL: beside the repository open, by the URL's name.
+        cx.simulate_input(&dir.join("two").to_string_lossy());
+        cx.run_until_parked();
+        keys(cx, "enter");
+        assert_eq!(error(cx), Some(format!("{} is not empty.", dir.join("two").display())));
+        assert!(picker.read_with(cx, |p, _| p.is_open()));
+        // Another name, typed in the folder field.
+        keys(cx, "tab");
+        keys(cx, "backspace backspace backspace");
+        cx.simulate_input("copy");
+        cx.run_until_parked();
+        assert_eq!(error(cx), None);
+        keys(cx, "enter");
+        cx.run_until_parked();
+        assert!(!picker.read_with(cx, |p, _| p.is_open()));
+        assert_eq!(opened(view, cx), "two");
+        assert!(opened_path(view, cx).is_some_and(|path| crate::repos::same_path(&path, &dir.join("copy"))));
+        assert_eq!(git(&dir.join("copy"), &["remote", "get-url", "origin"]).trim(), dir.join("two").to_string_lossy());
+    }
+
+    #[gpui::test]
+    fn makes_a_new_repository_and_goes_back_with_escape(cx: &mut TestAppContext) {
+        let (_tmp, dir, file) = known();
+        let (view, picker, cx) = &mut open_repos(Some(&dir.join("one")), &file, cx);
+        // Esc goes back to the list, and closes it after.
+        press_on("repo-new", MouseButton::Left, cx);
+        assert!(cx.debug_bounds("repo-form").is_some());
+        keys(cx, "escape");
+        assert!(cx.debug_bounds("repo-form").is_none());
+        assert!(picker.read_with(cx, |p, _| p.is_open()));
+        // The name is typed after the folder that is there.
+        press_on("repo-new", MouseButton::Left, cx);
+        cx.simulate_input("fresh");
+        keys(cx, "enter");
+        cx.run_until_parked();
+        assert!(!picker.read_with(cx, |p, _| p.is_open()));
+        assert!(dir.join("fresh").join(".git").is_dir());
+        assert!(opened_path(view, cx).is_some_and(|path| crate::repos::same_path(&path, &dir.join("fresh"))));
+        assert!(names(&RepoList::with_file(file).recent).contains(&"fresh".to_string()));
+    }
+
     #[gpui::test]
     fn pins_and_removes_with_the_keyboard(cx: &mut TestAppContext) {
         let (_tmp, dir, file) = known();

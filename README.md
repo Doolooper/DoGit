@@ -112,6 +112,8 @@ as they do on the command line.
   that the current one has not (`git diff main...topic`); Swap turns it
   round, Esc goes back.
 - **Repositories**: a repository window with pinned and recent repositories.
+  Clone… clones one from a URL into a new folder, with git's progress and
+  Stop; New… makes a new, empty repository (`git init`). Either opens it.
 - **Remotes**: fetch, pull and push (or publish a new branch) with progress
   and Cancel. The arrow beside Push asks for the remote and the branch there.
   When a push is refused because commits were amended, rebased or
