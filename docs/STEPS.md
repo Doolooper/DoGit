@@ -219,7 +219,7 @@ UI work (steps 23–25) is closed for now.
 
    Left for later:
    - Search and filter in the history: summary, author and hash are step
-     28; by path is in item "More search" in LATER.md.
+     28; by path is step 43's `path:`.
    - Settings: the remote-badge choice (Important / All, UI.md section 7),
      font size and the "Current branch only" default. The settings menu
      (gear at the right of the toolbar) exists since step 10; settings go
@@ -705,9 +705,10 @@ UI work (steps 23–25) is closed for now.
     leaves the repository unchanged when closed. The dialogs and running the
     operations from the menu were not driven by hand: the background test
     tool cannot right-click into egui's menus.
-    Left for later: annotated tags (a message field); a keyboard way to
-    open the menu; conflicts after a cherry-pick or revert (LATER.md,
-    Conflicts); copy short hash; delete or move a branch from the menu.
+    Left for later: annotated tags (a message field; done in step 46); a
+    keyboard way to open the menu; conflicts after a cherry-pick or revert
+    (done in step 19); copy short hash; delete or move a branch from the
+    menu (delete done in step 33).
     CI then failed on Windows only: Git for Windows writes files back with
     CRLF (`core.autocrlf`), and the test compared bytes. The throwaway test
     repositories (`temp_repo`) now set `core.autocrlf false`.
@@ -754,8 +755,9 @@ UI work (steps 23–25) is closed for now.
     Pop restored the change; Drop asked and dropped; a `git stash` in a
     terminal appeared within two seconds. ⌘3 and the arrow keys were not
     pressed (the test tool cannot send ⌘ keys in the background).
-    Left for later: a Stash button in the Changes mode; Apply with
-    `--index` (restore what was staged); "New branch from stash"; keyboard
+    Left for later: a Stash button in the Changes mode (done in step 39);
+    Apply with `--index` (restore what was staged; done in step 51); "New
+    branch from stash" (done in step 48); keyboard
     for the stash's files; noticing a drop of an older stash made in a
     terminal (it changes only `logs/refs/stash`, which is not watched) until
     the mode is opened again.
@@ -810,7 +812,8 @@ UI work (steps 23–25) is closed for now.
     HEAD and the files. The first try kept git's "# Conflicts:" comment
     lines in the merge message; `--cleanup=strip` fixed that.
     Not tried by hand: a rebase, Open in editor, and a merge tool.
-    Left for later: Skip for a rebase or cherry-pick step; editing the
+    Left for later: Skip for a rebase or cherry-pick step (done in step
+    47); editing the
     message before Continue; keyboard for the conflicts list; telling the
     user about conflicts from History (only the Changes button's color
     does now).
@@ -853,8 +856,8 @@ UI work (steps 23–25) is closed for now.
     So both views were opened with a throwaway test build, which was not
     kept. Not tried by hand: the menus themselves, Esc, and clicking the
     blame column.
-    Left for later: blame of the working copy (Changes); history of a
-    folder; keyboard for the blame; showing only the followed file's
+    Left for later: blame of the working copy (Changes; done in step 49);
+    history of a folder (done in step 51); keyboard for the blame; showing only the followed file's
     changes in a commit's files.
 
 21. ✅ **Error log** (from LATER.md).
@@ -982,7 +985,8 @@ UI work (steps 23–25) is closed for now.
     theme default picked from the settings menu (applied at once, written
     to the file). Not tried: full screen, zoom other than 1.0, Windows and
     Linux (where only the accent applies).
-    Left for later (in LATER.md): our own title bar on Windows and Linux,
+    Left for later (in LATER.md): our own title bar on Windows (done in
+    step 41) and Linux,
     theme colours in `config.toml`, following macOS's double-click
     setting.
 24. ✅ **Fonts and theme presets** (from LATER.md's custom theming; the
@@ -1255,9 +1259,9 @@ UI work (steps 23–25) is closed for now.
     matches, a hash, a parent link out of the search, with "Current branch
     only", in a file's history, and on the generated repository. Not
     checked: Windows and Linux, the light themes.
-    Left for later: the rest of search (full messages, code changes, in a
-    diff or blame) is in LATER.md; highlighting the branch or tag badge
-    that matched.
+    Left for later: the rest of search (done since: full messages in step
+    36, a diff or blame in step 35, code changes in steps 44 and 50);
+    highlighting the branch or tag badge that matched.
     Since then: "Current branch only" has a shortcut, Cmd+Shift+B
     (`current_branch` in `[keys]`). In a config file from before, a key of
     the user's own that is the same keeps its action, and F1 says so
@@ -1556,7 +1560,8 @@ UI work (steps 23–25) is closed for now.
     - Tried against bare repositories in the tests only, not a server.
       Looked at in drawn pictures, light and dark; not tried by hand in the
       app, or on Windows and Linux.
-    - Left for later: push tags, push a branch that is not checked out.
+    - Left for later: push tags, push a branch that is not checked out
+      (both done in step 51).
 
 39. ✅ **A Stash button in Changes** (from LATER.md).
     - "Stash…" at the end of the Commit row asks what the Stashes mode asks:
