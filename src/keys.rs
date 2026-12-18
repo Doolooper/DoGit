@@ -13,7 +13,7 @@ actions!(
     [
         Open, Reload, Quit, SwitchBranch, ShowHistory, ShowChanges, ShowStashes, Search, Find, CurrentBranch, CloseSearch, NextMatch, PreviousMatch, Up, Down,
         PageUp, PageDown, First, Last, ExtendUp, ExtendDown, NextList, Expand, Collapse, ToggleStaged, StageAll, UnstageAll, DiscardChanges, Commit, Amend, StashChanges, Confirm, Cancel, ShowInHistory,
-        TogglePin, RemoveRepo, NewBranch, RenameBranch, DeleteBranch, Fetch, Pull, Push, PushTo, OpenSettings, ShowShortcuts, ZoomIn, ZoomOut, ZoomReset, IgnoreWhitespace, WholeFile, SideBySide
+        TogglePin, RemoveRepo, NewBranch, RenameBranch, DeleteBranch, Fetch, Pull, Push, PushTo, OpenSettings, ShowShortcuts, ZoomIn, ZoomOut, ZoomReset, IgnoreWhitespace, WholeFile, SideBySide, UndoHistory
     ]
 );
 
@@ -40,6 +40,7 @@ fn meaning(action: Action) -> (Box<dyn gpui::Action>, &'static str) {
         Action::Changes => (Box::new(ShowChanges), MAIN),
         Action::Stashes => (Box::new(ShowStashes), MAIN),
         Action::Reload => (Box::new(Reload), MAIN),
+        Action::Reflog => (Box::new(UndoHistory), MAIN),
         Action::Fetch => (Box::new(Fetch), MAIN),
         Action::Pull => (Box::new(Pull), MAIN),
         Action::Push => (Box::new(Push), MAIN),
@@ -188,6 +189,7 @@ pub fn apply(entries: &[(String, Vec<String>)], cx: &mut App) -> Vec<String> {
     }
     keys.extend(crate::field::bindings(cx));
     keys.extend(crate::rebase_view::bindings(cx));
+    keys.extend(crate::reflog_view::bindings(cx));
     // In a picker these move in the list, until there is text for them to
     // move in. After the field's own, for the same reason.
     keys.extend([
@@ -224,6 +226,7 @@ fn menus() -> [Menu; 3] {
             MenuItem::action("Push To…", PushTo),
             MenuItem::separator(),
             MenuItem::action("Stash Changes…", StashChanges),
+            MenuItem::action("Undo History…", UndoHistory),
             MenuItem::separator(),
             MenuItem::action("Reload", Reload),
         ]),

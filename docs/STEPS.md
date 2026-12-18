@@ -67,6 +67,7 @@ from egui cheap: no Git or layout code had to change for it.
 | `src/stash.rs` | Stash list from the `refs/stash` reflog, a stash's files, `git stash push/apply/pop/drop/branch`, whether a stash has a staged part (tested) | No |
 | `src/commit_ops.rs` | The history's right-click operations: git arguments, which ask first and their text, ref-name check (tested) | No |
 | `src/joining.rs` | Merging a branch or tag into the current branch, or rebasing that onto one: the commits on each side, the question, git's command, whether it stopped on conflicts (tested) | No |
+| `src/reflog.rs` | Where HEAD has been (its reflog, newest first), going back to one of those commits with `reset --keep`, and a branch at one (tested) | No |
 | `src/rebasing.rs` | Interactive rebase: the commits after one, their steps, order and new messages, git's todo list, running `rebase -i` with it and whether it stopped (tested) | No |
 | `src/cloning.rs` | Cloning (`git clone --progress`, the folder taken away again if it fails) and `git init`: the folder a URL suggests, the checks before (tested) | No |
 | `src/compare.rs` | Comparing two commits (all that differs, older first) or a branch with the current one (what it has, against where they parted): the files, the commits on each side, the title and the line about it (tested) | No |
@@ -87,6 +88,7 @@ from egui cheap: no Git or layout code had to change for it.
 | `src/find_bar.rs` | The bar that finds text in a diff or blame, its marks and icon | Yes |
 | `src/blame_view.rs` | The lines of a blame, in the same panel, and the line picked with the keys | Yes |
 | `src/log_view.rs` | The Show log window: the error log's entries, Copy, Open log folder | Yes |
+| `src/reflog_view.rs` | The undo history window: where HEAD has been, to show, go back to, or branch from | Yes |
 | `src/rebase_view.rs` | The interactive rebase window: the commits, their steps and order, the selected one's message | Yes |
 | `src/branch_picker.rs` | The branch window (Ctrl+B) | Yes |
 | `src/branch_picker/change.rs` | Its right-click menu, and the dialogs to make, rename and delete a branch | Yes |
@@ -2218,6 +2220,33 @@ UI work (steps 23–25) is closed for now.
       of a line; in the window, removed and added lines on one row, picking
       on the right side, and the key back to one column.
     - Binary on Windows 10,171,904 → 10,186,240 bytes (+14,336); tests 360.
+      Tried by hand on Windows.
+61. ✅ **Undo history: where HEAD has been** (from the list of what a Git
+    GUI usually has; the safety net for resets, rebases and amends).
+    - `reflog.rs` reads HEAD's reflog with gix, newest first, at most 500
+      entries: what moved HEAD ("commit", "reset", "rebase (finish)",
+      "checkout"), the rest of git's message, and the summary of the
+      commit it went to (or that git has dropped it).
+    - Going back is `git reset --keep`: the checked-out branch (or HEAD)
+      moves to that commit and uncommitted changes stay; git refuses where
+      one would be lost. A commit no branch has can be kept with a new
+      branch there (`git branch`), not checked out.
+    - The window (`reflog_view.rs`): a list with what, the commit, its
+      summary, "HEAD is here" or "on no branch", and when. Enter shows the
+      commit in the history when it is there; R asks before going back
+      (what moves, and to where), B asks for the branch's name, with the
+      name checked as it is typed. Esc steps back from a question, then
+      closes. Changes is held while it resets, as for a rebase.
+    - Opened from a toolbar button (the revert arrow), ⇧⌘H / Ctrl+Shift+H
+      (`undo_history`) and the Repository menu. The narrowest window is 60
+      pixels wider (820 before the window buttons) so the toolbar still
+      fits at zoom 1.5 with a long branch name.
+    - Tests: git's messages split; the reflog after a reset read, going
+      back with a staged change kept, refused when a change would be
+      lost, a branch at a lost commit; in the window, keeping a lost
+      commit on a branch, going back to it (Esc leaving the question),
+      and showing a commit.
+    - Binary on Windows 10,186,240 → 10,258,944 bytes (+72,704); tests 363.
       Tried by hand on Windows.
 
 Check timings on any repo with (`DOGIT_TEST_FILE` adds one file's

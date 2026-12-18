@@ -27,9 +27,11 @@ pub fn buttons_at(height: f32) -> (f32, f32) {
     (LEFT, ((height - BUTTON) / 2.0).max(1.0))
 }
 
-/// The narrowest window: the toolbar fits in 760 pixels up to zoom 1.5, and the window buttons come on top.
+/// The narrowest window: the toolbar fits in this up to zoom 1.5, and the window buttons come on top.
+const TOOLBAR: f32 = 820.0;
+
 pub fn min_window_width() -> f32 {
-    760.0 + buttons_width()
+    TOOLBAR + buttons_width()
 }
 
 /// What the window buttons take of the toolbar, beside what it has anyway.
@@ -63,7 +65,7 @@ mod tests {
 
     #[test]
     fn the_narrowest_window_has_room_for_the_window_buttons() {
-        let room = min_window_width() - 760.0;
+        let room = min_window_width() - TOOLBAR;
         if cfg!(target_os = "macos") {
             assert!(room >= BUTTONS_WIDTH);
         } else if cfg!(windows) {

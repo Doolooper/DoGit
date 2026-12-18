@@ -11,6 +11,7 @@ pub enum Action {
     Changes,
     Stashes,
     Reload,
+    Reflog,
     Fetch,
     Pull,
     Push,
@@ -67,6 +68,7 @@ const TABLE: &[Info] = &[
     Info { action: Action::Changes, name: "changes", description: "Changes", scope: Scope::Everywhere, keys: &["Cmd+2"] },
     Info { action: Action::Stashes, name: "stashes", description: "Stashes", scope: Scope::Everywhere, keys: &["Cmd+3"] },
     Info { action: Action::Reload, name: "reload", description: "Reload", scope: Scope::Everywhere, keys: &["F5", "Cmd+R"] },
+    Info { action: Action::Reflog, name: "undo_history", description: "Undo history: where HEAD has been (reflog)", scope: Scope::Everywhere, keys: &["Cmd+Shift+H"] },
     Info { action: Action::Fetch, name: "fetch", description: "Fetch", scope: Scope::Everywhere, keys: &["Cmd+Shift+F"] },
     Info { action: Action::Pull, name: "pull", description: "Pull", scope: Scope::Everywhere, keys: &["Cmd+Shift+L"] },
     Info { action: Action::Push, name: "push", description: "Push (or Publish)", scope: Scope::Everywhere, keys: &["Cmd+Shift+P"] },
@@ -93,13 +95,14 @@ const TABLE: &[Info] = &[
 ];
 
 impl Action {
-    pub const ALL: [Action; 29] = [
+    pub const ALL: [Action; 30] = [
         Action::OpenRepo,
         Action::SwitchBranch,
         Action::History,
         Action::Changes,
         Action::Stashes,
         Action::Reload,
+        Action::Reflog,
         Action::Fetch,
         Action::Pull,
         Action::Push,

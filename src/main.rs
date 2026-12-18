@@ -54,6 +54,8 @@ mod picker;
 mod presets;
 mod rebase_view;
 mod rebasing;
+mod reflog;
+mod reflog_view;
 mod push_to;
 mod remote;
 mod remote_view;

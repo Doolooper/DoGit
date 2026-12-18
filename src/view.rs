@@ -49,6 +49,7 @@ use crate::suggest::{self, Sources, Suggestion};
 use crate::settings::{self, Settings, SettingsEvent};
 use crate::log_view::LogView;
 use crate::rebase_view::{RebaseEvent, RebaseView};
+use crate::reflog_view::{ReflogEvent, ReflogView};
 use crate::shortcut_list::{Closed, ShortcutList};
 use crate::shortcuts::{self, Action};
 use crate::stashes::Stashes;
@@ -261,6 +262,7 @@ pub struct DoGit {
     shortcuts: Entity<ShortcutList>,
     log: Entity<LogView>,
     rebase: Entity<RebaseView>,
+    reflog: Entity<ReflogView>,
     closing: Entity<Closing>,
     /// The icon in the menu bar or tray, where there is one.
     tray: Option<Tray>,
@@ -431,6 +433,18 @@ impl DoGit {
             }
         })
         .detach();
+        let reflog = cx.new(ReflogView::new);
+        cx.subscribe_in(&reflog, window, |this, _, event: &ReflogEvent, window, cx| match event {
+            ReflogEvent::Closed => this.picker_closed(window, cx),
+            ReflogEvent::Show(id) => this.show_commit(*id, None, window, cx),
+            ReflogEvent::Moved => {
+                this.to_head = true;
+                this.close_file_history(cx);
+                this.reload_history(cx);
+            }
+            ReflogEvent::Branched => this.reload_history(cx),
+        })
+        .detach();
         let settings = cx.new(|cx| Settings::new(config, cx));
         cx.subscribe_in(&settings, window, |this, _, event: &SettingsEvent, window, cx| match event {
             SettingsEvent::Closed => this.picker_closed(window, cx),
@@ -492,6 +506,7 @@ impl DoGit {
             shortcuts,
             log,
             rebase,
+            reflog,
             closing,
             tray: None,
             serving: Task::ready(()),
@@ -1166,6 +1181,16 @@ impl DoGit {
         self.shortcuts.update(cx, ShortcutList::close);
         self.log.update(cx, LogView::close);
         self.rebase.update(cx, RebaseView::close);
+        self.reflog.update(cx, ReflogView::close);
+    }
+
+    fn open_reflog(&mut self, _: &UndoHistory, window: &mut Window, cx: &mut Context<Self>) {
+        let State::Ready(loaded) = &self.state else { return };
+        let repo = Arc::clone(&loaded.repo);
+        self.close_open(cx);
+        self.close_pickers(cx);
+        let changes = self.changes.clone();
+        self.reflog.update(cx, |reflog, cx| reflog.open(repo, changes, window, cx));
     }
 
     fn show_log(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1223,7 +1248,7 @@ impl DoGit {
     /// Take the keyboard back, unless the other window opened in its place.
     fn picker_closed(&self, window: &mut Window, cx: &mut Context<Self>) {
         let open = self.branch_picker.read(cx).is_open() || self.repo_picker.read(cx).is_open() || self.file_menu.read(cx).is_open();
-        if !open && !self.commit_menu.read(cx).is_open() && !self.settings.read(cx).is_open() && !self.shortcuts.read(cx).is_open() && !self.log.read(cx).is_open() && !self.rebase.read(cx).is_open() {
+        if !open && !self.commit_menu.read(cx).is_open() && !self.settings.read(cx).is_open() && !self.shortcuts.read(cx).is_open() && !self.log.read(cx).is_open() && !self.rebase.read(cx).is_open() && !self.reflog.read(cx).is_open() {
             self.focus_mode(window, cx);
         }
     }
@@ -1886,6 +1911,14 @@ impl DoGit {
                     .occlude()
                     .debug_selector(|| "search".into())
                     .tooltip(parts::tip(keys::tip("Search the history", Action::Search, cx))),
+            )
+            .child(
+                parts::button("undo-history", "", true, theme)
+                    .icon(icons::REVERT)
+                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.open_reflog(&UndoHistory, window, cx)))
+                    .occlude()
+                    .debug_selector(|| "undo-history".into())
+                    .tooltip(parts::tip(keys::tip("Undo history: go back to where HEAD was (reflog)", Action::Reflog, cx))),
             )
             .child(
                 parts::button("reload", "", true, theme)
@@ -2590,6 +2623,7 @@ impl Render for DoGit {
             .on_action(cx.listener(|this, _: &IgnoreWhitespace, _, cx| this.toggle_whitespace(cx)))
             .on_action(cx.listener(|this, _: &WholeFile, _, cx| this.toggle_whole_file(cx)))
             .on_action(cx.listener(|this, _: &SideBySide, _, cx| this.toggle_side_by_side(cx)))
+            .on_action(cx.listener(Self::open_reflog))
             .on_action(cx.listener(Self::close_search))
             .on_action(cx.listener(|this, _: &SwitchBranch, window, cx| this.open_branches(None, window, cx)))
             .on_action(cx.listener(|this, _: &ShowHistory, window, cx| this.show_mode(Mode::History, window, cx)))
@@ -2637,6 +2671,7 @@ impl Render for DoGit {
             .child(self.shortcuts.clone())
             .child(self.log.clone())
             .child(self.rebase.clone())
+            .child(self.reflog.clone())
             // Over the others, which stay open.
             .child(self.closing.clone())
     }
@@ -4616,6 +4651,47 @@ mod tests {
     }
 
     #[gpui::test]
+    fn the_undo_history_keeps_and_brings_back_lost_commits(cx: &mut TestAppContext) {
+        let (_tmp, repo) = four_after_base();
+        let four = git(&repo, &["rev-parse", "HEAD"]).trim().to_string();
+        git(&repo, &["reset", "-q", "--hard", "HEAD~2"]);
+        let (view, cx) = &mut open(&repo, cx);
+        let reflog = view.read_with(cx, |view, _| view.reflog.clone());
+        let shown = |cx: &mut VisualTestContext| reflog.read_with(cx, |r, _| r.shown());
+        press_on("undo-history", MouseButton::Left, cx);
+        cx.run_until_parked();
+        assert_eq!(shown(cx)[..3], ["[reset two]", "commit four", "commit three"]);
+        // "four" is on no branch: it is not in the history to show.
+        keys(cx, "down enter");
+        assert!(reflog.read_with(cx, |r, _| r.is_open()));
+        // Keep it on a new branch.
+        keys(cx, "b");
+        cx.simulate_input("saved");
+        keys(cx, "enter");
+        cx.run_until_parked();
+        assert!(!reflog.read_with(cx, |r, _| r.is_open()));
+        assert_eq!(git(&repo, &["rev-parse", "saved"]).trim(), four);
+        // Go back to it: Esc leaves the question, R asks again, Enter goes.
+        keys(cx, &cmd("shift-h"));
+        cx.run_until_parked();
+        keys(cx, "down r");
+        assert!(cx.debug_bounds("reflog-status").is_some());
+        keys(cx, "escape");
+        assert!(reflog.read_with(cx, |r, _| r.is_open()));
+        keys(cx, "r enter");
+        cx.run_until_parked();
+        assert_eq!(git(&repo, &["rev-parse", "main"]).trim(), four);
+        assert_eq!(selected_message(view, cx), "four");
+        // Enter shows a commit that is in the history.
+        keys(cx, &cmd("shift-h"));
+        cx.run_until_parked();
+        assert_eq!(shown(cx)[..2], ["[reset four]", "reset two"]);
+        keys(cx, "down enter");
+        assert!(!reflog.read_with(cx, |r, _| r.is_open()));
+        assert_eq!(selected_message(view, cx), "two");
+    }
+
+    #[gpui::test]
     fn an_interactive_rebase_that_stops_opens_changes(cx: &mut TestAppContext) {
         let (_tmp, repo) = temp_repo();
         for text in ["base", "a", "b"] {
@@ -6145,7 +6221,7 @@ mod tests {
             cx.simulate_resize(size(width, px(400.0)));
             cx.run_until_parked();
             let mut right = px(0.0);
-            for id in ["repository", "branch", "fetch", "pull", "push", "push-to", "head-only", "history-mode", "changes-mode", "stashes-mode", "search", "reload", "settings"] {
+            for id in ["repository", "branch", "fetch", "pull", "push", "push-to", "head-only", "history-mode", "changes-mode", "stashes-mode", "search", "undo-history", "reload", "settings"] {
                 let bounds = cx.debug_bounds(id).unwrap();
                 assert!(bounds.left() >= right && bounds.size.width > px(16.0), "zoom {zoom}, {id}: {bounds:?} after {right:?}");
                 right = bounds.right();
@@ -6780,7 +6856,7 @@ mod tests {
         // By the window buttons, and on the number of commits.
         assert!(press(point(px(5.0), px(5.0)), cx));
         assert!(press(point(px(640.0), px(19.0)), cx));
-        for id in ["repository", "branch", "fetch", "pull", "push", "push-to", "head-only", "history-mode", "changes-mode", "stashes-mode", "search", "reload", "settings"] {
+        for id in ["repository", "branch", "fetch", "pull", "push", "push-to", "head-only", "history-mode", "changes-mode", "stashes-mode", "search", "undo-history", "reload", "settings"] {
             let at = cx.debug_bounds(id).unwrap_or_else(|| panic!("no {id}")).center();
             assert!(!press(at, cx), "{id}");
             keys(cx, "escape");

@@ -109,6 +109,12 @@ as they do on the command line.
   or drop (D) each one, move them with Alt+↑ and Alt+↓, and change the
   selected one's message below the list. When it stops on conflicts,
   Changes opens with them, to resolve and Continue.
+- **Undo history**: the toolbar's undo arrow (⇧⌘H / Ctrl+Shift+H, or
+  Repository → Undo History…) lists where HEAD has been, newest first
+  (`git reflog`): commits, resets, rebases, amends, checkouts. Go back to
+  one (R, `git reset --keep`, which keeps uncommitted changes), keep one
+  that no branch has on a new branch (B), or show it in the history
+  (Enter).
 - **Compare**: right-click a commit and pick "Compare with the current
   commit", or "Choose for comparing" and then "Compare with the chosen
   commit" on another, to see the files and diffs between the two. In the
@@ -259,6 +265,7 @@ Control key.
 | Switch branch | ⌘B | Ctrl+B |
 | History / Changes / Stashes | ⌘1 / ⌘2 / ⌘3 | Ctrl+1 / Ctrl+2 / Ctrl+3 |
 | Reload | F5, ⌘R | F5, Ctrl+R |
+| Undo history (where HEAD has been) | ⇧⌘H | Ctrl+Shift+H |
 | Fetch / Pull / Push | ⇧⌘F / ⇧⌘L / ⇧⌘P | Ctrl+Shift+F / L / P |
 | Choose where to push | ⌥⌘P | Ctrl+Alt+P |
 | Stage or unstage the selected file, folder or lines | Space | Space |
