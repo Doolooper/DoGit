@@ -29,9 +29,10 @@ as they do on the command line.
   commit you found. "Full messages" looks in the whole commit messages, not
   only their first line. Filters go among the words: `author:` (name or
   email), `after:` and `before:` (`2024`, `2024-03` or `2024-03-15`) and
-  `path:` (a file or folder), and `code:` for commits that add or remove a
-  text in their changes, as `git log -S` (shown as they are found); quote a
-  value with spaces. "Match case" finds only what is typed in its case;
+  `path:` (a file or folder), `code:` for commits that add or remove a
+  text in their changes, as `git log -S`, and `regex:` for those that add
+  or remove a line a regular expression matches, as `git log -G` (both
+  shown as they are found); quote a value with spaces. "Match case" finds only what is typed in its case;
   with "Only matches" off, the whole history stays and the others are
   dimmed, and Enter goes from match to match. A list under the box offers
   the filters, then authors, files and dates: Tab or a click takes one.

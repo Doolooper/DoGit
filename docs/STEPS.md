@@ -59,8 +59,8 @@ from egui cheap: no Git or layout code had to change for it.
 | `src/file_history.rs` | One file's commits across renames and copies, a name at a time and newer names first, and its blame (`git blame --porcelain`) in a commit or the working copy, parsed (tested) | No |
 | `src/find.rs` | Where a text is in the lines of a diff or blame (match case, whole words), and the match after a place (tested) | No |
 | `src/search.rs` | History search: words of a query matched in summary, author, hash start and ref names, ignoring case, and in whole messages if asked, with the offsets to highlight; the filters narrow the commits first (tested) | No |
-| `src/filters.rs` | The search's filters (`author:`, `after:`, `before:`, `path:`): the text split into words and filters, quotes kept together, dates, and the commits a path's log lists (tested) | No |
-| `src/pickaxe.rs` | Commits that add or remove a text, as `git log -S` finds them (ignoring case), with `gix` on all cores, newest first and in parts (tested) | No |
+| `src/filters.rs` | The search's filters (`author:`, `after:`, `before:`, `path:`, `code:`, `regex:`): the text split into words and filters, quotes kept together, dates, and the commits a path's log lists (tested) | No |
+| `src/pickaxe.rs` | Commits that add or remove a text, as `git log -S` finds them, or a line a regular expression matches, as `git log -G` (ignoring case unless asked), with `gix` on all cores, newest first and in parts (tested) | No |
 | `src/suggest.rs` | What the search box offers while typing: the filters, then authors, files and folders, or dates for the one being typed (tested) | No |
 | `src/conflicts.rs` | A merge, cherry-pick, revert or rebase in progress (gix), conflict kinds, take a side, mark resolved, continue, abort, merge tool (tested) | No |
 | `src/stash.rs` | Stash list from the `refs/stash` reflog, a stash's files, `git stash push/apply/pop/drop/branch` (tested) | No |
@@ -1880,6 +1880,39 @@ UI work (steps 23–25) is closed for now.
       bar, an untracked file, Blame from the menu, and a click going to
       the commit.
     - Binary on Windows 9,830,912 → 9,845,760 bytes (+14,848); tests 312.
+      Tried by hand on Windows.
+
+50. ✅ **A regular expression in the changes** (the last of "More search"
+    in LATER.md). `regex:<pattern>` among the words: commits that add or
+    remove a line the regular expression matches, as `git log -G`.
+    - `pickaxe.rs` does it beside `code:`, on all cores, newest first and
+      shown as found: a file pair counts when a line its diff (histogram)
+      adds or removes matches. A file that matches nowhere, before or
+      after, needs no diff, which is most of them. Merges, renames and
+      files over 20 MB as for `code:`; binary files are not looked in, as
+      git does not.
+    - The pattern is the `regex` crate's: in any case unless "Match case",
+      `^` and `$` at each line's ends. One that is not a regular
+      expression yet is left out, as a date being typed is, and the list
+      under the box says what is wrong ("Not a regular expression yet:
+      unclosed group"). Several `code:` and `regex:` are either one.
+    - `regex` was in the binary already through GPUI, with all its default
+      features, so it costs only our use of it.
+    - Measured on Windows, Katimavik's HEAD (78,808 commits),
+      `pickaxe_real_repo` with `DOGIT_TEST_REGEX=1`:
+
+      | | First match | All | Commits |
+      |---|---|---|---|
+      | `git log -i -E -G 'ShardMan.ger'` | | 7 min 20 s | 178 |
+      | `regex:ShardMan.ger` | 0.21 s | 25.1 s | 178, the same |
+      | `code:ShardManager`, the same run | 0.23 s | 23.6 s | 103 |
+
+    - Tests: the same commits as `git log -E -G` for five patterns, in
+      either case, in the history of step 44's test (a changed line with
+      the same count is found, a binary file and a move are not); parsing,
+      the suggestion and its error, the search with other filters; in the
+      window, a `regex:` search.
+    - Binary on Windows 9,845,760 → 9,853,952 bytes (+8,192); tests 312.
       Tried by hand on Windows.
 
 Check timings on any repo with (`DOGIT_TEST_FILE` adds one file's

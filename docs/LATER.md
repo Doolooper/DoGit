@@ -6,7 +6,7 @@ step) and remove it here. Smaller leftovers of finished steps stay in each
 step's "Still to do" / "Left for later" list in STEPS.md; the ones worth
 doing soon are also here.
 
-Suggested next: more search (item 2). Before a release, try the
+Suggested next: packaging (item 1). Before a release, try the
 app by hand on Windows and Linux.
 
 ## Recommended
@@ -16,7 +16,7 @@ app by hand on Windows and Linux.
 The Windows installer is step 27; what is left of it is in that step's
 "Left for later".
 
-- macOS: Homebrew is item 3. A real `DoGit.app` (Info.plist, an `.icns` from the sprout icon,
+- macOS: Homebrew is item 2. A real `DoGit.app` (Info.plist, an `.icns` from the sprout icon,
   `LSUIElement` not needed: the Dock policy is set at run time), signed
   and notarized, in a DMG; a `dogit` command-line link. Start at sign-in
   would then point at the bundle.
@@ -26,22 +26,7 @@ The Windows installer is step 27; what is left of it is in that step's
   available" check. `release.yml` (step 27) builds the Windows ones on a
   version tag; macOS and Linux jobs would go beside it.
 
-### 2. More search
-
-The history search (Ctrl+F: summary, author, hash, branch and tag names)
-is step 28, finding text in a diff or blame step 35, whole messages step
-36, the filters `author:`, `after:`, `before:` and `path:` with the
-list that offers them step 43, `code:` (as `git log -S`) step 44, match
-case and dimming the rest step 45, match case and whole words in the find
-bar step 48. Not covered yet:
-
-- **A regular expression in the changes** (`git log -G`): needs a regex
-  crate; measure what it adds to the binary.
-
-Measure on the large repositories: time to the first match and to all of
-them, and memory, before and after.
-
-### 3. Homebrew for macOS
+### 2. Homebrew for macOS
 
 `brew install` for DoGit, built by `release.yml` on the same `v*` tag as
 the Windows installer (step 27).

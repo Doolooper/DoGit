@@ -21,6 +21,8 @@ async-channel = { version = "2.5", default-features = false }
 unicode-segmentation = "1"
 # Reads the pictures of the tray and window icons. GPUI has it too.
 png = "0.18"
+# `regex:` in the history search. GPUI has it too, with the same features.
+regex = "1"
 
 # Tray / menu bar icon. Windows and macOS only: on Linux it needs GTK and
 # libappindicator, so there the window closes as usual. Default features

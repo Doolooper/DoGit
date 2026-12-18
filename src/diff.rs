@@ -281,6 +281,24 @@ pub fn lines_between(old: &[u8], new: &[u8]) -> Option<Lines> {
     Some(Lines { added: diff.count_additions(), removed: diff.count_removals() })
 }
 
+/// Whether a line that the diff from `old` to `new` adds or removes is one
+/// that `wanted` takes, given without its line ending. Never for a binary
+/// or a very large file.
+pub fn changes_a_line(old: &[u8], new: &[u8], wanted: impl Fn(&[u8]) -> bool) -> bool {
+    if old.len().max(new.len()) > MAX_DIFF_BYTES || is_binary(old) || is_binary(new) || old == new {
+        return false;
+    }
+    let input = InternedInput::new(byte_lines(old), byte_lines(new));
+    let diff = Diff::compute(Algorithm::Histogram, &input);
+    let line = |token| {
+        let line: &[u8] = input.interner[token];
+        let line = line.strip_suffix(b"\n").unwrap_or(line);
+        line.strip_suffix(b"\r").unwrap_or(line)
+    };
+    let range = |range: std::ops::Range<u32>| range.start as usize..range.end as usize;
+    diff.hunks().any(|hunk| input.before[range(hunk.before)].iter().chain(&input.after[range(hunk.after)]).any(|&token| wanted(line(token))))
+}
+
 /// `diff_bytes`, highlighted as code of `path`'s language, with the changed
 /// words of its lines.
 pub fn diff_file(path: &str, old: &[u8], new: &[u8]) -> FileDiff {

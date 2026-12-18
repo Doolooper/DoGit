@@ -16,6 +16,7 @@ use gix::ObjectId;
 use crate::filters::Filters;
 use crate::fuzzy::similar;
 use crate::git::{self, CommitInfo, Messages, RepoData};
+use crate::pickaxe::Wanted;
 use crate::stop::Stop;
 
 /// Fewer hex digits than this are not looked up as a hash (git's own minimum
@@ -107,12 +108,12 @@ impl Query {
 
     /// Whether it reads commits or asks git, which is not for a frame.
     pub fn reads(&self) -> bool {
-        self.messages || !self.filters.authors.is_empty() || !self.filters.paths.is_empty() || !self.filters.code.is_empty()
+        self.messages || !self.filters.authors.is_empty() || !self.filters.paths.is_empty() || self.looks_in_changes()
     }
 
     /// Whether it looks in the changes, which takes seconds on a large history.
     pub fn looks_in_changes(&self) -> bool {
-        !self.filters.code.is_empty()
+        !self.filters.code.is_empty() || !self.filters.regex.is_empty()
     }
 
     /// Indices into `repo.commits` of the matching commits, in history order.
@@ -129,11 +130,11 @@ impl Query {
     /// As `run`; while it looks in the changes, `part` hears now and then
     /// what it found so far, and how many commits of how many it looked at.
     pub fn run_in_parts(&mut self, repo: &RepoData, rows: Option<&[usize]>, stop: &Stop, part: &(dyn Fn(&[usize], usize, usize) + Sync)) -> Vec<usize> {
-        if self.filters.code.is_empty() {
+        if !self.looks_in_changes() {
             return self.run_in_memory(repo, rows, stop);
         }
         // The rest first, as it is quick and leaves fewer to look at.
-        let mut rest = Query { filters: Filters { code: Vec::new(), ..self.filters.clone() }, ..self.clone() };
+        let mut rest = Query { filters: Filters { code: Vec::new(), regex: Vec::new(), ..self.filters.clone() }, ..self.clone() };
         let candidates = if rest.words.is_empty() && rest.filters.is_empty() {
             rows.map_or_else(|| (0..repo.commits.len()).collect(), <[usize]>::to_vec)
         } else {
@@ -141,13 +142,14 @@ impl Query {
             self.words = rest.words;
             found
         };
-        // Several texts are either one.
+        // Several texts and regular expressions are either one.
+        let texts = self.filters.code.iter().cloned().map(Wanted::Text);
+        let wanted: Vec<Wanted> = texts.chain(self.filters.regex.iter().cloned().map(Wanted::Regex)).collect();
         let mut found: Vec<usize> = Vec::new();
-        for text in &self.filters.code {
+        for (n, one) in wanted.iter().enumerate() {
             let before = found.clone();
-            let total = candidates.len() * self.filters.code.len();
-            let done = candidates.len() * self.filters.code.iter().position(|t| t == text).unwrap_or(0);
-            let more = crate::pickaxe::find(repo, &candidates, text, self.filters.case, stop, &|part_found, looked| {
+            let (total, done) = (candidates.len() * wanted.len(), candidates.len() * n);
+            let more = crate::pickaxe::find(repo, &candidates, one, self.filters.case, stop, &|part_found, looked| {
                 let mut so_far: Vec<usize> = before.iter().chain(part_found).copied().collect();
                 so_far.sort_unstable();
                 so_far.dedup();
@@ -510,8 +512,12 @@ mod tests {
         assert_eq!(found("code:o"), ["two", "one"], "the summary is what each file has");
         assert_eq!(found("code:o author:grace"), ["two"]);
         assert_eq!(found("code:o code:zzz before:2024"), ["one"], "either text");
+        assert_eq!(found("regex:^o.e$"), ["one"]);
+        assert_eq!(found("regex:^T regex:zzz"), ["three", "two"], "either one, in any case");
+        assert_eq!(found("regex:^t code:one"), ["three", "two", "one"], "or a text");
+        assert!(Query::parse("regex:(", false).is_none(), "not yet a regular expression");
         let cased = |text: &str| -> Vec<usize> { run(Query::parse_case(text, false, true).unwrap(), &data, None) };
-        assert!(cased("author:grace").is_empty() && cased("code:ONE").is_empty());
+        assert!(cased("author:grace").is_empty() && cased("code:ONE").is_empty() && cased("regex:^T").is_empty());
         assert_eq!(cased("author:Grace").len(), 2);
         // Only on the rows shown.
         assert_eq!(run(query("author:grace"), &data, Some(&[0, 1])), [1]);

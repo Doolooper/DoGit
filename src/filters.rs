@@ -1,6 +1,6 @@
-//! The filters of the history search: `author:`, `after:`, `before:` and
-//! `path:` among the words typed, and the pieces of the text they are made
-//! of, for the suggestions. UI-free.
+//! The filters of the history search: `author:`, `after:`, `before:`,
+//! `path:`, `code:` and `regex:` among the words typed, and the pieces of
+//! the text they are made of, for the suggestions. UI-free.
 //!
 //! - `author:dana`: the author's name or email has it, ignoring case.
 //! - `after:2024-03`: dated on or after the start of that day, month or
@@ -9,6 +9,9 @@
 //! - `path:src/view.rs`: changed that file, or anything in a folder.
 //! - `code:needle`: added or removed that text (`pickaxe.rs`), the slow one,
 //!   so looked for last, among the commits the rest lets through.
+//! - `regex:^fn \w+`: added or removed a line the regular expression
+//!   matches, as `git log -G`; slow as `code:`. One that is not a regular
+//!   expression (yet) is left out.
 //!
 //! A value with spaces goes in quotes: `author:"Dana Smith"`. Several
 //! filters of one kind are either one (`author:a author:b`).
@@ -23,7 +26,7 @@ use crate::git::RepoData;
 use crate::worktree::run_git;
 
 /// The filters there are, in the order they are offered.
-pub const NAMES: [&str; 5] = ["author", "after", "before", "path", "code"];
+pub const NAMES: [&str; 6] = ["author", "after", "before", "path", "code", "regex"];
 
 /// A piece of the text: a word, or a filter with its value.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -94,7 +97,9 @@ pub struct Filters {
     pub paths: Vec<String>,
     /// Texts a change added or removed, as typed.
     pub code: Vec<String>,
-    /// Authors and code in the case they were typed in.
+    /// Regular expressions an added or removed line matched, as typed.
+    pub regex: Vec<String>,
+    /// Authors, code and regular expressions in the case they were typed in.
     pub case: bool,
 }
 
@@ -114,6 +119,8 @@ impl Filters {
                 Some("path") => filters.paths.push(value.trim_start_matches("./").to_string()),
                 // Spaces in it count, as in `code:"a = 1"`.
                 Some("code") => filters.code.push(token.value.clone()),
+                Some("regex") if crate::pickaxe::regex(&token.value, case).is_ok() => filters.regex.push(token.value.clone()),
+                Some("regex") => {}
                 Some(name) => {
                     let Some((start, _)) = date_range(&value) else { continue };
                     if name == "after" {
@@ -130,7 +137,7 @@ impl Filters {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.authors.is_empty() && self.after.is_none() && self.before.is_none() && self.paths.is_empty() && self.code.is_empty()
+        self.authors.is_empty() && self.after.is_none() && self.before.is_none() && self.paths.is_empty() && self.code.is_empty() && self.regex.is_empty()
     }
 
     /// Whether a commit's time is in the dates asked for.
@@ -254,7 +261,8 @@ mod tests {
         assert_eq!(filters.after, Some(days_from_civil(2024, 3, 1) * 86_400));
         assert_eq!(filters.before, Some(days_from_civil(2024, 4, 2) * 86_400));
         // Still being typed: nothing yet.
-        assert!(Filters::parse("after: before:2024-1 author:", false).0.is_empty());
+        assert!(Filters::parse("after: before:2024-1 author: regex:fn( regex:", false).0.is_empty());
+        assert_eq!(Filters::parse(r#"regex:"^fn \w+\(" regex:x"#, false).0.regex, [r"^fn \w+\(", "x"]);
         assert_eq!(Filters::parse("author:Dana", true).0.authors, ["Dana"], "as typed when the case counts");
         // The narrowest dates win.
         let (filters, _) = Filters::parse("after:2020 after:2022 before:2025 before:2023", false);

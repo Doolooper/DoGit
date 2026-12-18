@@ -2618,7 +2618,7 @@ mod tests {
         let (view, cx) = &mut open(&repo, cx);
         keys(cx, &cmd("f"));
         // An empty box: every filter, under it.
-        assert_eq!(suggestions(view, cx), ["author:", "after:", "before:", "path:", "code:"]);
+        assert_eq!(suggestions(view, cx), ["author:", "after:", "before:", "path:", "code:", "regex:"]);
         assert!(cx.debug_bounds("suggestion-0").is_some());
         // Esc over the empty box leaves the search, as without the list.
         keys(cx, "escape");
@@ -2724,6 +2724,11 @@ mod tests {
         cx.simulate_input(" drop");
         cx.run_until_parked();
         assert_eq!(shown(view, cx), ["drop it"]);
+        // A regular expression: every change of a line that matches, as with git log -G.
+        keys(cx, &cmd("a"));
+        cx.simulate_input("regex:\"^let total = \\d;$\"");
+        cx.run_until_parked();
+        assert_eq!(shown(view, cx), ["drop it", "fix total", "add it"]);
     }
 
     /// The line of the match that was gone to, and how many there are.

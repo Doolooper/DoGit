@@ -69,6 +69,7 @@ pub fn suggest(text: &str, at: usize, sources: &Sources) -> (Range<usize>, Vec<S
         None => names(&token),
         Some("author") => authors_for(&token.value, &sources.authors),
         Some("code") => vec![Suggestion { label: "Text a change added or removed".into(), hint: "quote it if it has spaces".into(), insert: None }],
+        Some("regex") => vec![regex_row(&token.value)],
         Some("path") => match &sources.paths {
             Some(paths) => paths_for(&token.value, paths),
             None => vec![Suggestion { label: "Reading the files…".into(), hint: String::new(), insert: None }],
@@ -84,9 +85,21 @@ fn name_row(name: &str) -> Suggestion {
         "after" => "on or after a date",
         "before" => "before a date",
         "path" => "changed a file or folder",
+        "regex" => "added or removed a line it matches (slower)",
         _ => "added or removed text in a change (slower)",
     };
     Suggestion { label: format!("{name}:"), hint: hint.into(), insert: Some(format!("{name}:")) }
+}
+
+/// What `regex:` takes, or what is wrong with what is typed so far.
+fn regex_row(value: &str) -> Suggestion {
+    let wrong = (!value.is_empty()).then(|| crate::pickaxe::regex(value, false).err()).flatten();
+    let label = match &wrong {
+        // The last line of the error says what is wrong.
+        Some(error) => format!("Not a regular expression yet: {}", error.to_string().lines().last().unwrap_or_default().trim_start_matches("error: ")),
+        None => "A regular expression an added or removed line matches".into(),
+    };
+    Suggestion { label, hint: "as git log -G; quote it if it has spaces".into(), insert: None }
 }
 
 /// The filters whose names start with the word.
@@ -163,10 +176,13 @@ mod tests {
 
     #[test]
     fn an_empty_box_offers_every_filter() {
-        assert_eq!(labels(""), ["author:", "after:", "before:", "path:", "code:"]);
-        assert_eq!(labels("  "), ["author:", "after:", "before:", "path:", "code:"]);
+        assert_eq!(labels(""), ["author:", "after:", "before:", "path:", "code:", "regex:"]);
+        assert_eq!(labels("  "), ["author:", "after:", "before:", "path:", "code:", "regex:"]);
         assert_eq!(labels("co"), ["code:"]);
         assert_eq!(suggest("code:", 5, &sources()).1[0].insert, None, "only explains");
+        assert_eq!(labels("re"), ["regex:"]);
+        assert_eq!(labels("regex:^fn"), ["A regular expression an added or removed line matches"]);
+        assert_eq!(labels("regex:fn("), ["Not a regular expression yet: unclosed group"]);
     }
 
     #[test]
