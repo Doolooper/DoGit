@@ -98,6 +98,8 @@ pub struct Config {
     pub show_whitespace: bool,
     /// Diffs leave out changes of whitespace, as `git diff -w`.
     pub ignore_whitespace: bool,
+    /// Diffs show every line of the file, not only those around the changes.
+    pub whole_file: bool,
     pub close_to_tray: CloseToTray,
     /// `[keys]` entries as written: action name and its keys.
     pub keys: Vec<(String, Vec<String>)>,
@@ -123,6 +125,7 @@ impl Default for Config {
             highlight: true,
             show_whitespace: false,
             ignore_whitespace: false,
+            whole_file: false,
             close_to_tray: CloseToTray::Ask, keys: Vec::new(),
             problems: Vec::new(),
             text: String::new(),
@@ -239,7 +242,8 @@ impl Config {
                 ("general", "highlight", _) => config.problems.push(problem("highlight: true or false".to_string())),
                 ("general", "show_whitespace", Value::Bool(on)) => config.show_whitespace = on,
                 ("general", "ignore_whitespace", Value::Bool(on)) => config.ignore_whitespace = on,
-                ("general", key @ ("show_whitespace" | "ignore_whitespace"), _) => config.problems.push(problem(format!("{key}: true or false"))),
+                ("general", "whole_file", Value::Bool(on)) => config.whole_file = on,
+                ("general", key @ ("show_whitespace" | "ignore_whitespace" | "whole_file"), _) => config.problems.push(problem(format!("{key}: true or false"))),
                 ("general", "zoom", Value::Number(z)) if ZOOM_RANGE.contains(&(z as f32)) => config.zoom = z as f32,
                 ("general", "zoom", _) => config.problems.push(problem("zoom: a number from 0.5 to 3.0".to_string())),
                 ("general", "close_to_tray", Value::Bool(yes)) => config.close_to_tray = if yes { CloseToTray::Yes } else { CloseToTray::No },
@@ -303,6 +307,13 @@ impl Config {
         if self.ignore_whitespace != on {
             self.ignore_whitespace = on;
             self.set_value("general", "ignore_whitespace", if on { "true" } else { "false" });
+        }
+    }
+
+    pub fn set_whole_file(&mut self, on: bool) {
+        if self.whole_file != on {
+            self.whole_file = on;
+            self.set_value("general", "whole_file", if on { "true" } else { "false" });
         }
     }
 
@@ -501,6 +512,7 @@ pub fn default_text(theme: Theme, mac: bool) -> String {
     out += "# Colour code in diffs and blame by its language: keywords, strings, comments.\nhighlight = true\n";
     out += "# Draw spaces and tabs of code as · and →.\nshow_whitespace = false\n";
     out += "# Leave changes of whitespace out of diffs, as git diff -w.\nignore_whitespace = false\n";
+    out += "# Show the whole file in diffs, not only the lines around the changes.\nwhole_file = false\n";
     out += "# Closing the window keeps DoGit running in the tray (Windows) or menu bar\n\
             # (macOS): \"ask\" the first time, then true or false. Linux always quits.\n\
             close_to_tray = \"ask\"\n\n[keys]\n";

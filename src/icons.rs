@@ -35,6 +35,11 @@ pub const PLUS: Icon = include_str!("../assets/icons/plus.svg");
 pub const MINUS: Icon = include_str!("../assets/icons/minus.svg");
 pub const REVERT: Icon = include_str!("../assets/icons/revert.svg");
 
+/// Over a diff: changes of whitespace left out (a pilcrow), the whole file
+/// (a line with arrows away from it).
+pub const SPACE: Icon = include_str!("../assets/icons/space.svg");
+pub const WHOLE: Icon = include_str!("../assets/icons/whole.svg");
+
 pub const CONTROL: &str = "⌃";
 pub const OPTION: &str = "⌥";
 pub const SHIFT: &str = "⇧";
@@ -81,7 +86,7 @@ mod tests {
 
     #[test]
     fn every_icon_is_read_whole() {
-        for icon in [FOLDER, FILE, BRANCH, FETCH, PUBLISH, PULL, PUSH, RELOAD, HISTORY, LINE, CHANGES, STASHES, SEARCH, SETTINGS, CLOSE, PLUS, MINUS, REVERT, UP, DOWN] {
+        for icon in [FOLDER, FILE, BRANCH, FETCH, PUBLISH, PULL, PUSH, RELOAD, HISTORY, LINE, CHANGES, STASHES, SEARCH, SETTINGS, CLOSE, PLUS, MINUS, REVERT, UP, DOWN, SPACE, WHOLE] {
             let path = icon.split('"').find(|part| part.starts_with('M')).unwrap();
             let pieces: Vec<Piece> = outline(icon).collect();
             assert_eq!(pieces.len(), path.chars().filter(char::is_ascii_alphabetic).count(), "{path}");

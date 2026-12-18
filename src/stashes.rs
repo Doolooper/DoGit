@@ -316,8 +316,8 @@ impl Stashes {
     }
 
     fn read_diff(&mut self, change: FileChange, cx: &mut Context<Self>) {
-        let (handle, ignore_space) = (self.handle.clone(), look::ignore_whitespace(cx));
-        let job = cx.background_spawn(async move { diff::file_diff(&handle.to_thread_local(), &change, ignore_space) });
+        let (handle, options) = (self.handle.clone(), look::diff_options(cx));
+        let job = cx.background_spawn(async move { diff::file_diff(&handle.to_thread_local(), &change, options) });
         self.reading = cx.spawn(async move |this, cx| {
             let diff = job.await;
             this.update(cx, |this, cx| {
@@ -693,7 +693,7 @@ impl Stashes {
         });
         let file = file.zip(path.as_ref()).map(|(file, path)| (file.kind.letter(), theme.change(file.kind), path.as_str()));
         let marks = self.find.update(cx, |find, cx| find.look_in(diff_view::text(self.diff.as_ref()), &self.diff_scroll, cx));
-        let switch = file.is_some().then(|| [diff_view::space_switch(theme, cx).into_any_element(), find_bar::switch(&self.find, theme, cx).into_any_element()]);
+        let switch = file.is_some().then(|| [diff_view::switches(theme, cx).into_any_element(), find_bar::switch(&self.find, theme, cx).into_any_element()]);
         div()
             .flex()
             .flex_col()

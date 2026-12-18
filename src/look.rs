@@ -5,6 +5,7 @@
 use gpui::{App, Font, Global, Pixels, Rems, ScrollHandle, SharedString, UniformListScrollHandle, Window, font, px, rems};
 
 use crate::config::{CODE_SIZE, Config};
+use crate::diff;
 
 /// GPUI's rem at zoom 1.0.
 const REM: f32 = 16.0;
@@ -17,14 +18,14 @@ struct Look {
     /// Code is coloured by language.
     highlight: bool,
     show_whitespace: bool,
-    ignore_whitespace: bool,
+    diff: diff::Options,
 }
 
 impl Global for Look {}
 
 /// Use the sizes of `config` from the next frame on, with fonts GPUI has (`fonts.rs`).
 pub fn apply(config: &Config, ui_font: Option<SharedString>, code_font: Option<SharedString>, cx: &mut App) {
-    cx.set_global(Look { zoom: config.zoom, code_size: config.code_size, ui_font, code_font, highlight: config.highlight, show_whitespace: config.show_whitespace, ignore_whitespace: config.ignore_whitespace });
+    cx.set_global(Look { zoom: config.zoom, code_size: config.code_size, ui_font, code_font, highlight: config.highlight, show_whitespace: config.show_whitespace, diff: diff::Options { ignore_space: config.ignore_whitespace, whole: config.whole_file } });
     cx.refresh_windows();
 }
 
@@ -43,9 +44,10 @@ pub fn show_whitespace(cx: &App) -> bool {
     cx.try_global::<Look>().is_some_and(|look| look.show_whitespace)
 }
 
-/// Whether diffs leave out changes of whitespace (`ignore_whitespace`).
-pub fn ignore_whitespace(cx: &App) -> bool {
-    cx.try_global::<Look>().is_some_and(|look| look.ignore_whitespace)
+/// How diffs are made: without changes of whitespace (`ignore_whitespace`),
+/// the whole file (`whole_file`).
+pub fn diff_options(cx: &App) -> diff::Options {
+    cx.try_global::<Look>().map_or_else(diff::Options::default, |look| look.diff)
 }
 
 pub fn zoom(cx: &App) -> f32 {

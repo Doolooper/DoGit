@@ -425,8 +425,8 @@ impl Changes {
             self.diffing = Task::ready(());
             return;
         };
-        let (handle, staged, ignore_space) = (self.handle.clone(), *side == Side::Staged, look::ignore_whitespace(cx));
-        let job = cx.background_spawn(async move { worktree::entry_diff(&handle.to_thread_local(), &entry, staged, ignore_space) });
+        let (handle, staged, options) = (self.handle.clone(), *side == Side::Staged, look::diff_options(cx));
+        let job = cx.background_spawn(async move { worktree::entry_diff(&handle.to_thread_local(), &entry, staged, options) });
         self.diffing = cx.spawn(async move |this, cx| {
             let diff = job.await;
             this.update(cx, |this, cx| {

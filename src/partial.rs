@@ -174,7 +174,7 @@ impl Partial {
         let workdir = repo.workdir().context("bare repository has no working copy")?;
         let path = &self.entry.path;
         let sides = worktree::sides(repo, &self.entry, act == Act::Unstage)?;
-        if diff::diff_file(path, &sides.old, &sides.new, self.diff.ignores_space).lines != self.diff.lines {
+        if diff::diff_file(path, &sides.old, &sides.new, self.diff.options).lines != self.diff.lines {
             bail!("{path} has changed since this was shown; nothing was done");
         }
         if self.is_whole(act) {
@@ -439,14 +439,14 @@ mod tests {
         }
 
         fn partial(&self, file: &str, staged: bool, lines: &str) -> (gix::Repository, Partial) {
-            self.partial_with(file, staged, lines, false)
+            self.partial_with(file, staged, lines, diff::Options::default())
         }
 
-        fn partial_with(&self, file: &str, staged: bool, lines: &str, ignore_space: bool) -> (gix::Repository, Partial) {
+        fn partial_with(&self, file: &str, staged: bool, lines: &str, options: diff::Options) -> (gix::Repository, Partial) {
             let repo = gix::open(&self.1).unwrap();
             let status = worktree::status(&self.1).unwrap();
             let entry = status.entries.iter().find(|e| e.path == file).unwrap().clone();
-            let diff = worktree::entry_diff(&repo, &entry, staged, ignore_space).unwrap();
+            let diff = worktree::entry_diff(&repo, &entry, staged, options).unwrap();
             assert!(can_split(&entry, staged, &diff));
             let lines = rows(&diff, lines);
             (repo, Partial { entry, diff: Arc::new(diff), lines })
@@ -479,12 +479,12 @@ mod tests {
         let files = Files::new("a\n  b\nc\n");
         files.write("a.txt", "a\n\tb\nC\n");
         // Every line shown is picked, but the change of b's indent is not shown.
-        let (repo, partial) = files.partial_with("a.txt", false, "-c +C", true);
+        let (repo, partial) = files.partial_with("a.txt", false, "-c +C", diff::Options::IGNORE_SPACE);
         assert!(!partial.is_whole(Act::Stage));
         partial.run(&repo, Act::Stage).unwrap();
         assert_eq!(files.staged("a.txt"), "a\n  b\nC\n");
         // And back, from the staged diff, also with whitespace ignored.
-        let (repo, partial) = files.partial_with("a.txt", true, "-c +C", true);
+        let (repo, partial) = files.partial_with("a.txt", true, "-c +C", diff::Options::IGNORE_SPACE);
         partial.run(&repo, Act::Unstage).unwrap();
         assert_eq!(files.staged("a.txt"), "a\n  b\nc\n");
     }

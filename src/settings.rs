@@ -99,8 +99,8 @@ pub struct Settings {
     wanted_fonts: fonts::Request,
     fonts: fonts::Found,
     finding: Task<()>,
-    /// `ignore_whitespace` as the diffs were read with it.
-    ignoring_space: bool,
+    /// `ignore_whitespace` and `whole_file` as the diffs were read with them.
+    diff_options: (bool, bool),
 }
 
 impl EventEmitter<SettingsEvent> for Settings {}
@@ -108,7 +108,7 @@ impl EventEmitter<SettingsEvent> for Settings {}
 impl Settings {
     /// Applies what is in `config` too.
     pub fn new(config: Config, cx: &mut Context<Self>) -> Self {
-        let ignoring_space = config.ignore_whitespace;
+        let diff_options = (config.ignore_whitespace, config.whole_file);
         let mut this = Self {
             focus: cx.focus_handle(),
             config,
@@ -121,7 +121,7 @@ impl Settings {
             wanted_fonts: fonts::Request::default(),
             fonts: fonts::Found::default(),
             finding: Task::ready(()),
-            ignoring_space,
+            diff_options,
         };
         this.apply(cx);
         this
@@ -148,8 +148,8 @@ impl Settings {
             });
         }
         self.apply_look(cx);
-        if self.ignoring_space != self.config.ignore_whitespace {
-            self.ignoring_space = self.config.ignore_whitespace;
+        if self.diff_options != (self.config.ignore_whitespace, self.config.whole_file) {
+            self.diff_options = (self.config.ignore_whitespace, self.config.whole_file);
             cx.emit(SettingsEvent::DiffOptions);
         }
     }
@@ -157,6 +157,11 @@ impl Settings {
     /// Ignore changes of whitespace in diffs, or show them again.
     pub fn set_ignore_whitespace(&mut self, on: bool, cx: &mut Context<Self>) {
         self.change(|config| config.set_ignore_whitespace(on), cx);
+    }
+
+    /// Show the whole file in diffs, or only the lines around the changes.
+    pub fn set_whole_file(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.change(|config| config.set_whole_file(on), cx);
     }
 
     /// The sizes, and the fonts found so far.

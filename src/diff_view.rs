@@ -12,6 +12,7 @@ use crate::actions::Action;
 use crate::diff::{FileDiff, LineKind};
 use crate::find::Text;
 use crate::find_bar::Marks;
+use crate::icons::{self, Icon};
 use crate::look::{self, pt};
 use crate::{keys, parts};
 use crate::theme::{Theme, alpha, color};
@@ -142,23 +143,34 @@ fn row(diff: &FileDiff, i: usize, picked: bool, found: &[(Range<usize>, bool)], 
         .child(code.pr_4())
 }
 
-/// The switch that leaves changes of whitespace out of diffs, or shows
-/// them again, for the line above a diff; on while they are left out.
-pub fn space_switch(theme: &'static Theme, cx: &App) -> impl IntoElement + use<> {
-    let (hover, on) = (color(theme.hover), look::ignore_whitespace(cx));
+/// The switches of the line above a diff: changes of whitespace left out
+/// (-w), and the whole file.
+pub fn switches(theme: &'static Theme, cx: &App) -> impl IntoElement + use<> {
+    let options = look::diff_options(cx);
+    let space = if options.ignore_space { "Show changes of whitespace again" } else { "Ignore changes of whitespace, as git diff -w" };
+    let whole = if options.whole { "Show only the lines around the changes" } else { "Show the whole file" };
     div()
-        .id("ignore-space")
-        .debug_selector(|| "ignore-space".into())
+        .flex()
+        .flex_shrink_0()
+        .gap_1()
+        .child(switch("ignore-space", icons::SPACE, options.ignore_space, keys::tip(space, Action::IgnoreWhitespace, cx), Box::new(keys::IgnoreWhitespace), theme))
+        .child(switch("whole-file", icons::WHOLE, options.whole, keys::tip(whole, Action::WholeFile, cx), Box::new(keys::WholeFile), theme))
+}
+
+/// A switch drawn as `icon`, on while `on`, that dispatches `action`.
+fn switch(id: &'static str, icon: Icon, on: bool, tip: String, action: Box<dyn gpui::Action>, theme: &'static Theme) -> impl IntoElement + use<> {
+    let hover = color(theme.hover);
+    div()
+        .id(id)
+        .debug_selector(move || id.into())
         .flex()
         .flex_shrink_0()
         .items_center()
         .h(pt(21.0))
-        .px(pt(6.0))
+        .px(pt(4.0))
         .rounded(pt(4.0))
-        .font_family(look::code_font(cx).family)
-        .text_size(pt(12.0))
-        .map(|el| if on { el.bg(color(theme.selection)) } else { el.text_color(color(theme.weak)).hover(move |el| el.bg(hover)) })
-        .child("-w")
-        .tooltip(parts::tip(keys::tip(if on { "Show changes of whitespace again" } else { "Ignore changes of whitespace, as git diff -w" }, Action::IgnoreWhitespace, cx)))
-        .on_click(|_: &ClickEvent, window, cx| window.dispatch_action(Box::new(keys::IgnoreWhitespace), cx))
+        .map(|el| if on { el.bg(color(theme.selection)) } else { el.hover(move |el| el.bg(hover)) })
+        .child(parts::bare_icon(icon, 14.0, if on { theme.text } else { theme.weak }))
+        .tooltip(parts::tip(tip))
+        .on_click(move |_: &ClickEvent, window, cx| window.dispatch_action(action.boxed_clone(), cx))
 }

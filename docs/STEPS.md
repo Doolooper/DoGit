@@ -33,7 +33,7 @@ from egui cheap: no Git or layout code had to change for it.
 |---|---|---|
 | `src/git.rs` | Opening a repo, reading refs and history into plain structs (`RepoData`, `CommitInfo`, `RefInfo`), time formatting | No |
 | `src/graph.rs` | Commit graph lane layout (`Graph`), stored compactly as per-row lines plus pass-through spans; `Graph::row` gives a row's `Segment`s | No |
-| `src/diff.rs` | Changed files of a commit (`FileChange`), line diffs with context (`FileDiff`, `DiffLine`), whitespace ignored if asked, and counting the lines of many files | No |
+| `src/diff.rs` | Changed files of a commit (`FileChange`), line diffs with context (`FileDiff`, `DiffLine`), whitespace ignored or the whole file if asked (`Options`), and counting the lines of many files | No |
 | `src/whitespace.rs` | A line of code as drawn: tabs as four columns, spaces and tabs as `·` and `→` when shown, and where each byte went (tested) | No |
 | `src/words.rs` | Which removed line an added one replaces, and the words that differ (tested) | No |
 | `src/stop.rs` | Tells work on other threads that nobody waits for it any more | No |
@@ -2083,6 +2083,26 @@ UI work (steps 23–25) is closed for now.
       the file icon (`assets/icons/file.svg`) is Phosphor's "file" redrawn
       in the M, L, Q and Z that `icons::outline` reads, as the others are.
     - Binary on Windows 9,992,704 → 9,993,728 bytes (+1,024); tests 340.
+      Tried by hand on Windows.
+
+56. ✅ **The whole file in diffs** (a request).
+    - A whole-file switch beside `-w` over every diff (history,
+      Changes, stashes), and the action `whole_file` (⌥⌘U / Ctrl+Alt+U,
+      also in the View menu): the diff shows every line of the file, in
+      one hunk, the changes among them, instead of three lines around each
+      change. Kept in the config as `whole_file`, as `ignore_whitespace` is;
+      the diffs shown are read again when it changes.
+    - `diff::Options { ignore_space, whole }` replaces the lone
+      `ignore_space` flag of `file_diff`, `diff_file`, `entry_diff` and
+      `FileDiff`; with `whole`, the context is as long as the file. Line
+      staging works on it as on any diff.
+    - Both switches are icons now, in the weak colour until on: `-w` a
+      pilcrow (¶, `assets/icons/space.svg`), the whole file a line with
+      arrows up and down away from it (`whole.svg`), drawn for DoGit in
+      the M, L, Q and Z that `icons::outline` reads.
+    - Tests: the whole file as one hunk (and one that grows at its end); in
+      the window, the switch, the setting written and the key.
+    - Binary on Windows 9,993,728 → 9,997,824 bytes (+4,096); tests 342.
       Tried by hand on Windows.
 
 Check timings on any repo with (`DOGIT_TEST_FILE` adds one file's

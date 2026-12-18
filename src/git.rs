@@ -562,7 +562,7 @@ mod tests {
             let mut lines = 0;
             for f in &files {
                 let one = std::time::Instant::now();
-                let diff = crate::diff::file_diff(&handle, f, false).unwrap();
+                let diff = crate::diff::file_diff(&handle, f, crate::diff::Options::default()).unwrap();
                 lines += diff.lines.len();
                 let words = std::time::Instant::now();
                 std::hint::black_box(crate::words::changed(&diff.lines));

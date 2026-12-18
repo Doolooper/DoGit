@@ -55,10 +55,13 @@ as they do on the command line.
   language has them. **Code colours** in the settings menu turns it off.
 - **Whitespace**: **Show whitespace** in the settings menu draws spaces as
   `·` and tabs as `→` in diffs and blame (tabs are four columns wide). The
-  `-w` switch above a diff (⌥⌘W / Ctrl+Alt+W) leaves out changes of
+  ¶ switch above a diff (⌥⌘W / Ctrl+Alt+W) leaves out changes of
   whitespace, as `git diff -w`, in every diff, until it is switched off
   again. Lines staged, unstaged or discarded from such a diff leave the
   whitespace of the others as it is.
+- **Whole file**: the switch beside ¶, a line with arrows away from it (⌥⌘U /
+  Ctrl+Alt+U) shows every line of the file in diffs, the changes among
+  them, instead of only the lines around the changes; the setting is kept.
 - **Changes**: unstaged and staged files as folder trees, with a line
   between them that can be dragged; stage or unstage
   a file, a folder or everything, or single hunks and lines of the diff;
@@ -215,6 +218,7 @@ code_size = 13          # code text in points at zoom 1.0 (8 to 24)
 highlight = true        # colour code in diffs and blame by its language
 show_whitespace = false # draw spaces as · and tabs as →
 ignore_whitespace = false  # leave changes of whitespace out of diffs
+whole_file = false         # show every line of the file in diffs
 close_to_tray = "ask"   # "ask", true or false (Windows, macOS)
 
 [keys]
@@ -247,6 +251,7 @@ Control key.
 | Find in the diff or blame | ⌥⌘F | Ctrl+Alt+F |
 | Show the current branch only, or everything again | ⇧⌘B | Ctrl+Shift+B |
 | Ignore whitespace in diffs, or not | ⌥⌘W | Ctrl+Alt+W |
+| Show the whole file in diffs, or not | ⌥⌘U | Ctrl+Alt+U |
 | Zoom in / out / actual size | ⌘= / ⌘- / ⌘0 | Ctrl+= / Ctrl+- / Ctrl+0 |
 | Keyboard shortcuts | F1 | F1 |
 | Quit | ⌘Q | Ctrl+Q |

@@ -1150,11 +1150,17 @@ impl DoGit {
     }
 
     fn toggle_whitespace(&self, cx: &mut Context<Self>) {
-        let on = !look::ignore_whitespace(cx);
+        let on = !look::diff_options(cx).ignore_space;
         self.settings.update(cx, |settings, cx| settings.set_ignore_whitespace(on, cx));
     }
 
-    /// Whitespace is ignored now, or no more: the diffs shown are read again.
+    fn toggle_whole_file(&self, cx: &mut Context<Self>) {
+        let on = !look::diff_options(cx).whole;
+        self.settings.update(cx, |settings, cx| settings.set_whole_file(on, cx));
+    }
+
+    /// Whitespace is ignored now, or no more, or the whole file is shown or
+    /// not: the diffs shown are read again.
     fn reread_diffs(&mut self, cx: &mut Context<Self>) {
         let open = self.selected.as_ref().and_then(|selected| selected.files.as_ref()?.as_ref().ok()?.open().cloned());
         if let Some(change) = open {
@@ -1272,8 +1278,8 @@ impl DoGit {
     /// Read the diff of `change`, a file of the selected commit.
     fn read_diff(&mut self, change: FileChange, cx: &mut Context<Self>) {
         let State::Ready(loaded) = &self.state else { return };
-        let (handle, ignore_space) = (loaded.repo.handle.clone(), look::ignore_whitespace(cx));
-        let job = cx.background_spawn(async move { diff::file_diff(&handle.to_thread_local(), &change, ignore_space) });
+        let (handle, options) = (loaded.repo.handle.clone(), look::diff_options(cx));
+        let job = cx.background_spawn(async move { diff::file_diff(&handle.to_thread_local(), &change, options) });
         self.reading = cx.spawn(async move |this, cx| {
             let result = job.await;
             this.update(cx, |this, cx| {
@@ -2259,7 +2265,7 @@ impl DoGit {
         div()
             .flex()
             .flex_col()
-            .child(diff_view::header(label, selected.diff.as_ref(), theme).child(switch).when(!self.blame, |el| el.child(diff_view::space_switch(theme, cx))).child(find_bar::switch(&self.find, theme, cx)))
+            .child(diff_view::header(label, selected.diff.as_ref(), theme).child(switch).when(!self.blame, |el| el.child(diff_view::switches(theme, cx))).child(find_bar::switch(&self.find, theme, cx)))
             .child(self.find.clone())
             .child(div().flex_1().min_h_0().child(body))
             // Where the keyboard is, so is what is searched.
@@ -2422,6 +2428,7 @@ impl Render for DoGit {
             .on_action(cx.listener(|this, _: &ZoomOut, _, cx| this.zoom(Some(-1.0), cx)))
             .on_action(cx.listener(|this, _: &ZoomReset, _, cx| this.zoom(None, cx)))
             .on_action(cx.listener(|this, _: &IgnoreWhitespace, _, cx| this.toggle_whitespace(cx)))
+            .on_action(cx.listener(|this, _: &WholeFile, _, cx| this.toggle_whole_file(cx)))
             .on_action(cx.listener(Self::close_search))
             .on_action(cx.listener(|this, _: &SwitchBranch, window, cx| this.open_branches(None, window, cx)))
             .on_action(cx.listener(|this, _: &ShowHistory, window, cx| this.show_mode(Mode::History, window, cx)))
@@ -5959,6 +5966,36 @@ mod tests {
         keys(cx, &cmd(","));
         press_on("whitespace-On", MouseButton::Left, cx);
         assert!(on(cx) && std::fs::read_to_string(&file).unwrap().contains("\nshow_whitespace = true\n"));
+    }
+
+    #[gpui::test]
+    fn the_whole_file_is_shown(cx: &mut TestAppContext) {
+        let (_tmp, repo) = temp_repo();
+        let text: String = (1..=20).map(|n| format!("{n}\n")).collect();
+        std::fs::write(repo.join("a.txt"), &text).unwrap();
+        git(&repo, &["add", "."]);
+        git(&repo, &["commit", "-q", "-m", "first"]);
+        std::fs::write(repo.join("a.txt"), text.replace("10\n", "ten\n")).unwrap();
+        git(&repo, &["commit", "-q", "-am", "second"]);
+        let dir = temp_dir();
+        let file = dir.0.join("config.toml");
+        let (view, cx) = &mut open_with(Some(&repo), Box::new(RepoList::default), Config::load_file(file.clone()), cx);
+        let lines = |cx: &mut VisualTestContext| {
+            view.read_with(cx, |view, _| match &view.selected.as_ref().unwrap().diff {
+                Some(Ok(diff)) => diff.lines.len(),
+                _ => 0,
+            })
+        };
+        cx.run_until_parked();
+        assert_eq!(lines(cx), 1 + 3 + 2 + 3);
+        // The switch beside -w, and its key, which the config keeps.
+        press_on("whole-file", MouseButton::Left, cx);
+        cx.run_until_parked();
+        assert_eq!(lines(cx), 1 + 20 + 1);
+        assert!(std::fs::read_to_string(&file).unwrap().contains("\nwhole_file = true\n"));
+        keys(cx, &cmd("alt-u"));
+        cx.run_until_parked();
+        assert_eq!(lines(cx), 9);
     }
 
     #[gpui::test]
