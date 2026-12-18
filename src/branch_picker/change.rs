@@ -40,6 +40,7 @@ pub(super) enum Act {
     FastForward,
     Merge,
     Rebase,
+    Compare,
     Copy,
     New,
     Rename,
@@ -63,7 +64,7 @@ enum Outcome {
 }
 
 impl Act {
-    const MENU: [Act; 10] = [Act::Checkout, Act::Show, Act::FastForward, Act::Merge, Act::Rebase, Act::Copy, Act::New, Act::Rename, Act::Push, Act::Delete];
+    const MENU: [Act; 11] = [Act::Checkout, Act::Show, Act::FastForward, Act::Merge, Act::Rebase, Act::Compare, Act::Copy, Act::New, Act::Rename, Act::Push, Act::Delete];
 
     #[cfg(test)]
     pub fn menu_label(at: usize, branch: &BranchRef) -> &'static str {
@@ -77,6 +78,7 @@ impl Act {
             Act::FastForward => "Fast-forward to upstream",
             Act::Merge => "Merge into the current branch…",
             Act::Rebase => "Rebase the current branch onto it…",
+            Act::Compare => "Compare with the current branch",
             Act::Copy => "Copy name",
             Act::New => "New branch from here…",
             Act::Rename => "Rename…",
@@ -90,7 +92,7 @@ impl Act {
         match self {
             Act::Checkout => "Enter".into(),
             Act::Show => shortcuts::cmd("Enter"),
-            Act::Copy | Act::Push | Act::FastForward | Act::Merge | Act::Rebase => String::new(),
+            Act::Copy | Act::Push | Act::FastForward | Act::Merge | Act::Rebase | Act::Compare => String::new(),
             Act::New => shortcuts::cmd("N"),
             Act::Rename => "F2".into(),
             Act::Delete => "Delete".into(),
@@ -102,7 +104,7 @@ impl Act {
             Act::Checkout => !branch.is_head,
             Act::Show => branch.target.is_some(),
             Act::FastForward => branch_ops::can_fast_forward(branch),
-            Act::Merge | Act::Rebase => !branch.is_head && branch.kind != RefKind::Head && branch.target.is_some(),
+            Act::Merge | Act::Rebase | Act::Compare => !branch.is_head && branch.kind != RefKind::Head && branch.target.is_some(),
             Act::Copy | Act::New => true,
             Act::Rename => branch_ops::can_rename(branch),
             Act::Push => branch_ops::can_push(branch),
@@ -121,6 +123,7 @@ fn refusal(act: Act, branch: &BranchRef) -> String {
         Act::FastForward if branch.ahead > 0 => format!("{} has commits that its upstream does not; check it out to merge or rebase.", branch.full),
         Act::FastForward => format!("{} is not behind a branch it follows.", branch.full),
         Act::Merge | Act::Rebase => format!("{} is checked out: pick another branch to merge or rebase onto.", branch.full),
+        Act::Compare => format!("{} is checked out: pick another branch to compare with it.", branch.full),
         _ => format!("{} is on a remote; only local branches can be renamed here.", branch.full),
     }
 }
@@ -178,6 +181,12 @@ impl BranchPicker {
         match act {
             Act::Checkout => self.checkout(section, index, cx),
             Act::Show => self.show_in_history(cx),
+            Act::Compare => {
+                if let Some(id) = branch.target {
+                    self.close(cx);
+                    cx.emit(PickerEvent::Compare { id, name: branch.full });
+                }
+            }
             Act::FastForward => {
                 let (repo, upstream) = (open.repo.clone(), branch.upstream.clone().unwrap_or_default());
                 let done = format!("Fast-forwarded {} to {upstream}", branch.full);

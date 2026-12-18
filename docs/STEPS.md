@@ -68,6 +68,7 @@ from egui cheap: no Git or layout code had to change for it.
 | `src/commit_ops.rs` | The history's right-click operations: git arguments, which ask first and their text, ref-name check (tested) | No |
 | `src/joining.rs` | Merging a branch or tag into the current branch, or rebasing that onto one: the commits on each side, the question, git's command, whether it stopped on conflicts (tested) | No |
 | `src/rebasing.rs` | Interactive rebase: the commits after one, their steps, order and new messages, git's todo list, running `rebase -i` with it and whether it stopped (tested) | No |
+| `src/compare.rs` | Comparing two commits (all that differs, older first) or a branch with the current one (what it has, against where they parted): the files, the commits on each side, the title and the line about it (tested) | No |
 | `src/watch.rs` | Watches `.git` (notify): which changed paths mean history or status, waiting for quiet (tested) | No |
 | `src/instance.rs` | Single instance: hands a later launch's repository to the running copy over a localhost socket (tested) | No |
 | `src/autostart.rs` | Start at sign-in: macOS LaunchAgent, Windows Run value via `reg.exe`; their text formats (tested) | No |
@@ -2142,6 +2143,31 @@ UI work (steps 23–25) is closed for now.
       the window, the keys, the message field and the result, and a stop
       that opens Changes.
     - Binary on Windows 9,997,824 → 10,076,672 bytes (+78,848); tests 348.
+      Tried by hand on Windows.
+58. ✅ **Compare** (a request).
+    - Two commits: the history's commit menu has **Compare with the current
+      commit**, and **Choose for comparing**, after which another commit's
+      menu has **Compare with the chosen commit**. Everything that differs
+      between their trees is shown; two commits on one line are put older
+      first, so the changes read forwards, and the newer one is selected.
+    - A branch: the branch window's menu has **Compare with the current
+      branch** for any other branch or tag. It shows what that branch has
+      that the current one has not: its tip against where the two parted,
+      as `git diff main...topic`; the line under the title counts the
+      commits on each side ("3 commits on topic that main has not, against
+      1a2b3c4d where they parted. 2 commits on main since are left out.").
+      **Swap** turns it round (and two commits that parted).
+    - The comparison takes the place of the commit's details: the title,
+      From and To (click to select one) and that line, then the files and
+      their diffs as for a commit, with the ¶ and whole-file switches, the
+      file menu and find. Esc, Close or selecting another commit goes back.
+    - `compare.rs` is UI-free: gix's merge base and a walk with the other
+      side hidden for the counts, `diff::tree_changes` for the files.
+    - Tests: a branch and the other way round, a branch with nothing of its
+      own, two commits asked newer first, two that parted; in the window,
+      the commit menu's three entries, Esc, the branch window's entry, Swap
+      and Close.
+    - Binary on Windows 10,076,672 → 10,128,896 bytes (+52,224); tests 352.
       Tried by hand on Windows.
 
 Check timings on any repo with (`DOGIT_TEST_FILE` adds one file's

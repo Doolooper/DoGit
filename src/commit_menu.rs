@@ -10,6 +10,7 @@ use gpui::{ClickEvent, ClipboardItem, Context, Entity, EventEmitter, FocusHandle
 
 use crate::changes::Changes;
 use crate::commit_ops::{self, CommitOp, ResetMode, check_name};
+use crate::compare::{Asked, Side, Way};
 use crate::field::{Changed, Field};
 use crate::git::{self, RepoData};
 use crate::keys::{Cancel, Confirm, Down, NextList, Up};
@@ -23,6 +24,8 @@ pub enum CommitEvent {
     Done { moved: bool },
     /// Open the interactive rebase of the commits after `base`.
     Rebase { repo: PathBuf, base: String, changes: Option<Entity<Changes>> },
+    /// Show the files and diffs between two commits.
+    Compare(Asked),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -38,13 +41,20 @@ enum Act {
     Rebase,
     Interactive,
     Reset(ResetMode),
+    CompareHead,
+    Choose,
+    CompareChosen,
 }
 
 impl Act {
     /// With `None` where a line goes between.
-    const MENU: [Option<Act>; 16] = [
+    const MENU: [Option<Act>; 20] = [
         Some(Act::CopyHash),
         Some(Act::CopyMessage),
+        None,
+        Some(Act::CompareHead),
+        Some(Act::Choose),
+        Some(Act::CompareChosen),
         None,
         Some(Act::Checkout),
         Some(Act::NewBranch),
@@ -76,6 +86,9 @@ impl Act {
             Act::Reset(ResetMode::Soft) => "Reset to here, soft…",
             Act::Reset(ResetMode::Mixed) => "Reset to here, mixed…",
             Act::Reset(ResetMode::Hard) => "Reset to here, hard…",
+            Act::CompareHead => "Compare with the current commit",
+            Act::Choose => "Choose for comparing",
+            Act::CompareChosen => "Compare with the chosen commit",
         }
     }
 
@@ -91,14 +104,20 @@ impl Act {
             Act::Reset(ResetMode::Soft) => "Keep later changes, staged",
             Act::Reset(ResetMode::Mixed) => "Keep later changes, unstaged",
             Act::Reset(ResetMode::Hard) => "Drop later and uncommitted changes",
+            Act::CompareHead => "Files and diffs between the two",
+            Act::Choose => "Then pick another commit to compare it with",
+            Act::CompareChosen => "With the one picked with Choose for comparing",
         }
     }
 
     /// `is_head`: the commit is HEAD, so there is nothing to check out,
     /// cherry-pick or reset to. `free`: no git command is running.
-    fn can(self, is_head: bool, free: bool) -> bool {
+    /// `chosen`: another commit was chosen for comparing.
+    fn can(self, is_head: bool, free: bool, chosen: bool) -> bool {
         match self {
-            Act::CopyHash | Act::CopyMessage => true,
+            Act::CopyHash | Act::CopyMessage | Act::Choose => true,
+            Act::CompareHead => !is_head,
+            Act::CompareChosen => chosen,
             Act::NewBranch | Act::NewTag | Act::Revert => free,
             Act::Checkout | Act::CherryPick | Act::Merge | Act::Rebase | Act::Interactive | Act::Reset(_) => free && !is_head,
         }
@@ -152,6 +171,8 @@ pub struct CommitMenu {
     result: Option<Result<String, (String, String)>>,
     /// Waits for git. Replacing it drops the answer.
     job: Task<()>,
+    /// The commit chosen to compare another with.
+    chosen: Option<ObjectId>,
 }
 
 impl EventEmitter<CommitEvent> for CommitMenu {}
@@ -162,7 +183,7 @@ impl CommitMenu {
         // Whether the name will do is said as it is typed.
         cx.subscribe(&name, |_, _, _: &Changed, cx| cx.notify()).detach();
         let message = cx.new(|cx| Field::new("Message (optional): makes it an annotated tag", false, cx));
-        Self { focus: cx.focus_handle(), open: None, name, message, running: None, result: None, job: Task::ready(()) }
+        Self { focus: cx.focus_handle(), open: None, name, message, running: None, result: None, job: Task::ready(()), chosen: None }
     }
 
     pub fn is_open(&self) -> bool {
@@ -201,6 +222,7 @@ impl CommitMenu {
         self.running = None;
         self.result = None;
         self.job = Task::ready(());
+        self.chosen = None;
     }
 
     pub fn open(&mut self, target: Target, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
@@ -223,11 +245,16 @@ impl CommitMenu {
         self.running.is_none() && !target.changes.as_ref().is_some_and(|changes| changes.read(cx).is_busy())
     }
 
+    /// Another commit than this one was chosen for comparing.
+    fn has_chosen(&self, target: &Target) -> bool {
+        self.chosen.is_some_and(|id| id != target.id())
+    }
+
     fn step(&mut self, by: isize, cx: &mut Context<Self>) {
         let Some((target, _)) = &self.open else { return };
-        let (is_head, free) = (target.is_head(), self.is_free(target, cx));
+        let (is_head, free, chosen) = (target.is_head(), self.is_free(target, cx), self.has_chosen(target));
         match &mut self.open {
-            Some((_, Open::Menu { at, .. })) => *at = step_menu(*at, by, is_head, free),
+            Some((_, Open::Menu { at, .. })) => *at = step_menu(*at, by, is_head, free, chosen),
             Some((_, Open::Name { tag: false, checkout })) => *checkout = by < 0,
             _ => {}
         }
@@ -236,11 +263,11 @@ impl CommitMenu {
 
     fn confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some((target, open)) = &self.open else { return };
-        let free = self.is_free(target, cx);
+        let (free, chosen) = (self.is_free(target, cx), self.has_chosen(target));
         let target = target.clone();
         match open {
             Open::Menu { at, .. } => {
-                if let Some(act) = Act::MENU[*at].filter(|act| act.can(target.is_head(), free)) {
+                if let Some(act) = Act::MENU[*at].filter(|act| act.can(target.is_head(), free, chosen)) {
                     self.pick(act, target, window, cx);
                 }
             }
@@ -286,6 +313,22 @@ impl CommitMenu {
                     name.take_focus(window, cx);
                 });
                 return cx.notify();
+            }
+            Act::Choose => {
+                self.chosen = Some(target.id());
+                return self.close(cx);
+            }
+            Act::CompareHead | Act::CompareChosen => {
+                self.close(cx);
+                let this = Side::commit(target.id());
+                let other = match act {
+                    Act::CompareHead => target.repo.head_id.map(|id| Side::named(id, target.repo.head_branch.clone().unwrap_or_else(|| "HEAD".into()))),
+                    _ => self.chosen.map(Side::commit),
+                };
+                if let Some(other) = other {
+                    cx.emit(CommitEvent::Compare(Asked { from: this, to: other, way: Way::Commits }));
+                }
+                return;
             }
             Act::Interactive => {
                 self.close(cx);
@@ -344,10 +387,10 @@ impl CommitMenu {
     }
 
     fn menu(&self, target: &Target, at: usize, theme: &'static Theme, cx: &mut Context<Self>) -> gpui::Div {
-        let (is_head, free) = (target.is_head(), self.is_free(target, cx));
+        let (is_head, free, chosen) = (target.is_head(), self.is_free(target, cx), self.has_chosen(target));
         let rows = Act::MENU.iter().enumerate().map(|(i, act)| {
             let Some(act) = act else { return parts::menu_line(theme).into_any_element() };
-            let can = act.can(is_head, free);
+            let can = act.can(is_head, free, chosen);
             parts::menu_item(i, act.label(), act.hint(), i == at, can, theme)
                 .debug_selector(|| format!("commit-{}", act.label()))
                 .when(can, |row| {
@@ -439,10 +482,10 @@ fn title(op: &CommitOp) -> &'static str {
 }
 
 /// The next place in the menu up or down that can be picked, or `at`.
-fn step_menu(at: usize, by: isize, is_head: bool, free: bool) -> usize {
+fn step_menu(at: usize, by: isize, is_head: bool, free: bool, chosen: bool) -> usize {
     let mut next = at;
     while let Some(to) = next.checked_add_signed(by.signum()).filter(|&to| by != 0 && to < Act::MENU.len()) {
-        if Act::MENU[to].is_some_and(|act| act.can(is_head, free)) {
+        if Act::MENU[to].is_some_and(|act| act.can(is_head, free, chosen)) {
             return to;
         }
         next = to;
@@ -491,15 +534,15 @@ mod tests {
 
     #[test]
     fn steps_over_lines_and_what_cannot_be_done() {
-        let down = |is_head, free| {
+        let down = |is_head, free, chosen| {
             let mut at = 0;
             let mut seen = vec![Act::MENU[0].unwrap()];
             loop {
-                let next = step_menu(at, 1, is_head, free);
+                let next = step_menu(at, 1, is_head, free, chosen);
                 if next == at {
                     // And all the way back up.
                     for _ in 0..seen.len() {
-                        at = step_menu(at, -1, is_head, free);
+                        at = step_menu(at, -1, is_head, free, chosen);
                     }
                     assert_eq!(at, 0);
                     return seen;
@@ -508,8 +551,8 @@ mod tests {
                 at = next;
             }
         };
-        assert_eq!(down(false, true).len(), 13);
-        assert_eq!(down(true, true), [Act::CopyHash, Act::CopyMessage, Act::NewBranch, Act::NewTag, Act::Revert]);
-        assert_eq!(down(false, false), [Act::CopyHash, Act::CopyMessage]);
+        assert_eq!(down(false, true, true).len(), 16);
+        assert_eq!(down(true, true, false), [Act::CopyHash, Act::CopyMessage, Act::Choose, Act::NewBranch, Act::NewTag, Act::Revert]);
+        assert_eq!(down(false, false, false), [Act::CopyHash, Act::CopyMessage, Act::CompareHead, Act::Choose]);
     }
 }

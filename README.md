@@ -105,6 +105,12 @@ as they do on the command line.
   or drop (D) each one, move them with Alt+↑ and Alt+↓, and change the
   selected one's message below the list. When it stops on conflicts,
   Changes opens with them, to resolve and Continue.
+- **Compare**: right-click a commit and pick "Compare with the current
+  commit", or "Choose for comparing" and then "Compare with the chosen
+  commit" on another, to see the files and diffs between the two. In the
+  branch window, "Compare with the current branch" shows what a branch has
+  that the current one has not (`git diff main...topic`); Swap turns it
+  round, Esc goes back.
 - **Repositories**: a repository window with pinned and recent repositories.
 - **Remotes**: fetch, pull and push (or publish a new branch) with progress
   and Cancel. The arrow beside Push asks for the remote and the branch there.

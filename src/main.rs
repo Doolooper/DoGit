@@ -16,6 +16,7 @@ mod changes;
 mod closing;
 mod commit_menu;
 mod commit_ops;
+mod compare;
 mod config;
 mod conflicts;
 mod diff;

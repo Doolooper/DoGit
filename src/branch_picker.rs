@@ -36,6 +36,8 @@ pub enum PickerEvent {
     Stopped,
     /// Select this commit in the history.
     Show(ObjectId),
+    /// Show what this branch has that the current one has not.
+    Compare { id: ObjectId, name: String },
 }
 
 /// A row that stays the same row when the list is built again.

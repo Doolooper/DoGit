@@ -22,6 +22,7 @@ use crate::branch_picker::{BranchPicker, PickerEvent};
 use crate::changes::{Changes, Committed, ShowCommit, Stashed};
 use crate::closing::{self, Closing};
 use crate::commit_menu::{self, CommitEvent, CommitMenu};
+use crate::compare::{self, Asked, Compared, Side, Way};
 use crate::config::Config;
 use crate::diff::{self, FileChange};
 use crate::diff_view;
@@ -205,6 +206,9 @@ struct Selected {
     diff: Option<diff_view::Read>,
     /// Read only while the blame is shown.
     blame: Option<blame_view::Read>,
+    /// The files are those between two commits, not of `commit`: what was
+    /// compared, without its files. `commit` is the newer side.
+    compare: Option<Arc<Compared>>,
 }
 
 impl Selected {
@@ -367,6 +371,12 @@ impl DoGit {
                 this.show_mode(Mode::Changes, window, cx);
             }
             PickerEvent::Show(id) => this.show_commit(*id, None, window, cx),
+            PickerEvent::Compare { id, name } => {
+                let State::Ready(loaded) = &this.state else { return };
+                let Some(head) = loaded.repo.head_id else { return };
+                let current = Side::named(head, loaded.repo.head_branch.clone().unwrap_or_else(|| "HEAD".into()));
+                this.compare(Asked { from: current, to: Side::named(*id, name.clone()), way: Way::Branch }, window, cx);
+            }
         })
         .detach();
         let repo_picker = cx.new(|cx| RepoPicker::new(repos, cx));
@@ -402,6 +412,7 @@ impl DoGit {
                 let (repo, base, changes) = (repo.clone(), base.clone(), changes.clone());
                 this.rebase.update(cx, |rebase, cx| rebase.open(repo, base, changes, window, cx));
             }
+            CommitEvent::Compare(asked) => this.compare(asked.clone(), window, cx),
         })
         .detach();
         let rebase = cx.new(RebaseView::new);
@@ -1230,7 +1241,7 @@ impl DoGit {
         if let Some(row) = loaded.row_of(commit) {
             self.history.scroll_to_item(row, ScrollStrategy::Nearest);
         }
-        self.selected = Some(Selected { commit, text: None, files: None, diff: None, blame: None });
+        self.selected = Some(Selected { commit, text: None, files: None, diff: None, blame: None, compare: None });
         self.details_scroll.set_offset(Point::default());
         self.files_scroll.scroll_to_item_strict(0, ScrollStrategy::Top);
         self.blaming = Task::ready(());
@@ -1259,6 +1270,59 @@ impl DoGit {
             .ok();
         });
         cx.notify();
+    }
+
+    /// Show the files and diffs between two commits in place of a commit's,
+    /// with the newer one selected.
+    fn compare(&mut self, asked: Asked, window: &mut Window, cx: &mut Context<Self>) {
+        let State::Ready(loaded) = &self.state else { return };
+        let Some(&commit) = loaded.repo.index_of.get(&asked.to.id) else { return };
+        let handle = loaded.repo.handle.clone();
+        self.show_mode(Mode::History, window, cx);
+        self.go_to(commit, None, cx);
+        self.scroll_to_selected();
+        let job = cx.background_spawn(async move { compare::read(&handle.to_thread_local(), asked) });
+        self.reading = cx.spawn(async move |this, cx| {
+            let result = job.await;
+            this.update(cx, |this, cx| {
+                let State::Ready(loaded) = &this.state else { return };
+                let Some(selected) = &mut this.selected else { return };
+                match result {
+                    Ok(mut compared) => {
+                        // The newer side, which an older first may have changed.
+                        if let Some(&commit) = loaded.repo.index_of.get(&compared.asked.to.id) {
+                            selected.commit = commit;
+                        }
+                        selected.files = Some(Ok(Files::new(std::mem::take(&mut compared.files))));
+                        selected.compare = Some(Arc::new(compared));
+                    }
+                    Err(error) => selected.files = Some(Err(format!("{error:#}"))),
+                }
+                selected.diff = None;
+                selected.blame = None;
+                if selected.files.as_ref().is_some_and(|files| files.as_ref().is_ok_and(|files| !files.all().is_empty())) {
+                    this.select_file(0, cx);
+                    this.count_lines(cx);
+                }
+                cx.notify();
+            })
+            .ok();
+        });
+        cx.notify();
+    }
+
+    /// The two sides the other way round.
+    fn swap_compare(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(compared) = self.selected.as_ref().and_then(|selected| selected.compare.clone()) {
+            self.compare(compared.asked.swapped(), window, cx);
+        }
+    }
+
+    /// Back to the newer commit's own files. Whether there was a comparison.
+    fn end_compare(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(selected) = self.selected.as_ref().filter(|selected| selected.compare.is_some()) else { return false };
+        self.select(selected.commit, cx);
+        true
     }
 
     fn count_lines(&mut self, cx: &mut Context<Self>) {
@@ -1588,7 +1652,7 @@ impl DoGit {
             self.search_open = false;
             self.focus.focus(window, cx);
             self.search(cx);
-        } else if self.mode == Mode::History {
+        } else if self.mode == Mode::History && !self.end_compare(cx) {
             self.close_file_history(cx);
         }
     }
@@ -2082,26 +2146,7 @@ impl DoGit {
 
     fn details(&self, loaded: &Loaded, selected: &Selected, theme: &'static Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let commit = &loaded.repo.commits[selected.commit];
-        let email = selected.text.as_ref().map(|t| format!(" <{}>", t.author_email)).unwrap_or_default();
-        let body: SharedString = selected.text.as_ref().map(|t| git::message_body(&t.message).to_owned()).unwrap_or_default().into();
-        let marks = loaded.found.as_ref().map(|found| found.query.message_marks(&body)).unwrap_or_default();
         let weak = color(theme.weak);
-        let field = |name: &'static str, value: String| div().flex().gap_2().child(div().w(pt(52.0)).flex_shrink_0().text_color(weak).child(name)).child(value);
-        let parents = commit.parents.iter().enumerate().map(|(n, parent)| {
-            let target = loaded.repo.index_of.get(parent).copied();
-            div()
-                .id(("parent", n))
-                .font(look::code_font(cx))
-                .text_size(look::code_size(cx))
-                .text_color(color(theme.palette.renamed))
-                .cursor_pointer()
-                .child(parent.to_hex_with_len(8).to_string())
-                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    if let Some(target) = target {
-                        this.go_to(target, None, cx);
-                    }
-                }))
-        });
         let files = match &selected.files {
             None => div(),
             Some(Err(error)) => div().px_3().text_color(color(theme.palette.deleted)).child(error.clone()),
@@ -2118,7 +2163,7 @@ impl DoGit {
                     0 => "No file changes".into(),
                     n => format!("Files ({n})"),
                 };
-                let merge = commit.parents.len() > 1;
+                let merge = commit.parents.len() > 1 && selected.compare.is_none();
                 let about = "A merge: its changes are shown against its first parent, the branch it was merged into.";
                 let compared = div().id("compared").text_color(weak).child("vs first parent").tooltip(parts::tip(about));
                 div()
@@ -2138,13 +2183,11 @@ impl DoGit {
             .flex_col()
             .gap_2()
             .px_3()
-            .py_3()
-            .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child(commit.summary.clone()))
-            .child(field("Commit", commit.id.to_string()))
-            .child(field("Author", format!("{}{email}", commit.author_name)))
-            .child(field("Date", git::format_time(commit.time_seconds, commit.time_offset)))
-            .child(div().flex().gap_2().child(div().w(pt(52.0)).text_color(weak).child("Parents")).children(parents))
-            .when(!body.is_empty(), |el| el.child(parts::marked(&body, &marks, theme)));
+            .py_3();
+        let about = match &selected.compare {
+            Some(compared) => about.child(self.compared(loaded, compared, theme, cx)),
+            None => self.about_commit(about, loaded, selected, theme, cx),
+        };
         div()
             .relative()
             .flex()
@@ -2168,7 +2211,97 @@ impl DoGit {
                     .child(about)
                     .child(parts::scrollbar("details-bar", &self.details_scroll, theme)),
             )
-            .child(
+            .child(self.files_box(files, theme, cx))
+            .child(parts::splitter("details-edge", EdgeAt::Left, || Split::Details))
+    }
+
+    /// What two commits are compared, how far apart, and the buttons to swap
+    /// them and to go back.
+    fn compared(&self, loaded: &Loaded, compared: &Compared, theme: &'static Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let weak = color(theme.weak);
+        let side = |n: usize, label: &'static str, side: &Side, cx: &mut Context<Self>| {
+            let target = loaded.repo.index_of.get(&side.id).copied();
+            let summary = target.map(|at| loaded.repo.commits[at].summary.clone()).unwrap_or_default();
+            div()
+                .flex()
+                .gap_2()
+                .child(div().w(pt(52.0)).flex_shrink_0().text_color(weak).child(label))
+                .child(
+                    div()
+                        .id(("side", n))
+                        .flex_shrink_0()
+                        .font(look::code_font(cx))
+                        .text_size(look::code_size(cx))
+                        .text_color(color(theme.palette.renamed))
+                        .cursor_pointer()
+                        .child(side.id.to_hex_with_len(8).to_string())
+                        .tooltip(parts::tip("Select this commit"))
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            if let Some(target) = target {
+                                this.go_to(target, None, cx);
+                            }
+                        })),
+                )
+                .child(parts::cut(("side-summary", n), summary))
+        };
+        let can_swap = compared.asked.way == Way::Branch || compared.behind > 0;
+        let swap = parts::button("compare-swap", "Swap", true, theme)
+            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.swap_compare(window, cx)))
+            .debug_selector(|| "compare-swap".into())
+            .tooltip(parts::tip("Compare the other way round"));
+        let close = parts::button("compare-close", "Close", true, theme)
+            .icon(icons::CLOSE)
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                this.end_compare(cx);
+            }))
+            .debug_selector(|| "compare-close".into())
+            .tooltip(parts::tip("Back to the commit (Esc)"));
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .debug_selector(|| "compared".into())
+            // Two commits on one line are always shown older first.
+            .child(div().flex().items_center().gap_2().child(div().flex_1().min_w_0().font_weight(gpui::FontWeight::SEMIBOLD).child(compared.title())).when(can_swap, |el| el.child(swap)).child(close))
+            .child(side(0, "From", &compared.asked.from, cx))
+            .child(side(1, "To", &compared.asked.to, cx))
+            .child(div().text_color(weak).child(compared.about()))
+    }
+
+    /// The commit's summary, hash, author, date, parents and message.
+    fn about_commit(&self, about: gpui::Stateful<gpui::Div>, loaded: &Loaded, selected: &Selected, theme: &'static Theme, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+        let commit = &loaded.repo.commits[selected.commit];
+        let email = selected.text.as_ref().map(|t| format!(" <{}>", t.author_email)).unwrap_or_default();
+        let body: SharedString = selected.text.as_ref().map(|t| git::message_body(&t.message).to_owned()).unwrap_or_default().into();
+        let marks = loaded.found.as_ref().map(|found| found.query.message_marks(&body)).unwrap_or_default();
+        let weak = color(theme.weak);
+        let field = |name: &'static str, value: String| div().flex().gap_2().child(div().w(pt(52.0)).flex_shrink_0().text_color(weak).child(name)).child(value);
+        let parents = commit.parents.iter().enumerate().map(|(n, parent)| {
+            let target = loaded.repo.index_of.get(parent).copied();
+            div()
+                .id(("parent", n))
+                .font(look::code_font(cx))
+                .text_size(look::code_size(cx))
+                .text_color(color(theme.palette.renamed))
+                .cursor_pointer()
+                .child(parent.to_hex_with_len(8).to_string())
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    if let Some(target) = target {
+                        this.go_to(target, None, cx);
+                    }
+                }))
+        });
+        about
+            .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child(commit.summary.clone()))
+            .child(field("Commit", commit.id.to_string()))
+            .child(field("Author", format!("{}{email}", commit.author_name)))
+            .child(field("Date", git::format_time(commit.time_seconds, commit.time_offset)))
+            .child(div().flex().gap_2().child(div().w(pt(52.0)).text_color(weak).child("Parents")).children(parents))
+            .when(!body.is_empty(), |el| el.child(parts::marked(&body, &marks, theme)))
+    }
+
+    /// The changed files, with the keys that move in them.
+    fn files_box(&self, files: gpui::Div, theme: &'static Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
                 div()
                     .debug_selector(|| "files".into())
                     .key_context("Files")
@@ -2187,9 +2320,7 @@ impl DoGit {
                     .border_1()
                     .border_color(gpui::transparent_black())
                     .focus_visible(|el| el.border_color(color(theme.weak)))
-                    .child(files),
-            )
-            .child(parts::splitter("details-edge", EdgeAt::Left, || Split::Details))
+                    .child(files)
     }
 
     fn file_row(&self, row: usize, theme: &'static Theme, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
@@ -4419,6 +4550,65 @@ mod tests {
         assert!(!rebase.read_with(cx, |r, _| r.is_open()));
     }
 
+    /// The title of what is compared and the paths of its files.
+    fn compared(view: &Entity<DoGit>, cx: &mut VisualTestContext) -> Option<(String, Vec<String>)> {
+        view.read_with(cx, |view, _| {
+            let selected = view.selected.as_ref()?;
+            let paths = selected.files.as_ref()?.as_ref().ok()?.all().iter().map(|file| file.path.clone()).collect();
+            Some((selected.compare.as_ref()?.title(), paths))
+        })
+    }
+
+    #[gpui::test]
+    fn compares_two_commits(cx: &mut TestAppContext) {
+        let (_tmp, repo) = four_after_base();
+        let (view, cx) = &mut open(&repo, cx);
+        let short = |rev: &str| git(&repo, &["rev-parse", "--short=8", rev]).trim().to_string();
+        choose(view, "one", "Compare with the current commit", cx);
+        keys(cx, "enter");
+        cx.run_until_parked();
+        let files = |names: &[&str]| names.iter().map(|name| format!("{name}.txt")).collect::<Vec<_>>();
+        assert_eq!(compared(view, cx), Some((format!("{} → main", short("HEAD~3")), files(&["four", "three", "two"]))));
+        assert_eq!(selected_message(view, cx), "four");
+        assert!(cx.debug_bounds("compare-swap").is_none());
+        // Two others: chosen first, newer, then the older; shown older first.
+        choose(view, "two", "Choose for comparing", cx);
+        keys(cx, "enter");
+        choose(view, "base", "Compare with the chosen commit", cx);
+        keys(cx, "enter");
+        cx.run_until_parked();
+        assert_eq!(compared(view, cx), Some((format!("{} → {}", short("HEAD~4"), short("HEAD~2")), files(&["one", "two"]))));
+        assert_eq!(selected_message(view, cx), "two");
+        // Esc goes back to the commit's own files.
+        keys(cx, "escape");
+        cx.run_until_parked();
+        assert_eq!(compared(view, cx), None);
+        assert_eq!(selected_message(view, cx), "two");
+    }
+
+    #[gpui::test]
+    fn compares_a_branch_with_the_current_one(cx: &mut TestAppContext) {
+        let (_tmp, repo) = branched();
+        let (view, picker, cx) = &mut open_picker(&repo, cx);
+        cx.simulate_input("topic/a");
+        cx.run_until_parked();
+        let position = picker.read_with(cx, |p, _| p.place(1));
+        cx.simulate_mouse_down(position, MouseButton::Right, Modifiers::none());
+        cx.simulate_mouse_up(position, MouseButton::Right, Modifiers::none());
+        cx.run_until_parked();
+        press_on("branch-Compare with the current branch", MouseButton::Left, cx);
+        cx.run_until_parked();
+        assert!(!picker.read_with(cx, |p, _| p.is_open()));
+        assert_eq!(compared(view, cx), Some(("What topic/a has that main has not".into(), vec!["a.txt".into()])));
+        assert_eq!(selected_message(view, cx), "on topic");
+        press_on("compare-swap", MouseButton::Left, cx);
+        cx.run_until_parked();
+        assert_eq!(compared(view, cx), Some(("What main has that topic/a has not".into(), vec!["a.txt".into()])));
+        assert_eq!(selected_message(view, cx), "third");
+        press_on("compare-close", MouseButton::Left, cx);
+        assert_eq!(compared(view, cx), None);
+    }
+
     #[gpui::test]
     fn an_interactive_rebase_that_stops_opens_changes(cx: &mut TestAppContext) {
         let (_tmp, repo) = temp_repo();
@@ -5384,7 +5574,7 @@ mod tests {
         });
         press_on(format!("row-{row}").leak(), MouseButton::Right, cx);
         assert_eq!(selected_message(view, cx), message);
-        for _ in 0..16 {
+        for _ in 0..20 {
             if menu_at(view, cx) == Some(choice) {
                 return;
             }
@@ -5424,7 +5614,7 @@ mod tests {
         press_on("commit-Check out…", MouseButton::Left, cx);
         assert_eq!(menu_at(view, cx), Some("Copy message"));
         keys(cx, "down");
-        assert_eq!(menu_at(view, cx), Some("New branch here…"));
+        assert_eq!(menu_at(view, cx), Some("Choose for comparing"));
         // The window's shortcuts wait, and the list has the keyboard again after Esc.
         keys(cx, &cmd("2"));
         assert_eq!(view.read_with(cx, |view, _| view.mode), Mode::History);
@@ -5547,11 +5737,11 @@ mod tests {
         assert_eq!(selected_message(view, cx), "Revert \"third\"");
         assert_eq!(std::fs::read_to_string(repo.join("a.txt")).unwrap(), "two\n");
 
-        // While git runs, only copying is offered.
+        // While git runs, only copying and comparing are offered.
         assert!(changes.update(cx, |changes, cx| changes.hold(cx)));
-        choose(view, "on topic", "Copy message", cx);
+        choose(view, "on topic", "Choose for comparing", cx);
         keys(cx, "down");
-        assert_eq!(menu_at(view, cx), Some("Copy message"));
+        assert_eq!(menu_at(view, cx), Some("Choose for comparing"));
         keys(cx, "escape");
         changes.update(cx, |changes, cx| changes.release(cx));
         cx.run_until_parked();
