@@ -27,6 +27,7 @@ use crate::file_menu::{Ask, Target};
 use crate::file_tree::{self, TreeRow};
 use crate::find_bar::FindBar;
 use crate::git;
+use crate::icons;
 use crate::keys::{self, Collapse, Confirm, DiscardChanges, Expand, ToggleStaged};
 use crate::look::{self, pt};
 use crate::nav::{self, TreeMove};
@@ -819,7 +820,7 @@ impl Changes {
                     Some(old) if side == Side::Staged => format!("{name} ← {old}"),
                     _ => name.clone(),
                 };
-                parts::tree_label(*depth, letter, letter_color, name)
+                parts::tree_label(*depth, letter, letter_color, icons::FILE, theme.weak, name)
             }
         };
         let stage = div()

@@ -7,6 +7,7 @@ use gpui::{Div, Stateful, div, prelude::*};
 
 use crate::diff::{self, FileChange, Lines};
 use crate::file_tree::{self, TreeRow};
+use crate::icons;
 use crate::look::pt;
 use crate::nav::{self, TreeCursor, TreeMove};
 use crate::parts;
@@ -124,7 +125,7 @@ impl Files {
                     Some(old) => format!("{name} ← {old}"),
                     None => name.clone(),
                 };
-                (parts::tree_label(*depth, file.kind.letter(), theme.change(file.kind), name), format!("file-{index}"))
+                (parts::tree_label(*depth, file.kind.letter(), theme.change(file.kind), icons::FILE, theme.weak, name), format!("file-{index}"))
             }
         };
         let target = TreeCursor::of(at);

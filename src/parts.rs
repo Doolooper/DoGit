@@ -235,7 +235,9 @@ impl Button {
 }
 
 /// What a row of a file tree says: a mark (a file's change letter), then the name.
-pub fn tree_label(depth: usize, mark: &'static str, mark_color: Hsla, name: String) -> Div {
+/// The mark (open or not, or how the file changed), the folder or file
+/// icon, and the name.
+pub fn tree_label(depth: usize, mark: &'static str, mark_color: Hsla, icon: Icon, hue: u32, name: String) -> Div {
     div()
         .flex()
         .flex_1()
@@ -243,6 +245,7 @@ pub fn tree_label(depth: usize, mark: &'static str, mark_color: Hsla, name: Stri
         .items_center()
         .gap_1()
         .child(div().ml(pt(depth as f32 * 14.0)).w(pt(14.0)).flex_shrink_0().text_center().text_color(mark_color).child(mark))
+        .child(bare_icon(icon, 14.0, hue))
         .child(cut("name", name).flex_1())
 }
 
@@ -260,7 +263,7 @@ pub fn line_counts(lines: Option<Lines>, theme: &Theme) -> Div {
 }
 
 pub fn folder_label(depth: usize, open: bool, name: &str, files: usize, theme: &Theme) -> Div {
-    tree_label(depth, if open { "▾" } else { "▸" }, color(theme.weak), format!("{name}  ({files})"))
+    tree_label(depth, if open { "▾" } else { "▸" }, color(theme.weak), icons::FOLDER, theme.weak, format!("{name}  ({files})"))
 }
 
 /// Rows of height `row` that fit in a list, less one to keep the place.

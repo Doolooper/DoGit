@@ -2075,6 +2075,16 @@ UI work (steps 23–25) is closed for now.
     - Binary on Windows 9,973,760 → 9,992,704 bytes (+18,944); tests 340.
       Tried by hand on Windows.
 
+55. ✅ **Folder and file icons in the file trees** (a request).
+    - Every file tree (Changes, a commit's files, a stash's files) draws a
+      folder icon before a folder's name and a file icon before a file's,
+      after the ▸/▾ or the change's letter, in the weak colour: the same
+      icon for every kind of file. `parts::tree_label` takes the icon;
+      the file icon (`assets/icons/file.svg`) is Phosphor's "file" redrawn
+      in the M, L, Q and Z that `icons::outline` reads, as the others are.
+    - Binary on Windows 9,992,704 → 9,993,728 bytes (+1,024); tests 340.
+      Tried by hand on Windows.
+
 Check timings on any repo with (`DOGIT_TEST_FILE` adds one file's
 history, blame and highlighting):
 

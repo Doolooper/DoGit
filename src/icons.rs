@@ -9,6 +9,8 @@
 pub type Icon = &'static str;
 
 pub const FOLDER: Icon = include_str!("../assets/icons/folder.svg");
+/// A file in a file tree.
+pub const FILE: Icon = include_str!("../assets/icons/file.svg");
 pub const BRANCH: Icon = include_str!("../assets/icons/branch.svg");
 pub const FETCH: Icon = include_str!("../assets/icons/fetch.svg");
 pub const PUBLISH: Icon = include_str!("../assets/icons/publish.svg");
@@ -79,7 +81,7 @@ mod tests {
 
     #[test]
     fn every_icon_is_read_whole() {
-        for icon in [FOLDER, BRANCH, FETCH, PUBLISH, PULL, PUSH, RELOAD, HISTORY, LINE, CHANGES, STASHES, SEARCH, SETTINGS, CLOSE, PLUS, MINUS, REVERT, UP, DOWN] {
+        for icon in [FOLDER, FILE, BRANCH, FETCH, PUBLISH, PULL, PUSH, RELOAD, HISTORY, LINE, CHANGES, STASHES, SEARCH, SETTINGS, CLOSE, PLUS, MINUS, REVERT, UP, DOWN] {
             let path = icon.split('"').find(|part| part.starts_with('M')).unwrap();
             let pieces: Vec<Piece> = outline(icon).collect();
             assert_eq!(pieces.len(), path.chars().filter(char::is_ascii_alphabetic).count(), "{path}");
