@@ -55,6 +55,15 @@ impl Badge {
     }
 }
 
+impl Badge {
+    /// Places found in `full` (as a search marks them), split into those in
+    /// `prefix` and those in `name`, each from the start of its own part.
+    pub fn split_marks(&self, marks: &[usize]) -> (Vec<usize>, Vec<usize>) {
+        let cut = self.prefix.len();
+        (marks.iter().copied().filter(|&at| at < cut).collect(), marks.iter().filter_map(|&at| at.checked_sub(cut)).collect())
+    }
+}
+
 impl RowBadges {
     /// The refs behind the `+N` chip, for its tooltip.
     pub fn about_folded(&self) -> String {
@@ -201,6 +210,14 @@ mod tests {
         let row = r.row(&labels(&[(Remote, "origin/main"), (Local, "main")]));
         assert_eq!(shown(&row), ["*main ~origin/main"]);
         assert!(row.folded.is_empty());
+    }
+
+    #[test]
+    fn search_marks_split_between_prefix_and_name() {
+        let found = badge(Remote, "origin/feature/x", false, None);
+        // "ure/x" found at 11..16 of "origin/feature/x": the end of the prefix and the name.
+        assert_eq!(found.split_marks(&[11, 12, 13, 14, 15]), (vec![11, 12, 13, 14], vec![0]));
+        assert_eq!(badge(Tag, "v1", false, None).split_marks(&[0, 1]), (vec![], vec![0, 1]));
     }
 
     #[test]

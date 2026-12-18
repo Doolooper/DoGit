@@ -273,7 +273,10 @@ impl Changes {
 
     pub(super) fn continue_op(&mut self, cx: &mut Context<Self>) {
         if let (Some(kind), true) = (self.operation(), self.list(Side::Conflicts).entries.is_empty()) {
-            self.run(cx, Moves::Head, move |repo| conflicts::continue_op(repo, kind).map(|()| Outcome::Finished(format!("Finished {}", kind.noun()))));
+            let message = self.continue_message(cx);
+            self.run(cx, Moves::Head, move |repo| {
+                conflicts::continue_op(repo, kind, message.as_deref()).map(|()| Outcome::Continued(format!("Finished {}", kind.noun())))
+            });
         }
     }
 
@@ -288,6 +291,9 @@ impl Changes {
         let warn = color(theme.palette.modified);
         let files = if n == 1 { "1 file".to_string() } else { format!("{n} files") };
         let text = match op {
+            Some(op) if n == 0 && op.kind.takes_message() => {
+                format!("All conflicts are resolved. Continue to finish {}, with the message in the commit box.", op.kind.noun())
+            }
             Some(op) if n == 0 => format!("All conflicts are resolved. Continue to finish {}.", op.kind.noun()),
             Some(_) => format!("{files} in conflict. Resolve each, then Continue."),
             None => format!("{files} in conflict, from a stash that did not apply cleanly (it is kept in Stashes). Resolve each."),
@@ -329,7 +335,11 @@ impl Changes {
                             .child(
                                 parts::button("continue", "Continue", !self.busy && n == 0, theme)
                                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.continue_op(cx)))
-                                    .tooltip(parts::tip(if n > 0 { "Resolve every file first" } else { "Finish it with the files as they are staged" })),
+                                    .tooltip(parts::tip(match (n, op.is_some_and(|op| op.kind.takes_message())) {
+                                        (1.., _) => "Resolve every file first",
+                                        (0, true) => "Finish it with the files as they are staged and the message in the commit box",
+                                        (0, false) => "Finish it with the files as they are staged",
+                                    })),
                             )
                             .when(op.is_some_and(|op| op.kind.skip_args().is_some()), |el| {
                                 el.child(

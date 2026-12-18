@@ -518,7 +518,7 @@ mod tests {
         // After applying a stash, say: nothing to continue.
         let mut status = parse_status(&format!("? one.txt\0{conflict}"));
         assert_eq!(status.about(), "1 file in conflict");
-        status.operation = Some(Operation { kind: crate::conflicts::OpKind::Merge, detail: String::new() });
+        status.operation = Some(Operation { kind: crate::conflicts::OpKind::Merge, detail: String::new(), message: String::new() });
         assert_eq!(status.about(), "Merging, 1 file in conflict");
         status.entries.clear();
         assert_eq!(status.about(), "Merging, 0 files in conflict");
@@ -532,7 +532,7 @@ mod tests {
         // The upstream is gone: nothing says that it has the commit.
         assert_eq!((status.head.as_deref(), status.pushed, status.cannot_amend()), (Some("abc"), false, None));
         assert!(parse_status("# branch.ab +0 -2\0").pushed && !parse_status("# branch.ab +1 -0\0").pushed);
-        status.operation = Some(Operation { kind: crate::conflicts::OpKind::Rebase, detail: String::new() });
+        status.operation = Some(Operation { kind: crate::conflicts::OpKind::Rebase, detail: String::new(), message: String::new() });
         assert!(status.cannot_amend().unwrap().contains("rebase"));
     }
 
@@ -547,7 +547,7 @@ mod tests {
         let conflict = "u UU N... 100644 100644 100644 100644 a b c conflict.rs\0";
         assert_eq!(why(&format!("{head}{conflict}")).as_deref(), Some("Resolve the conflicts first"));
         let mut status = parse_status(&format!("{head}? one.txt\0"));
-        status.operation = Some(Operation { kind: crate::conflicts::OpKind::Merge, detail: String::new() });
+        status.operation = Some(Operation { kind: crate::conflicts::OpKind::Merge, detail: String::new(), message: String::new() });
         assert!(status.cannot_stash().unwrap().contains("merge"));
     }
 

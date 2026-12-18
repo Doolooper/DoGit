@@ -67,16 +67,18 @@ fn paint_graph(bounds: Bounds<Pixels>, row: &GraphRow, theme: &Theme, window: &m
 }
 
 /// A row's badges, without the count of those folded away.
-pub fn badges(row: &RowBadges, theme: &Theme) -> Div {
+/// `marks` says where in a name (as `marked` takes them) a search found what was typed.
+pub fn badges(row: &RowBadges, marks: &dyn Fn(&str) -> Vec<usize>, theme: &Theme) -> Div {
     div()
         .flex()
         .flex_shrink_0()
         .items_center()
         .gap_1()
-        .children(row.badges.iter().enumerate().map(|(i, badge)| one_badge(badge, theme).id(("badge", i)).tooltip(tip(badge.about()))))
+        .children(row.badges.iter().enumerate().map(|(i, badge)| one_badge(badge, marks, theme).id(("badge", i)).tooltip(tip(badge.about()))))
 }
 
-fn one_badge(badge: &Badge, theme: &Theme) -> Div {
+fn one_badge(badge: &Badge, marks: &dyn Fn(&str) -> Vec<usize>, theme: &Theme) -> Div {
+    let (in_prefix, in_name) = badge.split_marks(&marks(&badge.full));
     let (border, name, prefix) = match (badge.current, badge.kind) {
         (true, _) => (color(theme.palette.badge_current), gpui::white(), gpui::white().opacity(0.75)),
         (_, RefKind::Local | RefKind::Head) => (color(theme.palette.badge_local), color(theme.text), color(theme.weak)),
@@ -96,8 +98,8 @@ fn one_badge(badge: &Badge, theme: &Theme) -> Div {
         .text_size(pt(12.0))
         .overflow_hidden()
         .when(badge.kind == RefKind::Tag, |el| el.child(div().mr_1().size(pt(6.0)).rounded(pt(1.0)).bg(color(theme.palette.badge_tag))))
-        .when(!badge.prefix.is_empty(), |el| el.child(div().truncate().text_color(prefix).child(badge.prefix.clone())))
-        .child(div().flex_shrink_0().text_color(name).child(badge.name.clone()))
+        .when(!badge.prefix.is_empty(), |el| el.child(div().truncate().text_color(prefix).child(marked(&badge.prefix, &in_prefix, theme))))
+        .child(div().flex_shrink_0().text_color(name).child(marked(&badge.name, &in_name, theme)))
         .when(badge.synced_with.is_some(), |el| el.child(div().ml_1().text_color(prefix).child("✓")))
 }
 

@@ -4,7 +4,7 @@
 use std::ops::Range;
 use std::rc::Rc;
 
-use gpui::{App, ClickEvent, Context, Entity, FocusHandle, Focusable, ScrollStrategy, UniformListScrollHandle, Window, div, prelude::*};
+use gpui::{App, ClickEvent, Context, Entity, FocusHandle, Focusable, ScrollStrategy, TextRun, UniformListScrollHandle, Window, div, prelude::*};
 
 use crate::actions::Action;
 use crate::field::{Changed, Field};
@@ -26,6 +26,9 @@ pub struct FindBar {
     at: Option<usize>,
     /// Match case, whole words.
     options: Options,
+    /// Scroll sideways to the match when the bar is drawn next, where the
+    /// line can be measured.
+    sideways: bool,
 }
 
 /// The matches to mark in a text.
@@ -47,7 +50,7 @@ impl FindBar {
     pub fn new(below: FocusHandle, cx: &mut Context<Self>) -> Self {
         let field = cx.new(|cx| Field::new("Find in this file", false, cx));
         cx.subscribe(&field, |this, _, _: &Changed, cx| this.typed(cx)).detach();
-        Self { field, below, open: false, text: None, found: Rc::default(), at: None, options: Options::default() }
+        Self { field, below, open: false, text: None, found: Rc::default(), at: None, options: Options::default(), sideways: false }
     }
 
     pub fn is_open(&self) -> bool {
@@ -126,6 +129,7 @@ impl FindBar {
     fn go(&mut self, to: Option<usize>, cx: &mut Context<Self>) {
         self.at = to;
         self.reveal(cx);
+        self.sideways = true;
         cx.notify();
     }
 
@@ -134,24 +138,33 @@ impl FindBar {
         (-look::of_list(scroll).offset().y / diff_view::row_height(cx)).ceil().max(0.0) as usize
     }
 
-    /// Scroll to the match, if it is not in view already.
+    /// Scroll down or up to the match, if it is not in view already.
     fn reveal(&self, cx: &App) {
-        let (Some((text, scroll)), Some(hit)) = (&self.text, self.at.and_then(|at| self.found.get(at))) else { return };
+        let (Some((_, scroll)), Some(hit)) = (&self.text, self.at.and_then(|at| self.found.get(at))) else { return };
         let list = look::of_list(scroll);
-        let (view, mut offset) = (list.bounds().size, list.offset());
+        let (view, offset) = (list.bounds().size, list.offset());
         let row = diff_view::row_height(cx);
         let top = row * hit.line as f32 + offset.y;
         if top < gpui::px(0.0) || top + row > view.height {
             scroll.scroll_to_item(hit.line, ScrollStrategy::Center);
         }
-        // Where it is in a long line. Wide characters may make that a bit off.
+    }
+
+    /// Scroll sideways to the match in a long line, measured as it is laid
+    /// out: tabs and wide characters are not one letter wide.
+    fn reveal_sideways(&self, window: &Window, cx: &App) {
+        let (Some((text, scroll)), Some(hit)) = (&self.text, self.at.and_then(|at| self.found.get(at))) else { return };
+        let list = look::of_list(scroll);
+        let (view, mut offset) = (list.bounds().size, list.offset());
         let gutter = match text {
             Text::Diff(_) => diff_view::GUTTER,
             Text::Blame(_) => crate::blame_view::GUTTER,
         };
-        let chars = |bytes: Range<usize>| look::code_advance(cx) * text.line(hit.line)[bytes].chars().count() as f32;
-        let left = look::scaled(look::for_code(gutter, cx), cx) + chars(0..hit.range.start);
-        let right = left + chars(hit.range.clone());
+        let line = text.line(hit.line);
+        let run = TextRun { len: line.len(), font: look::code_font(cx), color: gpui::black(), background_color: None, underline: None, strikethrough: None };
+        let layout = window.text_system().layout_line(line, look::code_pixels(cx), &[run], None);
+        let start = look::scaled(look::for_code(gutter, cx), cx);
+        let (left, right) = (start + layout.x_for_index(hit.range.start), start + layout.x_for_index(hit.range.end));
         if left + offset.x < gpui::px(0.0) || right + offset.x > view.width {
             offset.x = if right < view.width { gpui::px(0.0) } else { view.width / 3.0 - left };
             list.set_offset(offset);
@@ -190,6 +203,9 @@ impl Render for FindBar {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if !self.open {
             return gpui::Empty.into_any_element();
+        }
+        if std::mem::take(&mut self.sideways) {
+            self.reveal_sideways(window, cx);
         }
         let theme = Theme::of(window, cx);
         let nothing_typed = self.field.read(cx).text().is_empty();

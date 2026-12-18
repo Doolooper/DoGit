@@ -27,7 +27,7 @@ use crate::file_menu::{Ask, Target};
 use crate::file_tree::{self, TreeRow};
 use crate::find_bar::FindBar;
 use crate::git;
-use crate::keys::{self, Collapse, DiscardChanges, Expand, ToggleStaged};
+use crate::keys::{self, Collapse, Confirm, DiscardChanges, Expand, ToggleStaged};
 use crate::look::{self, pt};
 use crate::nav::{self, TreeMove};
 use crate::partial::Pick;
@@ -78,6 +78,8 @@ enum Outcome {
     Committed(String),
     /// The last commit replaced by this one.
     Amended(String),
+    /// A merge or the like finished, with the message in the field.
+    Continued(String),
     /// Something else, with what to say about it.
     Finished(String),
 }
@@ -170,8 +172,12 @@ pub struct Changes {
     /// The file that `blame` is of, or is being read for.
     blame_of: Option<String>,
     blame_scroll: UniformListScrollHandle,
+    /// The line of the blame the keys are on.
+    blame_at: Option<usize>,
     find: Entity<FindBar>,
     message: Entity<Field>,
+    /// The message git prepared for Continue, as last put in the field.
+    prepared: String,
     amend: Option<Amend>,
     /// Of the lists, in points at zoom 1.0.
     width: f32,
@@ -243,7 +249,9 @@ impl Changes {
             blame: None,
             blame_of: None,
             blame_scroll: UniformListScrollHandle::new(),
+            blame_at: None,
             message,
+            prepared: String::new(),
             amend: None,
             width: 380.0,
             staged_height: None,
@@ -330,6 +338,7 @@ impl Changes {
         self.arrange();
         self.check_popup();
         self.check_amend(cx);
+        self.take_prepared(cx);
         // Keep the cursor if its row is still there, else take the first file.
         let there = self.cursor.as_ref().is_some_and(|(side, place)| self.list(*side).row_of(place).is_some());
         if !there {
@@ -607,6 +616,24 @@ impl Changes {
         self.info = Some("No longer amending: the last commit changed, or another operation began".into());
     }
 
+    /// Put git's message for Continue in the field, unless the user wrote
+    /// something else there; take it away when the operation is over.
+    fn take_prepared(&mut self, cx: &mut Context<Self>) {
+        let op = self.status.as_ref().and_then(|status| status.operation.as_ref());
+        let prepared = op.filter(|op| op.kind.takes_message()).map_or_else(String::new, |op| op.message.clone());
+        let text = self.message.read(cx).text();
+        if prepared != text && (text.trim().is_empty() || text == self.prepared) {
+            self.message.update(cx, |message, cx| message.set_text(&prepared, cx));
+        }
+        self.prepared = prepared;
+    }
+
+    /// The message Continue gives the commit: the field's, if it is not git's.
+    fn continue_message(&self, cx: &App) -> Option<String> {
+        let text = self.message.read(cx).text();
+        (!text.trim().is_empty() && text != self.prepared).then(|| text.to_string())
+    }
+
     /// Something to commit is staged, or the message of the last commit changed.
     fn has_something(&self, cx: &App) -> bool {
         let reworded = self.amend.as_ref().is_some_and(|amend| self.message.read(cx).text().trim() != amend.was.trim());
@@ -680,6 +707,11 @@ impl Changes {
                         this.message.update(cx, |message, cx| message.set_text(&draft, cx));
                     }
                     Ok(Outcome::Finished(info)) => this.info = Some(info),
+                    Ok(Outcome::Continued(info)) => {
+                        this.info = Some(info);
+                        this.message.update(cx, |message, cx| message.clear(cx));
+                        this.prepared.clear();
+                    }
                     Ok(Outcome::Changed) => {}
                     Err(error) => {
                         this.error = Some(format!("{error:#}"));
@@ -960,6 +992,8 @@ impl Render for Changes {
                             }.as_str())
                             .track_focus(&self.focus)
                             .on_action(cx.listener(Self::toggle_staged))
+                            // Enter on a conflicted file: its Resolve menu.
+                            .on_action(cx.listener(|this, _: &Confirm, window, cx| this.toggle_staged(&ToggleStaged, window, cx)))
                             .on_action(cx.listener(|this, _: &DiscardChanges, window, cx| this.discard(window, cx)))
                             .on_action(cx.listener(|this, _: &Expand, _, cx| this.fold_cursor(true, cx)))
                             .on_action(cx.listener(|this, _: &Collapse, _, cx| this.fold_cursor(false, cx)))

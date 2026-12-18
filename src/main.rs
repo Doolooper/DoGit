@@ -40,6 +40,7 @@ mod icons;
 mod instance;
 mod key_names;
 mod keys;
+mod log_view;
 mod look;
 mod nav;
 mod palette;

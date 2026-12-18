@@ -27,7 +27,7 @@ decision changes.
 | Status text | Load time and commit count, or the error | — |
 | 🔍 | Right end, History mode only; "Search the history (Ctrl+F)" on hover | Opens or closes the search bar (section 7). **Ctrl+F** |
 | Current branch only | Right end, History mode only | Toggles the single-line history (section 7). **Ctrl+Shift+B** |
-| ⚙ Settings | Far right; shows a count when `config.toml` has problems | Theme, the light and dark presets as swatches (Light, Paper; Dark, Dim; step 24) and accent colour (step 23; the menu stays open while trying them); keep running in the tray / menu bar when closed and start at sign-in (Windows, macOS, section 11); Keyboard shortcuts (**F1**); Edit config file; Open log folder (step 21) |
+| ⚙ Settings | Far right; shows a count when `config.toml` has problems | Theme, the light and dark presets as swatches (Light, Paper; Dark, Dim; step 24) and accent colour (step 23; the menu stays open while trying them); keep running in the tray / menu bar when closed and start at sign-in (Windows, macOS, section 11); Keyboard shortcuts (**F1**); Edit config file; Open log folder (step 21), now Show log (step 52) |
 
 On macOS the toolbar is the title bar (step 23): the window draws under a
 transparent title bar, the toolbar starts after the close, minimise and

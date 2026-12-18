@@ -87,6 +87,61 @@ fn append(path: &Path, text: &str, max: u64) -> std::io::Result<()> {
     file.write_all(text.as_bytes())
 }
 
+/// One entry of the log, as `entry` wrote it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Entry {
+    /// "2026-12-14 21:30:05 UTC".
+    pub time: String,
+    /// What failed: "git fetch (in /r)", "panic in thread main".
+    pub what: String,
+    /// What it said, one line after another.
+    pub message: String,
+}
+
+/// At most as many entries are shown, the newest.
+pub const SHOWN: usize = 500;
+
+/// The entries of a log's text, oldest first. A line that is not indented
+/// starts one: its time, two spaces, and what failed.
+pub fn parse(text: &str) -> Vec<Entry> {
+    let mut entries: Vec<Entry> = Vec::new();
+    for line in text.lines() {
+        match (line.strip_prefix("    "), entries.last_mut()) {
+            (Some(said), Some(last)) => {
+                if !last.message.is_empty() {
+                    last.message.push('\n');
+                }
+                last.message.push_str(said);
+            }
+            (Some(_), None) => {}
+            (None, _) if line.trim().is_empty() => {}
+            (None, _) => {
+                let (time, what) = line.split_once("  ").unwrap_or(("", line));
+                entries.push(Entry { time: time.to_string(), what: what.to_string(), message: String::new() });
+            }
+        }
+    }
+    entries
+}
+
+/// The newest entries of the log and the one before it, newest first; none
+/// when logging is off or nothing was written yet.
+pub fn read() -> std::io::Result<Vec<Entry>> {
+    let Some(path) = LOG.lock().unwrap_or_else(|e| e.into_inner()).clone() else { return Ok(Vec::new()) };
+    let mut text = String::new();
+    for file in [path.with_file_name(OLD_FILE), path] {
+        match std::fs::read(&file) {
+            Ok(bytes) => text.push_str(&String::from_utf8_lossy(&bytes)),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+    }
+    let mut entries = parse(&text);
+    entries.reverse();
+    entries.truncate(SHOWN);
+    Ok(entries)
+}
+
 /// Show the log folder in Finder, Explorer or the file manager.
 pub fn open_folder() -> std::io::Result<()> {
     let dir = folder().ok_or_else(|| std::io::Error::other("no settings folder"))?;
@@ -114,6 +169,19 @@ mod tests {
         let west = entry(gix::date::Time::new(0, -5 * 3600), "x", "");
         assert!(west.starts_with("1969-12-31 19:00:00 -0500  x\n"), "{west}");
         assert_eq!(entry(gix::date::Time::new(0, 0), "x", ""), "1970-01-01 00:00:00 UTC  x\n");
+    }
+
+    #[test]
+    fn entries_are_read_back() {
+        let text = format!("{}{}", entry(gix::date::Time::new(0, 0), "git fetch (in /r)", "fatal: no remote\n  hint: add one"), entry(gix::date::Time::new(60, 0), "panic in thread main", ""));
+        assert_eq!(
+            parse(&text),
+            [
+                Entry { time: "1970-01-01 00:00:00 UTC".into(), what: "git fetch (in /r)".into(), message: "fatal: no remote\n  hint: add one".into() },
+                Entry { time: "1970-01-01 00:01:00 UTC".into(), what: "panic in thread main".into(), message: String::new() },
+            ]
+        );
+        assert!(parse("    stray line\n\n").is_empty());
     }
 
     #[test]

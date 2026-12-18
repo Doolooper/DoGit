@@ -54,15 +54,15 @@ from egui cheap: no Git or layout code had to change for it.
 | `src/key_names.rs` | The names of keys in the config | No |
 | `src/shortcuts.rs` | The keys of the actions: parsing `Cmd+Shift+F`, conflicts, labels (`⇧⌘F` on macOS, `Ctrl+Shift+F` elsewhere) | No |
 | `src/nav.rs` | The fixed list keys (arrows, Page Up/Down, Home/End): list and folder-tree moves, stepping over headers | No |
-| `src/highlight.rs` | Syntax highlighting: languages by file name, a scanner per line with the state carried between lines (tested) | No |
-| `src/errlog.rs` | The error log: failed git commands, load failures and panics appended to `dogit.log` with the time, moved aside past 1 MB (tested) | No |
+| `src/highlight.rs` | Syntax highlighting: languages by file name, a scanner per line with the state carried between lines, block comments nested where the language does (tested) | No |
+| `src/errlog.rs` | The error log: failed git commands, load failures and panics appended to `dogit.log` with the time, moved aside past 1 MB, and read back newest first (tested) | No |
 | `src/file_history.rs` | One file's commits across renames and copies, a name at a time and newer names first, a folder's commits, and a file's blame (`git blame --porcelain`) in a commit or the working copy, parsed (tested) | No |
 | `src/find.rs` | Where a text is in the lines of a diff or blame (match case, whole words), and the match after a place (tested) | No |
 | `src/search.rs` | History search: words of a query matched in summary, author, hash start and ref names, ignoring case, and in whole messages if asked, with the offsets to highlight; the filters narrow the commits first (tested) | No |
 | `src/filters.rs` | The search's filters (`author:`, `after:`, `before:`, `path:`, `code:`, `regex:`): the text split into words and filters, quotes kept together, dates, and the commits a path's log lists (tested) | No |
 | `src/pickaxe.rs` | Commits that add or remove a text, as `git log -S` finds them, or a line a regular expression matches, as `git log -G` (ignoring case unless asked), with `gix` on all cores, newest first and in parts (tested) | No |
 | `src/suggest.rs` | What the search box offers while typing: the filters, then authors, files and folders, or dates for the one being typed (tested) | No |
-| `src/conflicts.rs` | A merge, cherry-pick, revert or rebase in progress (gix), conflict kinds, take a side, mark resolved, continue, abort, merge tool (tested) | No |
+| `src/conflicts.rs` | A merge, cherry-pick, revert or rebase in progress (gix) and git's message for it, conflict kinds, take a side, mark resolved, continue with an edited message, abort, merge tool (tested) | No |
 | `src/stash.rs` | Stash list from the `refs/stash` reflog, a stash's files, `git stash push/apply/pop/drop/branch`, whether a stash has a staged part (tested) | No |
 | `src/commit_ops.rs` | The history's right-click operations: git arguments, which ask first and their text, ref-name check (tested) | No |
 | `src/watch.rs` | Watches `.git` (notify): which changed paths mean history or status, waiting for quiet (tested) | No |
@@ -80,7 +80,8 @@ from egui cheap: no Git or layout code had to change for it.
 | `src/files.rs` | The changed files of a commit or a stash as a folder tree: rows, closed folders, the cursor | Yes |
 | `src/diff_view.rs` | The diff panel, used by all modes | Yes |
 | `src/find_bar.rs` | The bar that finds text in a diff or blame, its marks and icon | Yes |
-| `src/blame_view.rs` | The lines of a blame, in the same panel | Yes |
+| `src/blame_view.rs` | The lines of a blame, in the same panel, and the line picked with the keys | Yes |
+| `src/log_view.rs` | The Show log window: the error log's entries, Copy, Open log folder | Yes |
 | `src/branch_picker.rs` | The branch window (Ctrl+B) | Yes |
 | `src/branch_picker/change.rs` | Its right-click menu, and the dialogs to make, rename and delete a branch | Yes |
 | `src/repo_picker.rs` | The repository window (Ctrl+O), folder picker | Yes |
@@ -1465,8 +1466,8 @@ UI work (steps 23–25) is closed for now.
       on the second their commits were made in; it goes by name now.
     - Looked at in drawn pictures, light and dark; not tried by hand in the
       app, or on Windows and Linux.
-    - Still to do: match case or whole words; tabs and wide characters make
-      the sideways place a bit off.
+    - Still to do: match case or whole words (done in step 48); tabs and
+      wide characters make the sideways place a bit off (done in step 52).
 
 36. ✅ **Search whole commit messages** (from LATER.md). A box "Full
     messages" in the search bar of the history, off at first.
@@ -1967,6 +1968,47 @@ UI work (steps 23–25) is closed for now.
       a branch 2 behind that is fast-forwarded.
     - Binary on Windows 9,853,952 → 9,885,696 bytes (+31,744; the counts and
       fast-forward +13,312 of it); tests 320.
+      Tried by hand on Windows.
+
+52. ✅ **Small things** (a list of requests).
+    - **Edit the message before Continue**: when a merge, cherry-pick,
+      revert or rebase stops, git's prepared message (`MERGE_MSG`, or
+      `rebase-merge/message`, without its comment lines; `core.commentChar`
+      is read) is put in the commit box, unless something else is written
+      there. Continue writes the box's text back to those files first, so
+      the commit has it; the box is cleared when the operation ends. `git am`
+      keeps its patch's message.
+    - **Keys for the blame and the conflicts**: with the blame shown, Tab goes
+      from the history to the files, then to the blame's lines, and back;
+      Up, Down, Page Up/Down, Home and End move a picked line, and Enter goes
+      to its commit (in Changes, to that commit in the history). A click on a
+      line picks it too. In Changes, Enter on a conflicted file opens its
+      Resolve menu.
+    - **The matching badge**: a search word that matches a branch or tag
+      name is marked in its badge, the remote's prefix and the name apart
+      (`Badge::split_marks`); when it is among the folded ones, the `+N` chip
+      is bold on the modified colour.
+    - **Show log** (was Open log folder) in the settings menu: a window with
+      the last 500 entries of `dogit.log` and `dogit.old.log`, newest first,
+      read in the background (`errlog::read`), with Copy and Open log folder.
+    - **Highlighting**: `highlight = false` in `[general]`, or Code colours
+      Off in the settings menu, draws code in the text colour. Block comments
+      nest in Rust, Swift, Kotlin, Dart and Haskell (`State::Comment(depth)`).
+      New: Dart, Zig (`\\` line strings), Elixir, Haskell (`{- -}`).
+    - **Find bar with tabs and wide characters**: the sideways scroll to a
+      match measures the line as GPUI lays it out (`layout_line`,
+      `x_for_index`) the next time the bar is drawn, instead of counting
+      letters of one width; the tabs are spaces by then (`diff.rs`).
+    - Also: the settings choices had the same element ids in every row (Off
+      and On twice); the row is in them now.
+    - Tests: continuing a merge, cherry-pick and rebase with a changed
+      message; in the window, a merge resolved with the keyboard and
+      continued with an edited message, the blame's keys in the history and
+      in Changes, the log window, Code colours off and on; badge marks split;
+      the log read back; nested comments, and the four languages; the find
+      test's line now has a tab and 40 wide characters and checks that the
+      match is in view.
+    - Binary on Windows 9,885,696 → 9,955,840 bytes (+70,144); tests 327.
       Tried by hand on Windows.
 
 Check timings on any repo with (`DOGIT_TEST_FILE` adds one file's

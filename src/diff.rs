@@ -523,7 +523,7 @@ mod tests {
         let diff = diff_file("src/x.rs", old, new);
         assert_eq!(diff.lang.unwrap().name, "Rust");
         let added = diff.lines.iter().find(|l| l.kind == LineKind::Added).unwrap();
-        assert_eq!((added.text.as_str(), added.state), ("c();", State::Comment));
+        assert_eq!((added.text.as_str(), added.state), ("c();", State::Comment(1)));
         let first = diff.lines.iter().find(|l| l.old_no == Some(1)).unwrap();
         assert_eq!(first.state, State::Code);
         assert!(diff_file("notes.unknown", old, new).lang.is_none());

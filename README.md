@@ -35,19 +35,23 @@ as they do on the command line.
   shown as they are found); quote a value with spaces. "Match case" finds only what is typed in its case;
   with "Only matches" off, the whole history stays and the others are
   dimmed, and Enter goes from match to match. A list under the box offers
-  the filters, then authors, files and dates: Tab or a click takes one.
+  the filters, then authors, files and dates: Tab or a click takes one. A
+  branch or tag whose name matches has the match marked in its badge.
 - **Find in a diff or blame** (⌥⌘F / Ctrl+Alt+F, the magnifying glass above
   it, or ⌘F / Ctrl+F after a click into it): marks every match, and Enter and
   Shift+Enter go through them; Match case and Whole words narrow them.
 - **File history and blame**: right-click a file for its history across
   renames, or a folder for the commits that changed a file in it; the Diff | Blame switch shows who last changed each line, and
   clicking a line's commit goes there. In Changes it blames the working
-  copy, with the lines not committed yet marked.
+  copy, with the lines not committed yet marked. Tab goes into the blame's
+  lines, Up and Down move, and Enter goes to the line's commit.
 - **Changed words** are marked inside the changed lines of a diff, and every
   file in a list shows how many lines it adds and removes.
-- **Syntax highlighting** in diffs and blame for about two dozen languages
-  (Rust, C/C++, C#, Java, Kotlin, Swift, Go, JavaScript/TypeScript, Python,
-  Ruby, PHP, shell, SQL, config files, HTML/XML, CSS, Markdown and more).
+- **Syntax highlighting** in diffs and blame for nearly thirty languages
+  (Rust, C/C++, C#, Java, Kotlin, Swift, Dart, Go, Zig, JavaScript/TypeScript,
+  Python, Ruby, Elixir, Haskell, PHP, shell, SQL, config files, HTML/XML,
+  CSS, Markdown and more), nested block comments included where the
+  language has them. **Code colours** in the settings menu turns it off.
 - **Changes**: unstaged and staged files as folder trees, with a line
   between them that can be dragged; stage or unstage
   a file, a folder or everything, or single hunks and lines of the diff;
@@ -59,7 +63,9 @@ as they do on the command line.
 - **Conflicts**: when a merge, pull, cherry-pick, revert or rebase stops on
   conflicts, Changes shows what is in progress and each conflicted file:
   mark it resolved, take our or their version, open it in your editor or
-  merge tool, then Continue or Abort. A cherry-pick, revert or rebase can
+  merge tool, then Continue or Abort. Enter on a conflicted file opens
+  those choices. Git's message for the commit Continue makes is put in the
+  commit box, to edit first. A cherry-pick, revert or rebase can
   also Skip the commit it stopped on, after a question.
 - **Stashes**: stash the working copy from Changes or Stashes (with or
   without untracked files, or only what is staged), see each stash's files
@@ -179,8 +185,9 @@ on macOS, the `Run` registry key on Windows), not in this file.
 Failed git commands, repositories that fail to load and crashes are
 written, with the time (UTC), to `dogit.log` in DoGit's settings folder
 (`~/Library/Application Support/DoGit` on macOS, `%APPDATA%\DoGit` on
-Windows, `~/.config/dogit` on Linux). **Open log folder** in the settings
-menu shows it, for reporting a problem after its message is gone.
+Windows, `~/.config/dogit` on Linux). **Show log** in the settings menu
+lists them, newest first, with Copy and Open log folder, for reporting a
+problem after its message is gone.
 
 ```toml
 [general]
@@ -192,6 +199,7 @@ zoom = 1.0              # 0.5 to 3.0
 ui_font = "Inter"       # an installed font's name or a font file; "" built in
 code_font = 'C:\Fonts\JetBrainsMono.ttf'  # single quotes: backslashes as written
 code_size = 13          # code text in points at zoom 1.0 (8 to 24)
+highlight = true        # colour code in diffs and blame by its language
 close_to_tray = "ask"   # "ask", true or false (Windows, macOS)
 
 [keys]
@@ -234,6 +242,9 @@ history.
 
 In the branch window, ⌘N / Ctrl+N makes a branch from the selected one, F2
 renames it and Delete, while the search is empty, deletes it after a question.
+
+With the blame shown, Tab goes on to its lines; Enter goes to the commit
+of the line. In the conflicts list, Enter opens a file's Resolve menu.
 
 In Changes, Tab goes from the files to the diff and back. There, Up/Down
 pick a hunk, Right goes to single lines and Left back to the hunk, and

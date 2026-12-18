@@ -23,6 +23,8 @@ fn fixed() -> Vec<(&'static str, String)> {
         ("First / last row", "Home / End".into()),
         ("Close / open a folder", "Left / Right".into()),
         ("From the history to a commit's files, or from changed files to the diff, and back", "Tab".into()),
+        ("With the blame shown: to its lines, and the commit of a line", "Tab, Enter".into()),
+        ("A conflicted file in Changes: Resolve menu", "Enter".into()),
         ("In the diff of a changed file: a single line / the whole hunk", "Right / Left".into()),
         ("In the diff of a changed file: pick more", "Shift+Up / Shift+Down".into()),
         ("In the branch window: new / rename / delete", format!("{} / F2 / Delete", shortcuts::cmd("N"))),

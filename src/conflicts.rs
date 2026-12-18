@@ -92,6 +92,12 @@ impl OpKind {
         }
     }
 
+    /// Continue makes a commit whose message can be changed first: not `git am`,
+    /// whose patches bring their own.
+    pub fn takes_message(self) -> bool {
+        !matches!(self, OpKind::Am)
+    }
+
     /// Whose side "ours" and "theirs" are, for the buttons' hover text.
     /// A rebase replays your commits onto the other branch, so they swap.
     pub fn sides(self) -> (&'static str, &'static str) {
@@ -110,6 +116,36 @@ pub struct Operation {
     pub kind: OpKind,
     /// "1a2b3c4d Fix the parser", "feature (2 of 5)", "Merge branch 'x'"; may be empty.
     pub detail: String,
+    /// The message git prepared for the commit Continue makes, without its
+    /// comment lines ("# Conflicts:"); empty if there is none.
+    pub message: String,
+}
+
+/// The files git reads the message of the commit Continue makes from, in the
+/// git directory: a rebase has its own beside `MERGE_MSG`.
+fn message_files(git_dir: &Path, kind: OpKind) -> Vec<std::path::PathBuf> {
+    let mut files = Vec::new();
+    if kind == OpKind::Rebase && git_dir.join("rebase-merge").is_dir() {
+        files.push(git_dir.join("rebase-merge/message"));
+    }
+    files.push(git_dir.join("MERGE_MSG"));
+    files
+}
+
+/// `text` without the lines git drops (`comment` and what follows on them),
+/// and the blank lines at the end.
+pub fn without_comments(text: &str, comment: char) -> String {
+    let lines: Vec<&str> = text.lines().filter(|line| !line.starts_with(comment)).collect();
+    lines.join("\n").trim_end().to_string()
+}
+
+/// The character that starts a comment line in a message: `core.commentChar`, or `#`.
+fn comment_char(repo: &gix::Repository) -> char {
+    let value = repo.config_snapshot().string("core.commentChar").map(|value| value.to_string());
+    match value.as_deref() {
+        Some(value) if value != "auto" => value.chars().next().unwrap_or('#'),
+        _ => '#',
+    }
 }
 
 /// The operation in progress in the repository at `repo`, if any. Bisect is
@@ -149,7 +185,12 @@ pub fn in_progress(repo: &gix::Repository) -> Option<Operation> {
         }
         OpKind::Am => None,
     };
-    Some(Operation { kind, detail: detail.unwrap_or_default() })
+    let message = match kind.takes_message() {
+        true => message_files(git_dir, kind).iter().find_map(|file| std::fs::read_to_string(file).ok()),
+        false => None,
+    };
+    let message = message.map_or_else(String::new, |text| without_comments(&text, comment_char(repo)));
+    Some(Operation { kind, detail: detail.unwrap_or_default(), message })
 }
 
 /// How a file conflicts: the two letters of `git status` for an unmerged path.
@@ -239,7 +280,14 @@ pub fn mark_resolved(repo: &Path, path: &str) -> Result<()> {
 }
 
 /// Finish the operation; git refuses while files are still in conflict.
-pub fn continue_op(repo: &Path, kind: OpKind) -> Result<()> {
+/// With a `message`, the commit it makes has that one in place of git's.
+pub fn continue_op(repo: &Path, kind: OpKind, message: Option<&str>) -> Result<()> {
+    if let Some(message) = message.filter(|_| kind.takes_message()) {
+        let git_dir = gix::open(repo)?.git_dir().to_path_buf();
+        for file in message_files(&git_dir, kind) {
+            std::fs::write(file, format!("{}\n", message.trim_end()))?;
+        }
+    }
     run_git(repo, &kind.continue_args(), None).map(drop)
 }
 
@@ -340,13 +388,13 @@ mod tests {
             conflicts(dir),
             vec![("a.txt".into(), ConflictKind::BothModified), ("b.txt".into(), ConflictKind::DeletedByThem)]
         );
-        assert!(continue_op(dir, OpKind::Merge).is_err(), "conflicts left");
+        assert!(continue_op(dir, OpKind::Merge, None).is_err(), "conflicts left");
 
         take_side(dir, "a.txt", ConflictKind::BothModified, true).unwrap();
         assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "theirs\n");
         take_side(dir, "b.txt", ConflictKind::DeletedByThem, false).unwrap();
         assert!(conflicts(dir).is_empty());
-        continue_op(dir, OpKind::Merge).unwrap();
+        continue_op(dir, OpKind::Merge, None).unwrap();
         assert_eq!(in_progress(dir), None);
         assert_eq!(git(dir, &["log", "-1", "--format=%B"]).trim(), "Merge branch 'other'", "no # Conflicts lines");
         assert_eq!(std::fs::read_to_string(dir.join("b.txt")).unwrap(), "b changed\n");
@@ -367,10 +415,38 @@ mod tests {
         std::fs::write(dir.join("a.txt"), "both\n").unwrap();
         mark_resolved(dir, "a.txt").unwrap();
         take_side(dir, "b.txt", ConflictKind::DeletedByThem, false).unwrap();
-        continue_op(dir, OpKind::CherryPick).unwrap();
+        continue_op(dir, OpKind::CherryPick, None).unwrap();
         assert_eq!(in_progress(dir), None);
         assert_eq!(git(dir, &["log", "-1", "--format=%B"]).trim(), "other side", "no # Conflicts lines");
         assert_eq!(git(dir, &["show", "HEAD:a.txt"]).trim(), "both");
+    }
+
+    #[test]
+    fn continue_with_a_changed_message() {
+        assert_eq!(without_comments("Fix it\n\n# Conflicts:\n#\ta.txt\n\n", '#'), "Fix it");
+        assert_eq!(without_comments("Fix it\n; note\n# kept\n", ';'), "Fix it\n# kept");
+        // Theirs where it has the file, so that something changes; a rebase swaps the sides.
+        let resolve = |dir: &Path| {
+            for (path, kind) in conflicts(dir) {
+                take_side(dir, &path, kind, kind.exists_on(true)).unwrap();
+            }
+        };
+        for (start, kind, prepared) in [
+            (vec!["merge", "other"], OpKind::Merge, "Merge branch 'other'"),
+            (vec!["cherry-pick", "other"], OpKind::CherryPick, "other side"),
+            (vec!["rebase", "other"], OpKind::Rebase, "our side"),
+        ] {
+            let (_tmp, dir) = temp_repo();
+            let dir = dir.as_path();
+            conflicting_branches(dir);
+            assert!(run_git(dir, &start, None).is_err());
+            let op = in_progress(dir).unwrap();
+            assert_eq!((op.kind, op.message.as_str()), (kind, prepared), "{kind:?}");
+            resolve(dir);
+            continue_op(dir, kind, Some("Changed\n\nWith a body")).unwrap();
+            assert_eq!(in_progress(dir), None, "{kind:?}");
+            assert_eq!(git(dir, &["log", "-1", "--format=%B"]).trim(), "Changed\n\nWith a body", "{kind:?}");
+        }
     }
 
     #[test]

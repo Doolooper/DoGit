@@ -38,6 +38,7 @@ impl Changes {
         if path != self.blame_of {
             self.blame = None;
             self.blame_of = path;
+            self.blame_at = None;
             self.blame_scroll.scroll_to_item_strict(0, ScrollStrategy::Top);
         }
         let Some(entry) = entry.filter(can_blame) else {
@@ -59,6 +60,35 @@ impl Changes {
             })
             .ok();
         });
+    }
+
+    /// The blame, once read, while it is shown.
+    pub(super) fn shown_blame(&self) -> Option<Arc<file_history::Blame>> {
+        match &self.blame {
+            Some(Ok(blame)) if self.blame_on => Some(Arc::clone(blame)),
+            _ => None,
+        }
+    }
+
+    /// Move the blame's line `by` lines.
+    pub(super) fn step_blame(&mut self, by: isize, cx: &mut Context<Self>) {
+        if let Some(blame) = self.shown_blame() {
+            self.blame_at = blame_view::step(&blame, self.blame_at, by, &self.blame_scroll);
+            cx.notify();
+        }
+    }
+
+    /// Its name in the history: before a rename that is staged.
+    fn history_path(entry: &StatusEntry) -> String {
+        entry.orig_path.clone().unwrap_or_else(|| entry.path.clone())
+    }
+
+    /// Enter in the blame: the commit that last changed the line, in the history.
+    pub(super) fn open_blame_line(&mut self, cx: &mut Context<Self>) {
+        let (Some(blame), Some(entry)) = (self.shown_blame(), self.shown_entry()) else { return };
+        if let Some(id) = blame_view::commit_of(&blame, self.blame_at) {
+            cx.emit(ShowCommit(id, Self::history_path(entry)));
+        }
     }
 
     /// What the find bar looks in while the blame is shown.
@@ -101,12 +131,21 @@ impl Changes {
             (_, None) => diff_view::note("Running git blame…", weak),
             (_, Some(Err(error))) => diff_view::note(error, color(theme.palette.deleted)),
             (Some(entry), Some(Ok(blame))) => {
-                // Its name in the history: before a rename that is staged.
-                let (this, path) = (cx.weak_entity(), entry.orig_path.clone().unwrap_or_else(|| entry.path.clone()));
+                let (this, path) = (cx.weak_entity(), Self::history_path(entry));
                 let pick = move |id: ObjectId, _: &mut Window, cx: &mut App| {
                     this.update(cx, |_, cx| cx.emit(ShowCommit(id, path.clone()))).ok();
                 };
-                blame_view::body(blame, ObjectId::null(gix::hash::Kind::Sha1), &self.blame_scroll, marks, theme, Rc::new(pick))
+                let this = cx.weak_entity();
+                let press = move |line: usize, window: &mut Window, cx: &mut App| {
+                    this.update(cx, |this, cx| {
+                        this.lines_focus.focus(window, cx);
+                        this.blame_at = Some(line);
+                        cx.notify();
+                    })
+                    .ok();
+                };
+                let none = ObjectId::null(gix::hash::Kind::Sha1);
+                blame_view::body(blame, none, &self.blame_scroll, marks, self.blame_at, theme, Rc::new(pick), Rc::new(press))
             }
         }
     }
@@ -114,6 +153,10 @@ impl Changes {
 
 #[cfg(test)]
 impl Changes {
+    pub fn blame_at(&self) -> Option<usize> {
+        self.blame_at
+    }
+
     /// Each line of the blame: the summary of its commit, or "-" when not committed, and its text.
     pub fn blamed(&self) -> Vec<(String, String)> {
         let Some(Ok(blame)) = &self.blame else { return Vec::new() };

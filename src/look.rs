@@ -14,19 +14,26 @@ struct Look {
     code_size: f32,
     ui_font: Option<SharedString>,
     code_font: Option<SharedString>,
+    /// Code is coloured by language.
+    highlight: bool,
 }
 
 impl Global for Look {}
 
 /// Use the sizes of `config` from the next frame on, with fonts GPUI has (`fonts.rs`).
 pub fn apply(config: &Config, ui_font: Option<SharedString>, code_font: Option<SharedString>, cx: &mut App) {
-    cx.set_global(Look { zoom: config.zoom, code_size: config.code_size, ui_font, code_font });
+    cx.set_global(Look { zoom: config.zoom, code_size: config.code_size, ui_font, code_font, highlight: config.highlight });
     cx.refresh_windows();
 }
 
 /// `points` at zoom 1.0, for the size of an element.
 pub fn pt(points: f32) -> Rems {
     rems(points / REM)
+}
+
+/// Whether diffs and blame colour code by language (`highlight` in the config).
+pub fn highlight(cx: &App) -> bool {
+    cx.try_global::<Look>().is_none_or(|look| look.highlight)
 }
 
 pub fn zoom(cx: &App) -> f32 {
@@ -87,11 +94,11 @@ pub fn for_code(points: f32, cx: &App) -> f32 {
     (points * (code_points(cx) / CODE_SIZE).max(1.0)).round()
 }
 
-/// How wide a letter of code is on the screen.
-pub fn code_advance(cx: &App) -> Pixels {
-    let (text, size) = (cx.text_system(), scaled(code_points(cx), cx));
-    text.em_advance(text.resolve_font(&code_font(cx)), size).unwrap_or(size * 0.6)
+/// The size of code text on the screen.
+pub fn code_pixels(cx: &App) -> Pixels {
+    scaled(code_points(cx), cx)
 }
+
 
 pub fn code_font(cx: &App) -> Font {
     font(cx.try_global::<Look>().and_then(|look| look.code_font.clone()).unwrap_or_else(|| built_in_code_font().into()))

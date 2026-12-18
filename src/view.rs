@@ -46,6 +46,7 @@ use crate::filters;
 use crate::search::{self, Query};
 use crate::suggest::{self, Sources, Suggestion};
 use crate::settings::{self, Settings, SettingsEvent};
+use crate::log_view::LogView;
 use crate::shortcut_list::{Closed, ShortcutList};
 use crate::shortcuts::{self, Action};
 use crate::stashes::Stashes;
@@ -253,6 +254,7 @@ pub struct DoGit {
     commit_menu: Entity<CommitMenu>,
     settings: Entity<Settings>,
     shortcuts: Entity<ShortcutList>,
+    log: Entity<LogView>,
     closing: Entity<Closing>,
     /// The icon in the menu bar or tray, where there is one.
     tray: Option<Tray>,
@@ -286,6 +288,8 @@ pub struct DoGit {
     /// The file blamed last, whose place in the list is kept.
     blamed: Option<String>,
     blame_scroll: UniformListScrollHandle,
+    /// The line of the blame the keys are on, while it has the keyboard.
+    blame_at: Option<usize>,
     details_scroll: ScrollHandle,
     files_scroll: UniformListScrollHandle,
     /// In points at zoom 1.0.
@@ -393,10 +397,13 @@ impl DoGit {
         cx.subscribe_in(&settings, window, |this, _, event: &SettingsEvent, window, cx| match event {
             SettingsEvent::Closed => this.picker_closed(window, cx),
             SettingsEvent::Shortcuts => this.show_shortcuts(&ShowShortcuts, window, cx),
+            SettingsEvent::Log => this.show_log(window, cx),
         })
         .detach();
         let shortcuts = cx.new(|cx| ShortcutList::new(settings.clone(), cx));
         cx.subscribe_in(&shortcuts, window, |this, _, _: &Closed, window, cx| this.picker_closed(window, cx)).detach();
+        let log = cx.new(LogView::new);
+        cx.subscribe_in(&log, window, |this, _, _: &Closed, window, cx| this.picker_closed(window, cx)).detach();
         let closing = cx.new(|cx| Closing::new(settings.clone(), cx));
         cx.subscribe_in(&closing, window, |this, _, closing::Closed(before): &closing::Closed, window, cx| match before {
             Some(before) => before.focus(window, cx),
@@ -422,6 +429,12 @@ impl DoGit {
         let (focus, files_focus) = (cx.focus_handle(), cx.focus_handle());
         cx.on_focus(&focus, window, |this, _, _| this.in_files = false).detach();
         cx.on_focus(&files_focus, window, |this, _, _| this.in_files = true).detach();
+        // The line of the blame is shown while the keys are there.
+        cx.on_blur(&diff_focus, window, |this, _, cx| {
+            this.blame_at = None;
+            cx.notify();
+        })
+        .detach();
         focus.focus(window, cx);
         let mut this = Self {
             focus,
@@ -438,6 +451,7 @@ impl DoGit {
             commit_menu,
             settings,
             shortcuts,
+            log,
             closing,
             tray: None,
             serving: Task::ready(()),
@@ -459,6 +473,7 @@ impl DoGit {
             blame: false,
             blamed: None,
             blame_scroll: UniformListScrollHandle::new(),
+            blame_at: None,
             details_scroll: ScrollHandle::new(),
             files_scroll: UniformListScrollHandle::new(),
             details_width: 380.0,
@@ -1015,6 +1030,7 @@ impl DoGit {
         if self.blamed.as_ref() != Some(&path) {
             self.blame_scroll.scroll_to_item_strict(0, ScrollStrategy::Top);
             self.blamed = Some(path.clone());
+            self.blame_at = None;
         }
         self.blaming = cx.spawn(async move |this, cx| {
             if !delay.is_zero() {
@@ -1029,6 +1045,31 @@ impl DoGit {
             })
             .ok();
         });
+    }
+
+    /// The blame that is shown, once read.
+    fn shown_blame(&self) -> Option<Arc<file_history::Blame>> {
+        match &self.selected.as_ref()?.blame {
+            Some(Ok(blame)) if self.blame => Some(Arc::clone(blame)),
+            _ => None,
+        }
+    }
+
+    /// Move the blame's line `by` lines.
+    fn step_blame(&mut self, by: isize, cx: &mut Context<Self>) {
+        if let Some(blame) = self.shown_blame() {
+            self.blame_at = blame_view::step(&blame, self.blame_at, by, &self.blame_scroll);
+            cx.notify();
+        }
+    }
+
+    /// Enter in the blame: the commit that last changed the line.
+    fn open_blame_line(&mut self, cx: &mut Context<Self>) {
+        let (Some(blame), State::Ready(loaded)) = (self.shown_blame(), &self.state) else { return };
+        let path = self.blamed.clone();
+        if let Some(&commit) = blame_view::commit_of(&blame, self.blame_at).and_then(|id| loaded.repo.index_of.get(&id)) {
+            self.go_to(commit, path, cx);
+        }
     }
 
     /// The menu of a commit, which is selected.
@@ -1083,6 +1124,13 @@ impl DoGit {
         self.commit_menu.update(cx, |menu, cx| menu.close(cx));
         self.settings.update(cx, Settings::close);
         self.shortcuts.update(cx, ShortcutList::close);
+        self.log.update(cx, LogView::close);
+    }
+
+    fn show_log(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_open(cx);
+        self.close_pickers(cx);
+        self.log.update(cx, |log, cx| log.open(window, cx));
     }
 
     fn show_shortcuts(&mut self, _: &ShowShortcuts, window: &mut Window, cx: &mut Context<Self>) {
@@ -1104,7 +1152,7 @@ impl DoGit {
     /// Take the keyboard back, unless the other window opened in its place.
     fn picker_closed(&self, window: &mut Window, cx: &mut Context<Self>) {
         let open = self.branch_picker.read(cx).is_open() || self.repo_picker.read(cx).is_open() || self.file_menu.read(cx).is_open();
-        if !open && !self.commit_menu.read(cx).is_open() && !self.settings.read(cx).is_open() && !self.shortcuts.read(cx).is_open() {
+        if !open && !self.commit_menu.read(cx).is_open() && !self.settings.read(cx).is_open() && !self.shortcuts.read(cx).is_open() && !self.log.read(cx).is_open() {
             self.focus_mode(window, cx);
         }
     }
@@ -1241,7 +1289,18 @@ impl DoGit {
     /// Tab: from the history to the files of the commit, and back.
     fn next_list(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.mode == Mode::History {
-            self.in_files = !self.in_files;
+            // The history, its files, and the blame when it is shown.
+            if self.in_files && !self.diff_focus.is_focused(window) && self.shown_blame().is_some() {
+                self.diff_focus.focus(window, cx);
+                self.step_blame(0, cx);
+                return;
+            }
+            if self.diff_focus.is_focused(window) {
+                self.blame_at = None;
+                self.in_files = false;
+            } else {
+                self.in_files = !self.in_files;
+            }
             self.focus_mode(window, cx);
         } else if self.mode == Mode::Changes {
             self.with_changes(cx, |changes, cx| changes.next_list(window, cx));
@@ -2154,7 +2213,17 @@ impl DoGit {
                     })
                     .ok();
                 };
-                blame_view::body(blame, loaded.repo.commits[selected.commit].id, &self.blame_scroll, marks, theme, Rc::new(pick))
+                let this = cx.weak_entity();
+                let press = move |line: usize, window: &mut Window, cx: &mut App| {
+                    this.update(cx, |this, cx| {
+                        this.diff_focus.focus(window, cx);
+                        this.blame_at = Some(line);
+                        cx.notify();
+                    })
+                    .ok();
+                };
+                let current = loaded.repo.commits[selected.commit].id;
+                blame_view::body(blame, current, &self.blame_scroll, marks, self.blame_at, theme, Rc::new(pick), Rc::new(press))
             }
         };
         div()
@@ -2166,6 +2235,17 @@ impl DoGit {
             // Where the keyboard is, so is what is searched.
             .track_focus(&self.diff_focus)
             .on_action(cx.listener(|this, _: &Search, window, cx| this.find.update(cx, |find, cx| find.open(window, cx))))
+            // In the blame the keys go through its lines, and Enter shows a line's commit.
+            .when(self.blame, |el| {
+                el.key_context("Blame")
+                    .on_action(cx.listener(|this, _: &Up, _, cx| this.step_blame(-1, cx)))
+                    .on_action(cx.listener(|this, _: &Down, _, cx| this.step_blame(1, cx)))
+                    .on_action(cx.listener(|this, _: &PageUp, _, cx| this.step_blame(-parts::page(&this.blame_scroll, diff_view::ROW, cx), cx)))
+                    .on_action(cx.listener(|this, _: &PageDown, _, cx| this.step_blame(parts::page(&this.blame_scroll, diff_view::ROW, cx), cx)))
+                    .on_action(cx.listener(|this, _: &First, _, cx| this.step_blame(isize::MIN, cx)))
+                    .on_action(cx.listener(|this, _: &Last, _, cx| this.step_blame(isize::MAX, cx)))
+                    .on_action(cx.listener(|this, _: &Confirm, _, cx| this.open_blame_line(cx)))
+            })
             .relative()
             .flex_shrink_0()
             .h(pt(self.diff_height))
@@ -2237,8 +2317,12 @@ fn history_row(
                     .gap_2()
                     .items_center()
                     .when_some(loaded.badges.get(&commit.id), |el, badges| {
-                        el.child(parts::badges(badges, theme)).when_some(badges.folded.first().cloned(), |el, first| {
+                        let marks = |name: &str| query.map_or(Vec::new(), |q| q.marks(name));
+                        // A folded one that matches lights up the chip.
+                        let found = badges.folded.iter().any(|name| !marks(name).is_empty());
+                        el.child(parts::badges(badges, &marks, theme)).when_some(badges.folded.first().cloned(), |el, first| {
                             let more = div().id("folded").debug_selector(|| "folded".into()).flex_shrink_0().px_1().rounded(pt(3.0)).text_color(weak).cursor_pointer();
+                            let more = more.when(found, |el| el.font_weight(gpui::FontWeight::BOLD).bg(color(theme.palette.modified).opacity(0.35)));
                             el.child(more.hover(move |el| el.bg(color(theme.line))).child(format!("+{}", badges.folded.len())).tooltip(parts::tip(badges.about_folded())).on_click(cx.listener(
                                 move |this, _: &ClickEvent, window, cx| {
                                     cx.stop_propagation();
@@ -2352,6 +2436,7 @@ impl Render for DoGit {
             .child(self.commit_menu.clone())
             .child(self.settings.clone())
             .child(self.shortcuts.clone())
+            .child(self.log.clone())
             // Over the others, which stay open.
             .child(self.closing.clone())
     }
@@ -2761,7 +2846,9 @@ mod tests {
         std::fs::write(repo.join("a.txt"), lines(1, "")).unwrap();
         git(&repo, &["add", "."]);
         git(&repo, &["commit", "-q", "-m", "first"]);
-        std::fs::write(repo.join("a.txt"), lines(1, &format!("{} Needle", " far".repeat(100)))).unwrap();
+        // Far to the right, after a tab and wide characters.
+        let far = format!("{}\t{} Needle", " far".repeat(60), "界".repeat(40));
+        std::fs::write(repo.join("a.txt"), lines(1, &far)).unwrap();
         git(&repo, &["commit", "-q", "-am", "second"]);
         let (view, cx) = &mut open(&repo, cx);
         keys(cx, &cmd("alt-f"));
@@ -2773,6 +2860,17 @@ mod tests {
         // It is far to the right, and is scrolled to.
         let offset = |cx: &mut VisualTestContext| view.read_with(cx, |view, _| look::of_list(&view.diff_scroll).offset());
         assert!(offset(cx).x < px(-1000.0), "{:?}", offset(cx));
+        // Measured as the line is laid out, the match is in view.
+        let shown = format!("line 50{}", far.replace('\t', "    "));
+        let (left, right, width) = cx.update(|window, cx| {
+            let run = gpui::TextRun { len: shown.len(), font: look::code_font(cx), color: gpui::black(), background_color: None, underline: None, strikethrough: None };
+            let layout = window.text_system().layout_line(shown.as_str(), look::code_pixels(cx), &[run], None);
+            let start = look::scaled(look::for_code(diff_view::GUTTER, cx), cx);
+            let width = view.read(cx).diff_scroll.0.borrow().base_handle.bounds().size.width;
+            (start + layout.x_for_index(shown.len() - 6), start + layout.x_for_index(shown.len()), width)
+        });
+        let x = offset(cx).x;
+        assert!(left + x >= px(0.0) && right + x <= width, "{left:?} {right:?} {x:?} {width:?}");
         keys(cx, "enter down");
         assert_eq!(finds(view, cx), (Some(23), 4));
         keys(cx, "shift-enter shift-enter shift-enter");
@@ -2891,6 +2989,11 @@ mod tests {
         keys(cx, "down enter");
         cx.run_until_parked();
         assert_eq!(blamed(cx), "first:one -:TWO -:three");
+        // Tab goes to its lines; Enter on one not committed does nothing, Tab goes back.
+        keys(cx, "tab down enter");
+        assert_eq!((changes.read_with(cx, |changes, _| changes.blame_at()), view.read_with(cx, |view, _| view.mode)), (Some(1), Mode::Changes));
+        keys(cx, "tab");
+        assert_eq!(changes.read_with(cx, |changes, _| changes.blame_at()), None);
         // A committed line shows its commit in the history; one not committed does nothing.
         press_on("blame-1", MouseButton::Left, cx);
         cx.run_until_parked();
@@ -3665,7 +3768,7 @@ mod tests {
         let (view, changes, cx) = &mut open_changes(&repo, cx);
         assert_eq!(lists(changes, cx), ["a.txt b.txt", "d.txt", "c.txt"]);
         assert_eq!(changes.read_with(cx, |c, _| c.shown().map(String::from)).as_deref(), Some("a.txt"));
-        keys(cx, "space");
+        keys(cx, "enter");
         let (labels, at) = menu(changes, cx).unwrap();
         assert!(labels.starts_with("Mark resolved, Use ours, Use theirs, Open in editor") && at == 0, "{labels} {at}");
         keys(cx, "down down enter");
@@ -3681,10 +3784,15 @@ mod tests {
         assert_eq!(menu(changes, cx).unwrap().0, "Mark resolved, Use ours, Use theirs (delete the file)");
         keys(cx, "down enter");
         assert_eq!(lists(changes, cx), ["", "d.txt", "a.txt c.txt"]); // ours is what HEAD has
+        // The commit box has git's message, without the "# Conflicts" lines; it is changed.
+        let message = changes.read_with(cx, |c, _| c.message().clone());
+        assert_eq!(message.read_with(cx, |field, _| field.text().to_string()), "Merge branch 'other'");
+        message.update(cx, |field, cx| field.set_text("Merge other\n\nBy hand", cx));
         changes.update(cx, |changes, cx| changes.press_continue(cx));
         cx.run_until_parked();
         changes.read_with(cx, |c, _| assert_eq!((c.error(), c.info(), c.needs_attention()), (None, Some("Finished the merge"), false)));
-        assert_eq!(git(&repo, &["log", "-1", "--format=%s"]).trim(), "Merge branch 'other'");
+        assert_eq!(git(&repo, &["log", "-1", "--format=%B"]).trim(), "Merge other\n\nBy hand");
+        assert_eq!(message.read_with(cx, |field, _| field.text().to_string()), "");
         assert_eq!(git(&repo, &["rev-list", "--parents", "-1", "HEAD"]).split_whitespace().count(), 3);
         assert_eq!(rows(view, cx), 4);
     }
@@ -4649,6 +4757,21 @@ mod tests {
         assert_eq!(shown_file(view, cx), "new.txt");
         press_on("show-blame", MouseButton::Left, cx);
         assert_eq!(blamed(view, cx), ["first: one", "edit: TWO", "first: three", "first: four", "first: five"]);
+        // With the keys: the switch gave the blame the keyboard, and Down goes to line 1.
+        let blame_at = |cx: &mut VisualTestContext| view.read_with(cx, |view, _| view.blame_at);
+        keys(cx, "down");
+        assert_eq!(blame_at(cx), Some(0));
+        // Tab goes to the history, then to the files, then back to the blame.
+        keys(cx, "tab");
+        assert_eq!(blame_at(cx), None);
+        keys(cx, "tab tab");
+        assert_eq!(blame_at(cx), Some(0));
+        // Down to line 2, and Enter shows its commit.
+        keys(cx, "down down up");
+        assert_eq!(blame_at(cx), Some(1));
+        keys(cx, "enter");
+        assert_eq!(selected_message(view, cx), "edit");
+        wait_for_blame(cx);
         // The commit column of line 1: the file has its old name there, and the blame stays on.
         press_on("blame-0", MouseButton::Left, cx);
         assert_eq!((selected_message(view, cx), shown_file(view, cx)), ("first".into(), "old.txt".into()));
@@ -5640,12 +5763,51 @@ mod tests {
         // The keyboard is back.
         keys(cx, "down");
         assert_eq!(selected(view, cx), Some(1));
-        // From the settings menu, where it comes after the four choices.
-        keys(cx, &format!("{} down down down down enter", cmd(",")));
+        // From the settings menu, where it comes after the five choices.
+        keys(cx, &format!("{} down down down down down enter", cmd(",")));
         assert!(open(cx) && !settings.read_with(cx, |settings, _| settings.is_open()));
         keys(cx, "enter down");
         assert!(!open(cx));
         assert_eq!(selected(view, cx), Some(2));
+    }
+
+    #[gpui::test]
+    fn code_colours_can_be_turned_off(cx: &mut TestAppContext) {
+        let (_tmp, repo) = sixty();
+        let dir = temp_dir();
+        let file = dir.0.join("config.toml");
+        let (_view, cx) = &mut open_with(Some(&repo), Box::new(RepoList::default), Config::load_file(file.clone()), cx);
+        let on = |cx: &mut VisualTestContext| cx.update(|_, cx| look::highlight(cx));
+        assert!(on(cx));
+        keys(cx, &cmd(","));
+        press_on("highlight-Off", MouseButton::Left, cx);
+        assert!(!on(cx));
+        assert!(std::fs::read_to_string(&file).unwrap().contains("\nhighlight = false\n"));
+        // With the keys, on its row after the four of the look.
+        keys(cx, "down down down down right");
+        assert!(on(cx));
+    }
+
+    #[gpui::test]
+    fn the_log_window_shows_the_entries_and_closes(cx: &mut TestAppContext) {
+        let (_tmp, repo) = sixty();
+        let (view, cx) = &mut open(&repo, cx);
+        let log = view.read_with(cx, |view, _| view.log.clone());
+        let entry = |what: &str| crate::errlog::Entry { time: "2026-12-18 10:00:00 UTC".into(), what: what.into(), message: "fatal: no".into() };
+        cx.update(|window, cx| log.update(cx, |log, cx| log.show(Some(vec![entry("git fetch"), entry("git push")]), window, cx)));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("log-window").is_some() && cx.debug_bounds("log-1").is_some());
+        // It keeps the keys of the window behind it, and Escape closes it.
+        keys(cx, "down");
+        assert_eq!(selected(view, cx), Some(0));
+        keys(cx, "escape");
+        assert!(!log.read_with(cx, |log, _| log.is_open()));
+        keys(cx, "down");
+        assert_eq!(selected(view, cx), Some(1));
+        // With logging off, as in tests, there is nothing to read.
+        view.update_in(cx, |view, window, cx| view.show_log(window, cx));
+        cx.run_until_parked();
+        assert!(log.read_with(cx, |log, _| log.is_open()) && cx.debug_bounds("log-0").is_none());
     }
 
     #[gpui::test]
@@ -5959,7 +6121,7 @@ mod tests {
         keys(cx, &cmd(","));
         press_on("closing-Quit", MouseButton::Left, cx);
         assert_eq!(saved(), CloseToTray::No);
-        keys(cx, "down down down down left left");
+        keys(cx, "down down down down down left left");
         assert_eq!(saved(), CloseToTray::Ask);
         keys(cx, "right right right escape");
         assert_eq!(saved(), CloseToTray::No);
@@ -6132,8 +6294,8 @@ mod tests {
         cx.run_until_parked();
         press_on("sign-in-On", MouseButton::Left, cx);
         assert!(system.get().0);
-        // Below the four rows of the look; there is no tray here.
-        keys(cx, "down down down down left");
+        // Below the four rows of the look and Code colours; there is no tray here.
+        keys(cx, "down down down down down left");
         assert!(!system.get().0);
         keys(cx, "right right");
         assert!(system.get().0);

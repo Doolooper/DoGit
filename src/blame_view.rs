@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use gix::ObjectId;
-use gpui::{AnyElement, App, ClickEvent, ListHorizontalSizingBehavior, UniformListScrollHandle, Window, div, prelude::*, uniform_list};
+use gpui::{AnyElement, App, ClickEvent, ListHorizontalSizingBehavior, MouseButton, MouseDownEvent, ScrollStrategy, UniformListScrollHandle, Window, div, prelude::*, uniform_list};
 
 use crate::diff_view::{self, ROW};
 use crate::file_history::Blame;
@@ -27,16 +27,47 @@ pub const GUTTER: f32 = COMMIT + NUMBER + 16.0;
 /// Called with the commit whose column was clicked.
 pub type OnPick = Rc<dyn Fn(ObjectId, &mut Window, &mut App)>;
 
+/// Called with the line the mouse went down on.
+pub type OnPress = Rc<dyn Fn(usize, &mut Window, &mut App)>;
+
+/// The line the keys go to from `at`, `by` lines on, and scroll to it.
+pub fn step(blame: &Blame, at: Option<usize>, by: isize, scroll: &UniformListScrollHandle) -> Option<usize> {
+    let to = crate::nav::step(at, blame.lines.len(), by)?;
+    scroll.scroll_to_item(to, ScrollStrategy::Nearest);
+    Some(to)
+}
+
+/// The commit that last changed line `at`, if it is committed.
+pub fn commit_of(blame: &Blame, at: Option<usize>) -> Option<ObjectId> {
+    let id = blame.commits[blame.lines.get(at?)?.commit].id;
+    (!id.is_null()).then_some(id)
+}
+
 /// The lines; those that `current` (the commit shown, or `ObjectId::null()`
-/// for the working copy) wrote are tinted.
-pub fn body(blame: &Arc<Blame>, current: ObjectId, scroll: &UniformListScrollHandle, marks: Option<Marks>, theme: &'static Theme, pick: OnPick) -> AnyElement {
+/// for the working copy) wrote are tinted, and line `at` is where the keys are.
+#[allow(clippy::too_many_arguments)]
+pub fn body(
+    blame: &Arc<Blame>,
+    current: ObjectId,
+    scroll: &UniformListScrollHandle,
+    marks: Option<Marks>,
+    at: Option<usize>,
+    theme: &'static Theme,
+    pick: OnPick,
+    press: OnPress,
+) -> AnyElement {
     if blame.lines.is_empty() {
         return diff_view::note("The file is empty.", color(theme.weak));
     }
     let widest = (0..blame.lines.len()).max_by_key(|&i| blame.lines[i].text.len());
     let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
     let shown = Arc::clone(blame);
-    let list = uniform_list("blame", blame.lines.len(), move |range, _, cx| range.map(|i| row(&shown, i, current, now, marks.as_ref(), theme, &pick, cx)).collect())
+    let list = uniform_list("blame", blame.lines.len(), move |range, _, cx| {
+        range.map(|i| row(&shown, i, current, now, marks.as_ref(), theme, &pick, cx).when(at == Some(i), |el| el.bg(color(theme.selection))).on_mouse_down(MouseButton::Left, {
+            let press = Rc::clone(&press);
+            move |_: &MouseDownEvent, window, cx| press(i, window, cx)
+        })).collect()
+    })
         .with_width_from_item(widest)
         .with_horizontal_sizing_behavior(ListHorizontalSizingBehavior::Unconstrained)
         .size_full()
@@ -86,5 +117,5 @@ fn row(blame: &Blame, i: usize, current: ObjectId, now: i64, marks: Option<&Mark
         .when(first && i > 0, |el| el.border_t_1().border_color(color(theme.line)))
         .child(gutter)
         .child(div().w(width(NUMBER)).flex_shrink_0().text_right().text_color(weak).child((i + 1).to_string()))
-        .child(div().pl_4().pr_4().child(parts::code_line(&line.text, blame.lang, line.state, (&[], gpui::transparent_black()), &found, theme)))
+        .child(div().pl_4().pr_4().child(parts::code_line(&line.text, blame.lang.filter(|_| look::highlight(cx)), line.state, (&[], gpui::transparent_black()), &found, theme)))
 }

@@ -33,7 +33,8 @@ pub enum Token {
 pub enum State {
     #[default]
     Code,
-    Comment,
+    /// Inside a block comment, this many deep (more than one only where they nest).
+    Comment(u8),
     /// Inside the language's quote number `n`.
     Quote(u8),
     /// Inside a Rust raw string closed by `"` and this many `#`.
@@ -74,6 +75,8 @@ pub struct Language {
     pub name: &'static str,
     line_comments: &'static [&'static str],
     block_comment: Option<(&'static str, &'static str)>,
+    /// A block comment inside one does not end it (Rust, Swift, Haskell).
+    nested_comments: bool,
     /// Longer openings first (`"""` before `"`).
     quotes: &'static [Quote],
     keywords: &'static [&'static str],
@@ -118,6 +121,7 @@ const BASE: Language = Language {
     name: "",
     line_comments: &[],
     block_comment: None,
+    nested_comments: false,
     quotes: &[],
     keywords: &[],
     constants: &[],
@@ -145,6 +149,7 @@ static RUST: Language = Language {
     name: "Rust",
     line_comments: &["//"],
     block_comment: C_COMMENTS,
+    nested_comments: true,
     quotes: &[q("\"", "\"", true, true)],
     keywords: &[
         "as", "async", "await", "break", "const", "continue", "crate", "dyn", "else", "enum", "extern", "fn", "for", "if", "impl", "in", "let",
@@ -214,6 +219,7 @@ static KOTLIN: Language = Language {
     name: "Kotlin",
     line_comments: &["//"],
     block_comment: C_COMMENTS,
+    nested_comments: true,
     quotes: &[q("\"\"\"", "\"\"\"", false, true), DQ, SQ],
     keywords: &[
         "abstract", "annotation", "as", "break", "by", "catch", "class", "companion", "const", "constructor", "continue", "data", "do", "else",
@@ -230,6 +236,7 @@ static SWIFT: Language = Language {
     name: "Swift",
     line_comments: &["//"],
     block_comment: C_COMMENTS,
+    nested_comments: true,
     quotes: &[q("\"\"\"", "\"\"\"", true, true), DQ],
     keywords: &[
         "any", "as", "associatedtype", "async", "await", "break", "case", "catch", "class", "continue", "default", "defer", "deinit", "do",
@@ -239,6 +246,72 @@ static SWIFT: Language = Language {
     ],
     constants: &["true", "false", "nil", "self"],
     capital_types: true,
+    ..BASE
+};
+
+static DART: Language = Language {
+    name: "Dart",
+    line_comments: &["//"],
+    block_comment: C_COMMENTS,
+    nested_comments: true,
+    quotes: &[q("\"\"\"", "\"\"\"", true, true), q("'''", "'''", true, true), DQ, SQ],
+    keywords: &[
+        "abstract", "as", "assert", "async", "await", "base", "break", "case", "catch", "class", "const", "continue", "covariant", "default",
+        "deferred", "do", "dynamic", "else", "enum", "export", "extends", "extension", "external", "factory", "final", "finally", "for", "get",
+        "hide", "if", "implements", "import", "in", "interface", "is", "late", "library", "mixin", "new", "on", "operator", "part", "required",
+        "rethrow", "return", "sealed", "set", "show", "static", "super", "switch", "sync", "this", "throw", "try", "typedef", "var", "void",
+        "when", "while", "with", "yield",
+    ],
+    constants: TRUE_FALSE_NULL,
+    capital_types: true,
+    string_prefixes: "r",
+    ..BASE
+};
+
+static ZIG: Language = Language {
+    name: "Zig",
+    line_comments: &["//"],
+    // `\\` starts a line of a multi-line string, which runs to the end of the line.
+    quotes: &[q("\\\\", "\n", false, false), DQ, SQ],
+    keywords: &[
+        "addrspace", "align", "allowzero", "and", "anyframe", "anytype", "asm", "async", "await", "break", "callconv", "catch", "comptime",
+        "const", "continue", "defer", "else", "enum", "errdefer", "error", "export", "extern", "fn", "for", "if", "inline", "linksection",
+        "noalias", "noinline", "nosuspend", "opaque", "or", "orelse", "packed", "pub", "resume", "return", "struct", "suspend", "switch", "test",
+        "threadlocal", "try", "union", "unreachable", "usingnamespace", "var", "volatile", "while",
+    ],
+    constants: &["true", "false", "null", "undefined"],
+    capital_types: true,
+    ..BASE
+};
+
+static ELIXIR: Language = Language {
+    name: "Elixir",
+    line_comments: &["#"],
+    quotes: &[q("\"\"\"", "\"\"\"", true, true), q("'''", "'''", true, true), q("\"", "\"", true, true), SQ],
+    keywords: &[
+        "after", "alias", "and", "case", "catch", "cond", "def", "defdelegate", "defexception", "defguard", "defimpl", "defmacro", "defmacrop",
+        "defmodule", "defp", "defprotocol", "defstruct", "do", "else", "end", "fn", "for", "if", "import", "in", "not", "or", "quote", "raise",
+        "receive", "require", "rescue", "reraise", "super", "throw", "try", "unless", "unquote", "use", "when", "with",
+    ],
+    constants: &["true", "false", "nil"],
+    capital_types: true,
+    ..BASE
+};
+
+static HASKELL: Language = Language {
+    name: "Haskell",
+    line_comments: &["--"],
+    block_comment: Some(("{-", "-}")),
+    nested_comments: true,
+    // Not `'`: it is also a letter of names (`foldl'`).
+    quotes: &[DQ],
+    keywords: &[
+        "as", "case", "class", "data", "default", "deriving", "do", "else", "family", "forall", "foreign", "hiding", "if", "import", "in",
+        "infix", "infixl", "infixr", "instance", "let", "mdo", "module", "newtype", "of", "proc", "qualified", "rec", "then", "type", "where",
+    ],
+    constants: &["True", "False"],
+    capital_types: true,
+    caps_constants: false,
     ..BASE
 };
 
@@ -498,6 +571,10 @@ pub fn language(path: &str) -> Option<&'static Language> {
         "java" | "groovy" | "gradle" | "scala" => &JAVA,
         "kt" | "kts" => &KOTLIN,
         "swift" => &SWIFT,
+        "dart" => &DART,
+        "zig" | "zon" => &ZIG,
+        "ex" | "exs" => &ELIXIR,
+        "hs" => &HASKELL,
         "go" => &GO,
         "js" | "jsx" | "mjs" | "cjs" | "ts" | "tsx" | "mts" | "cts" => &JS,
         "py" | "pyi" | "pyw" => &PYTHON,
@@ -600,6 +677,29 @@ impl Scanner<'_> {
         None
     }
 
+    /// Where a block comment that is `depth` deep at `from` ends (past its
+    /// close), or how deep it still is at the end of the line.
+    fn comment_end(&self, from: usize, depth: u8) -> Result<usize, u8> {
+        let Some((open, close)) = self.lang.block_comment else { return Ok(from) };
+        let (mut i, mut depth) = (from, depth);
+        while i < self.b.len() {
+            let rest = &self.b[i..];
+            if rest.starts_with(close.as_bytes()) {
+                i += close.len();
+                depth -= 1;
+                if depth == 0 {
+                    return Ok(i);
+                }
+            } else if self.lang.nested_comments && rest.starts_with(open.as_bytes()) {
+                i += open.len();
+                depth = depth.saturating_add(1);
+            } else {
+                i += 1;
+            }
+        }
+        Err(depth)
+    }
+
     /// End of a Rust raw string's text from `i`, closed by `"` and `hashes` `#`.
     fn raw_end(&self, i: usize, hashes: u8) -> Option<usize> {
         let mut close = String::from("\"");
@@ -612,18 +712,15 @@ impl Scanner<'_> {
         // Finish what the previous line left open.
         let mut i = match state {
             State::Code => 0,
-            State::Comment => match self.lang.block_comment {
-                Some((_, close)) => match find(self.b, 0, close) {
-                    Some(p) => {
-                        self.push(0..p + close.len(), Token::Comment);
-                        p + close.len()
-                    }
-                    None => {
-                        self.push(0..len, Token::Comment);
-                        return (self.spans, state);
-                    }
-                },
-                None => 0,
+            State::Comment(depth) => match self.comment_end(0, depth) {
+                Ok(end) => {
+                    self.push(0..end, Token::Comment);
+                    end
+                }
+                Err(depth) => {
+                    self.push(0..len, Token::Comment);
+                    return (self.spans, State::Comment(depth));
+                }
             },
             State::Quote(n) => match self.lang.quotes.get(n as usize) {
                 Some(quote) => match self.quote_end(0, quote) {
@@ -673,18 +770,18 @@ impl Scanner<'_> {
                 i = end;
                 continue;
             }
-            if let Some((open, close)) = lang.block_comment
+            if let Some((open, _)) = lang.block_comment
                 && rest.starts_with(open.as_bytes())
             {
-                match find(self.b, i + open.len(), close) {
-                    Some(p) => {
-                        self.push(i..p + close.len(), Token::Comment);
-                        i = p + close.len();
+                match self.comment_end(i + open.len(), 1) {
+                    Ok(end) => {
+                        self.push(i..end, Token::Comment);
+                        i = end;
                         continue;
                     }
-                    None => {
+                    Err(depth) => {
                         self.push(i..len, Token::Comment);
-                        return (self.spans, State::Comment);
+                        return (self.spans, State::Comment(depth));
                     }
                 }
             }
@@ -976,9 +1073,9 @@ mod tests {
         let states = line_states(rust, lines);
         assert_eq!(
             states,
-            [State::Code, State::Comment, State::Comment, State::Quote(0), State::Code, State::RawString(1)]
+            [State::Code, State::Comment(1), State::Comment(1), State::Quote(0), State::Code, State::RawString(1)]
         );
-        let (spans, end) = line(rust, lines[2], State::Comment);
+        let (spans, end) = line(rust, lines[2], State::Comment(1));
         assert_eq!(end, State::Quote(0));
         let got: Vec<_> = spans.iter().map(|(r, t)| (&lines[2][r.clone()], *t)).collect();
         assert_eq!(got, [("end */", Comment), ("let", Keyword), ("\"two", String)]);
@@ -1031,12 +1128,44 @@ mod tests {
     }
 
     #[test]
+    fn nested_block_comments() {
+        let rust = language("a.rs").unwrap();
+        let lines = ["/* outer /* inner */ still", "comment */ let x = 1; /* a /* b", "*/ */ fn"];
+        assert_eq!(line_states(rust, lines), [State::Code, State::Comment(1), State::Comment(2)]);
+        let got: Vec<_> = line(rust, lines[2], State::Comment(2)).0.into_iter().map(|(r, t)| (&lines[2][r], t)).collect();
+        assert_eq!(got, [("*/ */", Comment), ("fn", Keyword)]);
+        // In C the first `*/` ends it.
+        assert_eq!(tokens("a.c", "/* a /* b */ int"), pairs(&[("/* a /* b */", Comment), ("int", Keyword)]));
+        assert_eq!(tokens("a.hs", "{- a {- b -} c -} data T = T -- note"), pairs(&[("{- a {- b -} c -}", Comment), ("data", Keyword), ("T", Type), ("T", Type), ("-- note", Comment)]));
+    }
+
+    #[test]
+    fn more_languages() {
+        assert_eq!(language("lib/main.dart").unwrap().name, "Dart");
+        assert_eq!(language("build.zig").unwrap().name, "Zig");
+        assert_eq!(language("mix.exs").unwrap().name, "Elixir");
+        assert_eq!(language("Main.hs").unwrap().name, "Haskell");
+        assert_eq!(
+            tokens("a.dart", "final name = r'C:\\x'; // why"),
+            pairs(&[("final", Keyword), ("r'C:\\x'", String), ("// why", Comment)])
+        );
+        assert_eq!(
+            tokens("a.zig", "const s = \\\\ raw \"text\" here"),
+            pairs(&[("const", Keyword), ("\\\\ raw \"text\" here", String)])
+        );
+        assert_eq!(
+            tokens("a.ex", "defmodule Hello do @doc \"x\" # note"),
+            pairs(&[("defmodule", Keyword), ("Hello", Type), ("do", Keyword), ("@doc", Function), ("\"x\"", String), ("# note", Comment)])
+        );
+    }
+
+    #[test]
     fn spans_stay_on_char_boundaries() {
         let samples = ["é'x' «r#\"ü", "\"ß\" 'ä", "/* ü */ ünïcode 'ö' r\"é\"", "$é ${ü} @ü <ä>", "'\u{1F600}' x"];
         for path in ["a.rs", "a.py", "a.sh", "a.html", "a.toml", "a.yml", "a.c", "a.lua", "a.md"] {
             let lang = language(path).unwrap();
             for text in samples {
-                for state in [State::Code, State::Comment, State::Quote(0), State::RawString(1)] {
+                for state in [State::Code, State::Comment(1), State::Comment(2), State::Quote(0), State::RawString(1)] {
                     let (spans, _) = line(lang, text, state);
                     for (r, _) in spans {
                         assert!(text.is_char_boundary(r.start) && text.is_char_boundary(r.end), "{path} {text:?} {r:?}");
@@ -1053,7 +1182,7 @@ mod tests {
     fn line_states_match_line() {
         let extra = ["s = '''a", "b''' + r#\"x", "\"# /* c", "d */ $X <a>", "#!/bin/sh", "[section]", "\"\"\"doc", "end\"\"\""];
         let lines: Vec<&str> = include_str!("highlight.rs").lines().chain(include_str!("../README.md").lines()).chain(extra).collect();
-        for path in ["a.rs", "a.py", "a.sh", "a.html", "a.toml", "a.yml", "a.c", "a.lua", "a.md", "a.sql", "a.js"] {
+        for path in ["a.rs", "a.py", "a.sh", "a.html", "a.toml", "a.yml", "a.c", "a.lua", "a.md", "a.sql", "a.js", "a.dart", "a.zig", "a.ex", "a.hs"] {
             let lang = language(path).unwrap();
             let mut state = State::Code;
             let expected: Vec<State> = lines

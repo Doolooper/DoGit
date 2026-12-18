@@ -115,7 +115,8 @@ fn row(diff: &FileDiff, i: usize, picked: bool, found: &[(Range<usize>, bool)], 
         kind => {
             let hue = if kind == LineKind::Added { theme.palette.diff_added_word } else { theme.palette.diff_removed_word };
             let changed = diff.words.get(&i).map_or(&[][..], Vec::as_slice);
-            div().child(parts::code_line(&line.text, diff.lang, line.state, (changed, alpha(hue)), found, theme))
+            let lang = diff.lang.filter(|_| look::highlight(cx));
+            div().child(parts::code_line(&line.text, lang, line.state, (changed, alpha(hue)), found, theme))
         }
     };
     let gutter = div()

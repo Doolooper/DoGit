@@ -92,6 +92,8 @@ pub struct Config {
     pub code_font: String,
     /// Size of code text at zoom 1.0, in points.
     pub code_size: f32,
+    /// Diffs and blame colour code by language.
+    pub highlight: bool,
     pub close_to_tray: CloseToTray,
     /// `[keys]` entries as written: action name and its keys.
     pub keys: Vec<(String, Vec<String>)>,
@@ -114,6 +116,7 @@ impl Default for Config {
             ui_font: String::new(),
             code_font: String::new(),
             code_size: CODE_SIZE,
+            highlight: true,
             close_to_tray: CloseToTray::Ask, keys: Vec::new(),
             problems: Vec::new(),
             text: String::new(),
@@ -226,6 +229,8 @@ impl Config {
                     None => config.problems.push(problem(format!("accent: \"{t}\" is not a colour like \"#2f6fd6\", or \"\""))),
                 },
                 ("general", "accent", _) => config.problems.push(problem("accent: a colour in quotes, like \"#2f6fd6\"".to_string())),
+                ("general", "highlight", Value::Bool(on)) => config.highlight = on,
+                ("general", "highlight", _) => config.problems.push(problem("highlight: true or false".to_string())),
                 ("general", "zoom", Value::Number(z)) if ZOOM_RANGE.contains(&(z as f32)) => config.zoom = z as f32,
                 ("general", "zoom", _) => config.problems.push(problem("zoom: a number from 0.5 to 3.0".to_string())),
                 ("general", "close_to_tray", Value::Bool(yes)) => config.close_to_tray = if yes { CloseToTray::Yes } else { CloseToTray::No },
@@ -268,6 +273,13 @@ impl Config {
         if self.zoom != zoom {
             self.zoom = zoom;
             self.set_value("general", "zoom", &format!("{zoom:.2}"));
+        }
+    }
+
+    pub fn set_highlight(&mut self, on: bool) {
+        if self.highlight != on {
+            self.highlight = on;
+            self.set_value("general", "highlight", if on { "true" } else { "false" });
         }
     }
 
@@ -463,6 +475,7 @@ pub fn default_text(theme: Theme, mac: bool) -> String {
             # but code; code_font for diffs, blame and commit hashes.\n\
             ui_font = \"\"\ncode_font = \"\"\n\
             # Size of code text in points at zoom 1.0 (8 to 24).\ncode_size = 12.5\n";
+    out += "# Colour code in diffs and blame by its language: keywords, strings, comments.\nhighlight = true\n";
     out += "# Closing the window keeps DoGit running in the tray (Windows) or menu bar\n\
             # (macOS): \"ask\" the first time, then true or false. Linux always quits.\n\
             close_to_tray = \"ask\"\n\n[keys]\n";

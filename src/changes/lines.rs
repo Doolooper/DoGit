@@ -14,7 +14,7 @@ use crate::diff_view::{self, Picking};
 use crate::find_bar;
 use crate::discard::Discard;
 use crate::icons;
-use crate::keys::{self, CloseSearch, Collapse, DiscardChanges, Down, Expand, ExtendDown, ExtendUp, First, Last, PageDown, PageUp, Search, ToggleStaged, Up};
+use crate::keys::{self, CloseSearch, Collapse, Confirm, DiscardChanges, Down, Expand, ExtendDown, ExtendUp, First, Last, PageDown, PageUp, Search, ToggleStaged, Up};
 use crate::look::{self, pt};
 use crate::partial::{self, Act, Partial, Pick};
 use crate::parts;
@@ -75,10 +75,15 @@ impl Changes {
         }
     }
 
-    /// Tab: from the files to the lines of the diff, and back.
+    /// Tab: from the files to the lines of the diff or blame, and back.
     pub fn next_list(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.lines_focus.is_focused(window) {
             self.leave_lines(window, cx);
+        } else if self.blame_on {
+            if self.shown_blame().is_some() {
+                self.lines_focus.focus(window, cx);
+                self.step_blame(0, cx);
+            }
         } else if self.split().is_some() {
             self.lines_focus.focus(window, cx);
             if self.pick.is_none() {
@@ -89,6 +94,7 @@ impl Changes {
 
     fn leave_lines(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.pick = None;
+        self.blame_at = None;
         self.focus.focus(window, cx);
         cx.notify();
     }
@@ -185,8 +191,23 @@ impl Changes {
         let context = side.map_or("Lines".into(), |side| format!("Lines {side:?}"));
         let (text, scroll) = if self.blame_on { (self.blame_text(), &self.blame_scroll) } else { (diff_view::text(self.diff.as_ref()), &self.diff_scroll) };
         let marks = self.find.update(cx, |find, cx| find.look_in(text, scroll, cx));
-        // In the blame no lines are picked, and the keys only scroll.
-        let blame = self.blame_on.then(|| div().track_focus(&self.lines_focus).flex_1().min_h_0().child(self.blame_body(marks.clone(), theme, cx)));
+        // In the blame no lines are picked: the keys go through them, and Enter shows a line's commit.
+        let blame = self.blame_on.then(|| {
+            div()
+                .key_context("Blame")
+                .track_focus(&self.lines_focus)
+                .on_action(cx.listener(|this, _: &Up, _, cx| this.step_blame(-1, cx)))
+                .on_action(cx.listener(|this, _: &Down, _, cx| this.step_blame(1, cx)))
+                .on_action(cx.listener(|this, _: &PageUp, _, cx| this.step_blame(-parts::page(&this.blame_scroll, diff_view::ROW, cx), cx)))
+                .on_action(cx.listener(|this, _: &PageDown, _, cx| this.step_blame(parts::page(&this.blame_scroll, diff_view::ROW, cx), cx)))
+                .on_action(cx.listener(|this, _: &First, _, cx| this.step_blame(isize::MIN, cx)))
+                .on_action(cx.listener(|this, _: &Last, _, cx| this.step_blame(isize::MAX, cx)))
+                .on_action(cx.listener(|this, _: &Confirm, _, cx| this.open_blame_line(cx)))
+                .on_action(cx.listener(|this, _: &CloseSearch, window, cx| this.leave_lines(window, cx)))
+                .flex_1()
+                .min_h_0()
+                .child(self.blame_body(marks.clone(), theme, cx))
+        });
         let body = div()
             .key_context(context.as_str())
             .track_focus(&self.lines_focus)

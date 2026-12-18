@@ -24,6 +24,8 @@ pub enum SettingsEvent {
     Closed,
     /// The Keyboard shortcuts window was asked for, in its place.
     Shortcuts,
+    /// The same for the Log window.
+    Log,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -32,13 +34,15 @@ enum Row {
     /// The colours of light or of dark mode.
     Colours { dark: bool },
     Accent,
+    /// Whether code is coloured by language.
+    Highlight,
     /// What closing the window does, where there is a tray.
     Closing,
     /// Whether DoGit starts at sign-in.
     SignIn,
     Shortcuts,
     ConfigFile,
-    LogFolder,
+    Log,
 }
 
 impl Row {
@@ -48,11 +52,12 @@ impl Row {
             Row::Colours { dark: false } => "Light colours",
             Row::Colours { dark: true } => "Dark colours",
             Row::Accent => "Accent",
+            Row::Highlight => "Code colours",
             Row::Closing => "When closed",
             Row::SignIn => autostart::label(),
             Row::Shortcuts => "Keyboard shortcuts",
             Row::ConfigFile => "Edit config file",
-            Row::LogFolder => "Open log folder",
+            Row::Log => "Show log",
         }
     }
 }
@@ -279,7 +284,7 @@ impl Settings {
 
     /// The rows with choices, above the line.
     fn choice_rows(&self) -> Vec<Row> {
-        let mut rows = vec![Row::Theme, Row::Colours { dark: false }, Row::Colours { dark: true }, Row::Accent];
+        let mut rows = vec![Row::Theme, Row::Colours { dark: false }, Row::Colours { dark: true }, Row::Accent, Row::Highlight];
         rows.extend(self.has_tray.then_some(Row::Closing));
         rows.extend(self.sign_in.is_some().then_some(Row::SignIn));
         rows
@@ -288,7 +293,7 @@ impl Settings {
     fn rows(&self) -> Vec<Row> {
         let mut rows = self.choice_rows();
         rows.extend([Row::Shortcuts, Row::ConfigFile]);
-        rows.extend(errlog::folder().map(|_| Row::LogFolder));
+        rows.extend(errlog::folder().map(|_| Row::Log));
         rows
     }
 
@@ -331,7 +336,8 @@ impl Settings {
                 }
             }
             Some(Row::SignIn) => self.set_sign_in(by > 0, cx),
-            Some(Row::Shortcuts | Row::ConfigFile | Row::LogFolder) | None => {}
+            Some(Row::Highlight) => self.change(|config| config.set_highlight(by > 0), cx),
+            Some(Row::Shortcuts | Row::ConfigFile | Row::Log) | None => {}
         }
     }
 
@@ -347,7 +353,10 @@ impl Settings {
                     self.close(cx);
                 }
             }
-            Some(Row::LogFolder) if let Err(error) = errlog::open_folder() => self.error = Some(format!("Could not open the log folder: {error}")),
+            Some(Row::Log) => {
+                self.open = None;
+                cx.emit(SettingsEvent::Log);
+            }
             _ => self.close(cx),
         }
         cx.notify();
@@ -358,7 +367,8 @@ impl Settings {
         let option = |name: &'static str, on: bool| {
             let hover = color(theme.hover);
             div()
-                .id(name)
+                // Rows have the same names, as Off and On: the row tells them apart.
+                .id(gpui::SharedString::from(format!("{row:?}-{name}")))
                 .px_2()
                 .py(pt(2.0))
                 .rounded(pt(4.0))
@@ -402,13 +412,19 @@ impl Settings {
                     .tooltip(parts::tip(about.replace("{place}", tray::place())))
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.set_close_to_tray(choice, cx)))
             })),
+            Row::Highlight => list.gap_1().children([(false, "Off"), (true, "On")].map(|(choice, name)| {
+                option(name, self.config.highlight == choice)
+                    .debug_selector(|| format!("highlight-{name}"))
+                    .when(choice, |el| el.tooltip(parts::tip("Colour keywords, strings and comments in diffs and blame")))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.change(|config| config.set_highlight(choice), cx)))
+            })),
             Row::SignIn => list.gap_1().children([(false, "Off"), (true, "On")].map(|(choice, name)| {
                 option(name, self.sign_in.as_ref().is_some_and(|sign_in| sign_in.enabled == choice))
                     .debug_selector(|| format!("sign-in-{name}"))
                     .when(choice, |el| el.tooltip(parts::tip(format!("Start DoGit in the {} when you sign in, without opening a window", tray::place()))))
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.set_sign_in(choice, cx)))
             })),
-            Row::Shortcuts | Row::ConfigFile | Row::LogFolder => list,
+            Row::Shortcuts | Row::ConfigFile | Row::Log => list,
         }
     }
 
@@ -452,7 +468,7 @@ impl Render for Settings {
         for (i, row) in self.rows().into_iter().skip(choices.len()).enumerate() {
             let (about, hint) = match row {
                 Row::ConfigFile => (format!("{}\nAlso has the keys, the zoom and the fonts.", self.file().unwrap_or(Path::new("")).display()), None),
-                Row::LogFolder => (format!("Failed git commands and crashes are written to {}", errlog::folder().unwrap_or_default().join(errlog::FILE).display()), None),
+                Row::Log => (format!("Failed git commands and crashes, written to {}", errlog::folder().unwrap_or_default().join(errlog::FILE).display()), None),
                 _ => ("All actions and their keys".into(), keys::labels(Action::Shortcuts, cx).into_iter().next()),
             };
             files.push(
