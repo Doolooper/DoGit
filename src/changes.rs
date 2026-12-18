@@ -411,6 +411,11 @@ impl Changes {
         self.list(*side).entries.iter().find(|e| &e.path == path)
     }
 
+    /// Read the diff of the shown file again, as whitespace is ignored or not now.
+    pub fn reread_diff(&mut self, cx: &mut Context<Self>) {
+        self.read_diff(cx);
+    }
+
     /// Read the diff of the shown file, and its blame when that is shown.
     fn read_diff(&mut self, cx: &mut Context<Self>) {
         self.read_blame(cx);
@@ -419,8 +424,8 @@ impl Changes {
             self.diffing = Task::ready(());
             return;
         };
-        let (handle, staged) = (self.handle.clone(), *side == Side::Staged);
-        let job = cx.background_spawn(async move { worktree::entry_diff(&handle.to_thread_local(), &entry, staged) });
+        let (handle, staged, ignore_space) = (self.handle.clone(), *side == Side::Staged, look::ignore_whitespace(cx));
+        let job = cx.background_spawn(async move { worktree::entry_diff(&handle.to_thread_local(), &entry, staged, ignore_space) });
         self.diffing = cx.spawn(async move |this, cx| {
             let diff = job.await;
             this.update(cx, |this, cx| {

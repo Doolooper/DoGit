@@ -52,6 +52,12 @@ as they do on the command line.
   Python, Ruby, Elixir, Haskell, PHP, shell, SQL, config files, HTML/XML,
   CSS, Markdown and more), nested block comments included where the
   language has them. **Code colours** in the settings menu turns it off.
+- **Whitespace**: **Show whitespace** in the settings menu draws spaces as
+  `·` and tabs as `→` in diffs and blame (tabs are four columns wide). The
+  `-w` switch above a diff (⌥⌘W / Ctrl+Alt+W) leaves out changes of
+  whitespace, as `git diff -w`, in every diff, until it is switched off
+  again. Lines staged, unstaged or discarded from such a diff leave the
+  whitespace of the others as it is.
 - **Changes**: unstaged and staged files as folder trees, with a line
   between them that can be dragged; stage or unstage
   a file, a folder or everything, or single hunks and lines of the diff;
@@ -200,6 +206,8 @@ ui_font = "Inter"       # an installed font's name or a font file; "" built in
 code_font = 'C:\Fonts\JetBrainsMono.ttf'  # single quotes: backslashes as written
 code_size = 13          # code text in points at zoom 1.0 (8 to 24)
 highlight = true        # colour code in diffs and blame by its language
+show_whitespace = false # draw spaces as · and tabs as →
+ignore_whitespace = false  # leave changes of whitespace out of diffs
 close_to_tray = "ask"   # "ask", true or false (Windows, macOS)
 
 [keys]
@@ -231,6 +239,7 @@ Control key.
 | Search the history | ⌘F | Ctrl+F |
 | Find in the diff or blame | ⌥⌘F | Ctrl+Alt+F |
 | Show the current branch only, or everything again | ⇧⌘B | Ctrl+Shift+B |
+| Ignore whitespace in diffs, or not | ⌥⌘W | Ctrl+Alt+W |
 | Zoom in / out / actual size | ⌘= / ⌘- / ⌘0 | Ctrl+= / Ctrl+- / Ctrl+0 |
 | Keyboard shortcuts | F1 | F1 |
 | Quit | ⌘Q | Ctrl+Q |

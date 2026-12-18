@@ -46,7 +46,7 @@ impl Changes {
 
     /// Show a diff that was read. What is picked stays if it is the same still.
     pub(super) fn show_diff(&mut self, diff: diff_view::Read) {
-        let same = matches!((&self.diff, &diff), (Some(Ok(old)), Ok(new)) if old.lines == new.lines && old.note == new.note);
+        let same = matches!((&self.diff, &diff), (Some(Ok(old)), Ok(new)) if old.lines == new.lines && old.note == new.note && (old.ignores_space, old.hides_space) == (new.ignores_space, new.hides_space));
         if same && self.diff_of == self.shown {
             return;
         }
@@ -245,7 +245,9 @@ impl Changes {
                     .items_center()
                     .child(div().flex_1())
                     .when_some(split.filter(|_| !self.blame_on), |el, side| el.children(self.picked_buttons(side, theme, cx)))
-                    .when(file.is_some(), |el| el.child(self.blame_switch(theme, cx)).child(find_bar::switch(&self.find, theme, cx))),
+                    .when(file.is_some(), |el| {
+                        el.child(self.blame_switch(theme, cx)).when(!self.blame_on, |el| el.child(diff_view::space_switch(theme, cx))).child(find_bar::switch(&self.find, theme, cx))
+                    }),
             )
             .child(self.find.clone())
             .child(body)

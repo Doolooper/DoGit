@@ -12,7 +12,7 @@ use crate::find::{Found, Options, Text};
 use crate::keys::{self, Down, NextMatch, PageDown, PageUp, PreviousMatch, Up};
 use crate::look::{self, pt};
 use crate::theme::{Theme, color};
-use crate::{diff_view, icons, parts, search};
+use crate::{diff_view, icons, parts, search, whitespace};
 
 pub struct FindBar {
     field: Entity<Field>,
@@ -160,11 +160,14 @@ impl FindBar {
             Text::Diff(_) => diff_view::GUTTER,
             Text::Blame(_) => crate::blame_view::GUTTER,
         };
+        // As drawn: tabs are spaces, or marks (`whitespace.rs`).
         let line = text.line(hit.line);
+        let shown = whitespace::shown(line, look::show_whitespace(cx));
+        let (line, range) = shown.as_ref().map_or((line, hit.range.clone()), |shown| (shown.text.as_str(), shown.range(&hit.range)));
         let run = TextRun { len: line.len(), font: look::code_font(cx), color: gpui::black(), background_color: None, underline: None, strikethrough: None };
         let layout = window.text_system().layout_line(line, look::code_pixels(cx), &[run], None);
         let start = look::scaled(look::for_code(gutter, cx), cx);
-        let (left, right) = (start + layout.x_for_index(hit.range.start), start + layout.x_for_index(hit.range.end));
+        let (left, right) = (start + layout.x_for_index(range.start), start + layout.x_for_index(range.end));
         if left + offset.x < gpui::px(0.0) || right + offset.x > view.width {
             offset.x = if right < view.width { gpui::px(0.0) } else { view.width / 3.0 - left };
             list.set_offset(offset);

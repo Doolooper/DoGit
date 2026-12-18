@@ -13,7 +13,7 @@ actions!(
     [
         Open, Reload, Quit, SwitchBranch, ShowHistory, ShowChanges, ShowStashes, Search, Find, CurrentBranch, CloseSearch, NextMatch, PreviousMatch, Up, Down,
         PageUp, PageDown, First, Last, ExtendUp, ExtendDown, NextList, Expand, Collapse, ToggleStaged, StageAll, UnstageAll, DiscardChanges, Commit, Amend, StashChanges, Confirm, Cancel, ShowInHistory,
-        TogglePin, RemoveRepo, NewBranch, RenameBranch, DeleteBranch, Fetch, Pull, Push, PushTo, OpenSettings, ShowShortcuts, ZoomIn, ZoomOut, ZoomReset
+        TogglePin, RemoveRepo, NewBranch, RenameBranch, DeleteBranch, Fetch, Pull, Push, PushTo, OpenSettings, ShowShortcuts, ZoomIn, ZoomOut, ZoomReset, IgnoreWhitespace
     ]
 );
 
@@ -56,6 +56,7 @@ fn meaning(action: Action) -> (Box<dyn gpui::Action>, &'static str) {
         Action::Search => (Box::new(Search), MAIN),
         Action::Find => (Box::new(Find), MAIN),
         Action::CurrentBranch => (Box::new(CurrentBranch), MAIN),
+        Action::IgnoreWhitespace => (Box::new(IgnoreWhitespace), "DoGit"),
         Action::ZoomIn => (Box::new(ZoomIn), "DoGit"),
         Action::ZoomOut => (Box::new(ZoomOut), "DoGit"),
         Action::ZoomReset => (Box::new(ZoomReset), "DoGit"),
@@ -230,6 +231,7 @@ fn menus() -> [Menu; 3] {
             MenuItem::action("Search the History", Search),
             MenuItem::action("Find in the Diff", Find),
             MenuItem::action("Current Branch Only", CurrentBranch),
+            MenuItem::action("Ignore Whitespace", IgnoreWhitespace),
             MenuItem::separator(),
             MenuItem::action("Zoom In", ZoomIn),
             MenuItem::action("Zoom Out", ZoomOut),

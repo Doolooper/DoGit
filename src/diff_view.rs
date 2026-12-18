@@ -6,13 +6,14 @@ use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use gpui::{AnyElement, App, Div, Hsla, ListHorizontalSizingBehavior, UniformListScrollHandle, div, prelude::*, uniform_list};
+use gpui::{AnyElement, App, ClickEvent, Div, Hsla, ListHorizontalSizingBehavior, UniformListScrollHandle, div, prelude::*, uniform_list};
 
+use crate::actions::Action;
 use crate::diff::{FileDiff, LineKind};
 use crate::find::Text;
 use crate::find_bar::Marks;
 use crate::look::{self, pt};
-use crate::parts;
+use crate::{keys, parts};
 use crate::theme::{Theme, alpha, color};
 
 pub const ROW: f32 = 18.0;
@@ -116,7 +117,7 @@ fn row(diff: &FileDiff, i: usize, picked: bool, found: &[(Range<usize>, bool)], 
             let hue = if kind == LineKind::Added { theme.palette.diff_added_word } else { theme.palette.diff_removed_word };
             let changed = diff.words.get(&i).map_or(&[][..], Vec::as_slice);
             let lang = diff.lang.filter(|_| look::highlight(cx));
-            div().child(parts::code_line(&line.text, lang, line.state, (changed, alpha(hue)), found, theme))
+            div().child(parts::code_line(&line.text, lang, line.state, (changed, alpha(hue)), found, look::show_whitespace(cx), theme))
         }
     };
     let gutter = div()
@@ -139,4 +140,25 @@ fn row(diff: &FileDiff, i: usize, picked: bool, found: &[(Range<usize>, bool)], 
         .when_some(bg, |el, bg| el.bg(alpha(bg)))
         .child(gutter)
         .child(code.pr_4())
+}
+
+/// The switch that leaves changes of whitespace out of diffs, or shows
+/// them again, for the line above a diff; on while they are left out.
+pub fn space_switch(theme: &'static Theme, cx: &App) -> impl IntoElement + use<> {
+    let (hover, on) = (color(theme.hover), look::ignore_whitespace(cx));
+    div()
+        .id("ignore-space")
+        .debug_selector(|| "ignore-space".into())
+        .flex()
+        .flex_shrink_0()
+        .items_center()
+        .h(pt(21.0))
+        .px(pt(6.0))
+        .rounded(pt(4.0))
+        .font_family(look::code_font(cx).family)
+        .text_size(pt(12.0))
+        .map(|el| if on { el.bg(color(theme.selection)) } else { el.text_color(color(theme.weak)).hover(move |el| el.bg(hover)) })
+        .child("-w")
+        .tooltip(parts::tip(keys::tip(if on { "Show changes of whitespace again" } else { "Ignore changes of whitespace, as git diff -w" }, Action::IgnoreWhitespace, cx)))
+        .on_click(|_: &ClickEvent, window, cx| window.dispatch_action(Box::new(keys::IgnoreWhitespace), cx))
 }

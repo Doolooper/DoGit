@@ -162,7 +162,8 @@ impl Partial {
     /// does not show the rename.
     pub fn is_whole(&self, act: Act) -> bool {
         let renamed = act == Act::Unstage && matches!(self.entry.staged, Some(ChangeKind::Renamed | ChangeKind::Copied));
-        !renamed && (0..self.diff.lines.len()).all(|i| !is_change(&self.diff, i) || self.lines.contains(&i))
+        // Not when changes of whitespace are hidden: they stay as they are.
+        !renamed && !self.diff.hides_space && (0..self.diff.lines.len()).all(|i| !is_change(&self.diff, i) || self.lines.contains(&i))
     }
 
     pub fn question(&self) -> String {
@@ -173,7 +174,7 @@ impl Partial {
         let workdir = repo.workdir().context("bare repository has no working copy")?;
         let path = &self.entry.path;
         let sides = worktree::sides(repo, &self.entry, act == Act::Unstage)?;
-        if diff::diff_file(path, &sides.old, &sides.new).lines != self.diff.lines {
+        if diff::diff_file(path, &sides.old, &sides.new, self.diff.ignores_space).lines != self.diff.lines {
             bail!("{path} has changed since this was shown; nothing was done");
         }
         if self.is_whole(act) {
@@ -438,10 +439,14 @@ mod tests {
         }
 
         fn partial(&self, file: &str, staged: bool, lines: &str) -> (gix::Repository, Partial) {
+            self.partial_with(file, staged, lines, false)
+        }
+
+        fn partial_with(&self, file: &str, staged: bool, lines: &str, ignore_space: bool) -> (gix::Repository, Partial) {
             let repo = gix::open(&self.1).unwrap();
             let status = worktree::status(&self.1).unwrap();
             let entry = status.entries.iter().find(|e| e.path == file).unwrap().clone();
-            let diff = worktree::entry_diff(&repo, &entry, staged).unwrap();
+            let diff = worktree::entry_diff(&repo, &entry, staged, ignore_space).unwrap();
             assert!(can_split(&entry, staged, &diff));
             let lines = rows(&diff, lines);
             (repo, Partial { entry, diff: Arc::new(diff), lines })
@@ -467,6 +472,21 @@ mod tests {
         files.run("a.txt", Act::Discard, "+d").unwrap();
         files.run("a.txt", Act::Unstage, "-a +A").unwrap();
         assert_eq!((files.staged("a.txt").as_str(), files.read("a.txt").as_str()), ("a\nb\nc\n", "A\nb\nc\n"));
+    }
+
+    #[test]
+    fn lines_staged_with_whitespace_ignored_leave_it() {
+        let files = Files::new("a\n  b\nc\n");
+        files.write("a.txt", "a\n\tb\nC\n");
+        // Every line shown is picked, but the change of b's indent is not shown.
+        let (repo, partial) = files.partial_with("a.txt", false, "-c +C", true);
+        assert!(!partial.is_whole(Act::Stage));
+        partial.run(&repo, Act::Stage).unwrap();
+        assert_eq!(files.staged("a.txt"), "a\n  b\nC\n");
+        // And back, from the staged diff, also with whitespace ignored.
+        let (repo, partial) = files.partial_with("a.txt", true, "-c +C", true);
+        partial.run(&repo, Act::Unstage).unwrap();
+        assert_eq!(files.staged("a.txt"), "a\n  b\nc\n");
     }
 
     #[test]

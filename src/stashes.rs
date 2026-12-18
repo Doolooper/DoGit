@@ -13,7 +13,7 @@ use gpui::{
 
 use crate::changes::Changes;
 use crate::commit_ops::check_name;
-use crate::diff;
+use crate::diff::{self, FileChange};
 use crate::field::{Changed, Field};
 use crate::files::Files;
 use crate::find_bar::{self, FindBar};
@@ -304,8 +304,20 @@ impl Stashes {
         let Some(change) = files.open_file(index).cloned() else { return };
         self.diff = None;
         self.diff_scroll.scroll_to_item_strict(0, ScrollStrategy::Top);
-        let handle = self.handle.clone();
-        let job = cx.background_spawn(async move { diff::file_diff(&handle.to_thread_local(), &change) });
+        self.read_diff(change, cx);
+        cx.notify();
+    }
+
+    /// Read the diff of the open file again, as whitespace is ignored or not now.
+    pub fn reread_diff(&mut self, cx: &mut Context<Self>) {
+        if let Some(change) = self.files.as_ref().and_then(|files| files.as_ref().ok()?.open().cloned()) {
+            self.read_diff(change, cx);
+        }
+    }
+
+    fn read_diff(&mut self, change: FileChange, cx: &mut Context<Self>) {
+        let (handle, ignore_space) = (self.handle.clone(), look::ignore_whitespace(cx));
+        let job = cx.background_spawn(async move { diff::file_diff(&handle.to_thread_local(), &change, ignore_space) });
         self.reading = cx.spawn(async move |this, cx| {
             let diff = job.await;
             this.update(cx, |this, cx| {
@@ -314,7 +326,6 @@ impl Stashes {
             })
             .ok();
         });
-        cx.notify();
     }
 
     fn can_write(&self, cx: &App) -> bool {
@@ -682,13 +693,13 @@ impl Stashes {
         });
         let file = file.zip(path.as_ref()).map(|(file, path)| (file.kind.letter(), theme.change(file.kind), path.as_str()));
         let marks = self.find.update(cx, |find, cx| find.look_in(diff_view::text(self.diff.as_ref()), &self.diff_scroll, cx));
-        let switch = file.is_some().then(|| find_bar::switch(&self.find, theme, cx));
+        let switch = file.is_some().then(|| [diff_view::space_switch(theme, cx).into_any_element(), find_bar::switch(&self.find, theme, cx).into_any_element()]);
         div()
             .flex()
             .flex_col()
             .track_focus(&self.diff_focus)
             .on_action(cx.listener(|this, _: &Search, window, cx| this.find.update(cx, |find, cx| find.open(window, cx))))
-            .child(diff_view::header(file, self.diff.as_ref(), theme).child(div().flex_1()).children(switch))
+            .child(diff_view::header(file, self.diff.as_ref(), theme).child(div().flex_1()).children(switch.into_iter().flatten()))
             .child(self.find.clone())
             .child(div().flex_1().min_h_0().child(diff_view::body(self.diff.as_ref(), &self.diff_scroll, None, marks, theme)))
             .relative()

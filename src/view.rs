@@ -398,6 +398,7 @@ impl DoGit {
             SettingsEvent::Closed => this.picker_closed(window, cx),
             SettingsEvent::Shortcuts => this.show_shortcuts(&ShowShortcuts, window, cx),
             SettingsEvent::Log => this.show_log(window, cx),
+            SettingsEvent::DiffOptions => this.reread_diffs(cx),
         })
         .detach();
         let shortcuts = cx.new(|cx| ShortcutList::new(settings.clone(), cx));
@@ -1143,6 +1144,25 @@ impl DoGit {
         self.settings.update(cx, |settings, cx| settings.zoom(steps, cx));
     }
 
+    fn toggle_whitespace(&self, cx: &mut Context<Self>) {
+        let on = !look::ignore_whitespace(cx);
+        self.settings.update(cx, |settings, cx| settings.set_ignore_whitespace(on, cx));
+    }
+
+    /// Whitespace is ignored now, or no more: the diffs shown are read again.
+    fn reread_diffs(&mut self, cx: &mut Context<Self>) {
+        let open = self.selected.as_ref().and_then(|selected| selected.files.as_ref()?.as_ref().ok()?.open().cloned());
+        if let Some(change) = open {
+            self.read_diff(change, cx);
+        }
+        if let Some(changes) = &self.changes {
+            changes.update(cx, |changes, cx| changes.reread_diff(cx));
+        }
+        if let Some(stashes) = &self.stashes {
+            stashes.update(cx, |stashes, cx| stashes.reread_diff(cx));
+        }
+    }
+
     fn open_settings(&mut self, _: &OpenSettings, window: &mut Window, cx: &mut Context<Self>) {
         self.close_open(cx);
         self.close_pickers(cx);
@@ -1227,7 +1247,6 @@ impl DoGit {
     }
 
     fn select_file(&mut self, index: usize, cx: &mut Context<Self>) {
-        let State::Ready(loaded) = &self.state else { return };
         let Some(selected) = &mut self.selected else { return };
         let Some(Ok(files)) = &mut selected.files else { return };
         let Some(change) = files.open_file(index).cloned() else { return };
@@ -1238,8 +1257,18 @@ impl DoGit {
         selected.blame = None;
         self.blaming = Task::ready(());
         self.diff_scroll.scroll_to_item_strict(0, ScrollStrategy::Top);
-        let handle = loaded.repo.handle.clone();
-        let job = cx.background_spawn(async move { diff::file_diff(&handle.to_thread_local(), &change) });
+        self.read_diff(change, cx);
+        if self.blame {
+            self.read_blame(BLAME_DELAY, cx);
+        }
+        cx.notify();
+    }
+
+    /// Read the diff of `change`, a file of the selected commit.
+    fn read_diff(&mut self, change: FileChange, cx: &mut Context<Self>) {
+        let State::Ready(loaded) = &self.state else { return };
+        let (handle, ignore_space) = (loaded.repo.handle.clone(), look::ignore_whitespace(cx));
+        let job = cx.background_spawn(async move { diff::file_diff(&handle.to_thread_local(), &change, ignore_space) });
         self.reading = cx.spawn(async move |this, cx| {
             let result = job.await;
             this.update(cx, |this, cx| {
@@ -1250,10 +1279,6 @@ impl DoGit {
             })
             .ok();
         });
-        if self.blame {
-            self.read_blame(BLAME_DELAY, cx);
-        }
-        cx.notify();
     }
 
     /// Move the cursor of the current mode's list by `by` rows.
@@ -2229,7 +2254,7 @@ impl DoGit {
         div()
             .flex()
             .flex_col()
-            .child(diff_view::header(label, selected.diff.as_ref(), theme).child(switch).child(find_bar::switch(&self.find, theme, cx)))
+            .child(diff_view::header(label, selected.diff.as_ref(), theme).child(switch).when(!self.blame, |el| el.child(diff_view::space_switch(theme, cx))).child(find_bar::switch(&self.find, theme, cx)))
             .child(self.find.clone())
             .child(div().flex_1().min_h_0().child(body))
             // Where the keyboard is, so is what is searched.
@@ -2391,6 +2416,7 @@ impl Render for DoGit {
             .on_action(cx.listener(|this, _: &ZoomIn, _, cx| this.zoom(Some(1.0), cx)))
             .on_action(cx.listener(|this, _: &ZoomOut, _, cx| this.zoom(Some(-1.0), cx)))
             .on_action(cx.listener(|this, _: &ZoomReset, _, cx| this.zoom(None, cx)))
+            .on_action(cx.listener(|this, _: &IgnoreWhitespace, _, cx| this.toggle_whitespace(cx)))
             .on_action(cx.listener(Self::close_search))
             .on_action(cx.listener(|this, _: &SwitchBranch, window, cx| this.open_branches(None, window, cx)))
             .on_action(cx.listener(|this, _: &ShowHistory, window, cx| this.show_mode(Mode::History, window, cx)))
@@ -5763,8 +5789,8 @@ mod tests {
         // The keyboard is back.
         keys(cx, "down");
         assert_eq!(selected(view, cx), Some(1));
-        // From the settings menu, where it comes after the five choices.
-        keys(cx, &format!("{} down down down down down enter", cmd(",")));
+        // From the settings menu, where it comes after the six choices.
+        keys(cx, &format!("{} down down down down down down enter", cmd(",")));
         assert!(open(cx) && !settings.read_with(cx, |settings, _| settings.is_open()));
         keys(cx, "enter down");
         assert!(!open(cx));
@@ -5786,6 +5812,41 @@ mod tests {
         // With the keys, on its row after the four of the look.
         keys(cx, "down down down down right");
         assert!(on(cx));
+    }
+
+    #[gpui::test]
+    fn whitespace_is_ignored_and_shown(cx: &mut TestAppContext) {
+        let (_tmp, repo) = temp_repo();
+        std::fs::write(repo.join("a.rs"), "fn a() {\n    one();\n}\nb\n").unwrap();
+        git(&repo, &["add", "."]);
+        git(&repo, &["commit", "-q", "-m", "first"]);
+        std::fs::write(repo.join("a.rs"), "fn a() {\n\tone();\n}\nc\n").unwrap();
+        git(&repo, &["commit", "-q", "-am", "second"]);
+        let dir = temp_dir();
+        let file = dir.0.join("config.toml");
+        let (view, cx) = &mut open_with(Some(&repo), Box::new(RepoList::default), Config::load_file(file.clone()), cx);
+        let shown = |cx: &mut VisualTestContext| {
+            view.read_with(cx, |view, _| match &view.selected.as_ref().unwrap().diff {
+                Some(Ok(diff)) => diff.lines.iter().filter(|l| l.kind != crate::diff::LineKind::Context).map(|l| l.text.clone()).collect::<Vec<_>>(),
+                _ => vec![],
+            })
+        };
+        cx.run_until_parked();
+        assert_eq!(shown(cx), ["@@ -1,4 +1,4 @@", "    one();", "\tone();", "b", "c"]);
+        // The switch over the diff, and its key, which the config keeps.
+        press_on("ignore-space", MouseButton::Left, cx);
+        cx.run_until_parked();
+        assert_eq!(shown(cx), ["@@ -1,4 +1,4 @@", "b", "c"]);
+        assert!(std::fs::read_to_string(&file).unwrap().contains("\nignore_whitespace = true\n"));
+        keys(cx, &cmd("alt-w"));
+        cx.run_until_parked();
+        assert_eq!(shown(cx).len(), 5);
+        // Shown whitespace: a setting of how lines are drawn.
+        let on = |cx: &mut VisualTestContext| cx.update(|_, cx| look::show_whitespace(cx));
+        assert!(!on(cx));
+        keys(cx, &cmd(","));
+        press_on("whitespace-On", MouseButton::Left, cx);
+        assert!(on(cx) && std::fs::read_to_string(&file).unwrap().contains("\nshow_whitespace = true\n"));
     }
 
     #[gpui::test]
@@ -6121,7 +6182,7 @@ mod tests {
         keys(cx, &cmd(","));
         press_on("closing-Quit", MouseButton::Left, cx);
         assert_eq!(saved(), CloseToTray::No);
-        keys(cx, "down down down down down left left");
+        keys(cx, "down down down down down down left left");
         assert_eq!(saved(), CloseToTray::Ask);
         keys(cx, "right right right escape");
         assert_eq!(saved(), CloseToTray::No);
@@ -6294,8 +6355,8 @@ mod tests {
         cx.run_until_parked();
         press_on("sign-in-On", MouseButton::Left, cx);
         assert!(system.get().0);
-        // Below the four rows of the look and Code colours; there is no tray here.
-        keys(cx, "down down down down down left");
+        // Below the four rows of the look, Code colours and Show whitespace; there is no tray here.
+        keys(cx, "down down down down down down left");
         assert!(!system.get().0);
         keys(cx, "right right");
         assert!(system.get().0);

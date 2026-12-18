@@ -16,13 +16,15 @@ struct Look {
     code_font: Option<SharedString>,
     /// Code is coloured by language.
     highlight: bool,
+    show_whitespace: bool,
+    ignore_whitespace: bool,
 }
 
 impl Global for Look {}
 
 /// Use the sizes of `config` from the next frame on, with fonts GPUI has (`fonts.rs`).
 pub fn apply(config: &Config, ui_font: Option<SharedString>, code_font: Option<SharedString>, cx: &mut App) {
-    cx.set_global(Look { zoom: config.zoom, code_size: config.code_size, ui_font, code_font, highlight: config.highlight });
+    cx.set_global(Look { zoom: config.zoom, code_size: config.code_size, ui_font, code_font, highlight: config.highlight, show_whitespace: config.show_whitespace, ignore_whitespace: config.ignore_whitespace });
     cx.refresh_windows();
 }
 
@@ -34,6 +36,16 @@ pub fn pt(points: f32) -> Rems {
 /// Whether diffs and blame colour code by language (`highlight` in the config).
 pub fn highlight(cx: &App) -> bool {
     cx.try_global::<Look>().is_none_or(|look| look.highlight)
+}
+
+/// Whether spaces and tabs of code are drawn as `·` and `→` (`show_whitespace`).
+pub fn show_whitespace(cx: &App) -> bool {
+    cx.try_global::<Look>().is_some_and(|look| look.show_whitespace)
+}
+
+/// Whether diffs leave out changes of whitespace (`ignore_whitespace`).
+pub fn ignore_whitespace(cx: &App) -> bool {
+    cx.try_global::<Look>().is_some_and(|look| look.ignore_whitespace)
 }
 
 pub fn zoom(cx: &App) -> f32 {

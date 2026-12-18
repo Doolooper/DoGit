@@ -68,6 +68,7 @@ mod title_bar;
 mod tray;
 mod view;
 mod watch;
+mod whitespace;
 mod words;
 mod worktree;
 

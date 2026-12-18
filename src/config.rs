@@ -94,6 +94,10 @@ pub struct Config {
     pub code_size: f32,
     /// Diffs and blame colour code by language.
     pub highlight: bool,
+    /// Spaces and tabs of code are drawn as `·` and `→`.
+    pub show_whitespace: bool,
+    /// Diffs leave out changes of whitespace, as `git diff -w`.
+    pub ignore_whitespace: bool,
     pub close_to_tray: CloseToTray,
     /// `[keys]` entries as written: action name and its keys.
     pub keys: Vec<(String, Vec<String>)>,
@@ -117,6 +121,8 @@ impl Default for Config {
             code_font: String::new(),
             code_size: CODE_SIZE,
             highlight: true,
+            show_whitespace: false,
+            ignore_whitespace: false,
             close_to_tray: CloseToTray::Ask, keys: Vec::new(),
             problems: Vec::new(),
             text: String::new(),
@@ -231,6 +237,9 @@ impl Config {
                 ("general", "accent", _) => config.problems.push(problem("accent: a colour in quotes, like \"#2f6fd6\"".to_string())),
                 ("general", "highlight", Value::Bool(on)) => config.highlight = on,
                 ("general", "highlight", _) => config.problems.push(problem("highlight: true or false".to_string())),
+                ("general", "show_whitespace", Value::Bool(on)) => config.show_whitespace = on,
+                ("general", "ignore_whitespace", Value::Bool(on)) => config.ignore_whitespace = on,
+                ("general", key @ ("show_whitespace" | "ignore_whitespace"), _) => config.problems.push(problem(format!("{key}: true or false"))),
                 ("general", "zoom", Value::Number(z)) if ZOOM_RANGE.contains(&(z as f32)) => config.zoom = z as f32,
                 ("general", "zoom", _) => config.problems.push(problem("zoom: a number from 0.5 to 3.0".to_string())),
                 ("general", "close_to_tray", Value::Bool(yes)) => config.close_to_tray = if yes { CloseToTray::Yes } else { CloseToTray::No },
@@ -280,6 +289,20 @@ impl Config {
         if self.highlight != on {
             self.highlight = on;
             self.set_value("general", "highlight", if on { "true" } else { "false" });
+        }
+    }
+
+    pub fn set_show_whitespace(&mut self, on: bool) {
+        if self.show_whitespace != on {
+            self.show_whitespace = on;
+            self.set_value("general", "show_whitespace", if on { "true" } else { "false" });
+        }
+    }
+
+    pub fn set_ignore_whitespace(&mut self, on: bool) {
+        if self.ignore_whitespace != on {
+            self.ignore_whitespace = on;
+            self.set_value("general", "ignore_whitespace", if on { "true" } else { "false" });
         }
     }
 
@@ -476,6 +499,8 @@ pub fn default_text(theme: Theme, mac: bool) -> String {
             ui_font = \"\"\ncode_font = \"\"\n\
             # Size of code text in points at zoom 1.0 (8 to 24).\ncode_size = 12.5\n";
     out += "# Colour code in diffs and blame by its language: keywords, strings, comments.\nhighlight = true\n";
+    out += "# Draw spaces and tabs of code as · and →.\nshow_whitespace = false\n";
+    out += "# Leave changes of whitespace out of diffs, as git diff -w.\nignore_whitespace = false\n";
     out += "# Closing the window keeps DoGit running in the tray (Windows) or menu bar\n\
             # (macOS): \"ask\" the first time, then true or false. Linux always quits.\n\
             close_to_tray = \"ask\"\n\n[keys]\n";
@@ -545,7 +570,7 @@ mod tests {
         }
         let pc = default_text(Theme::System, false);
         assert!(pc.contains("\"Ctrl+Shift+F\"") && !pc.contains("Cmd+B\""));
-        assert!(default_text(Theme::System, true).contains("reload         = [\"F5\", \"Cmd+R\"]"));
+        assert!(default_text(Theme::System, true).contains("reload            = [\"F5\", \"Cmd+R\"]"));
     }
 
     #[test]

@@ -117,5 +117,5 @@ fn row(blame: &Blame, i: usize, current: ObjectId, now: i64, marks: Option<&Mark
         .when(first && i > 0, |el| el.border_t_1().border_color(color(theme.line)))
         .child(gutter)
         .child(div().w(width(NUMBER)).flex_shrink_0().text_right().text_color(weak).child((i + 1).to_string()))
-        .child(div().pl_4().pr_4().child(parts::code_line(&line.text, blame.lang.filter(|_| look::highlight(cx)), line.state, (&[], gpui::transparent_black()), &found, theme)))
+        .child(div().pl_4().pr_4().child(parts::code_line(&line.text, blame.lang.filter(|_| look::highlight(cx)), line.state, (&[], gpui::transparent_black()), &found, look::show_whitespace(cx), theme)))
 }

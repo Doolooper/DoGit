@@ -248,7 +248,7 @@ pub fn blame_untracked(repo: &Path, path: &str) -> Result<Blame> {
     let mut blame = Blame { commits: vec![commit], ..Default::default() };
     for line in String::from_utf8_lossy(&bytes).lines() {
         let text = line.replace('\t', "    ");
-        blame.max_chars = blame.max_chars.max(text.chars().count());
+        blame.max_chars = blame.max_chars.max(crate::whitespace::columns(&text));
         blame.lines.push(BlameLine { commit: 0, text, state: State::Code });
     }
     Ok(highlighted(blame, path))
@@ -276,7 +276,7 @@ pub fn parse_blame(out: &str) -> Blame {
         if let Some(text) = line.strip_prefix('\t') {
             if let Some(commit) = current {
                 let text = text.replace('\t', "    ");
-                blame.max_chars = blame.max_chars.max(text.chars().count());
+                blame.max_chars = blame.max_chars.max(crate::whitespace::columns(&text));
                 blame.lines.push(BlameLine { commit, text, state: State::Code });
             }
             continue;

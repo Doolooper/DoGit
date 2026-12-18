@@ -26,6 +26,8 @@ pub enum SettingsEvent {
     Shortcuts,
     /// The same for the Log window.
     Log,
+    /// Whether diffs ignore whitespace changed: they are to be read again.
+    DiffOptions,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -36,6 +38,8 @@ enum Row {
     Accent,
     /// Whether code is coloured by language.
     Highlight,
+    /// Whether spaces and tabs are drawn as marks.
+    Whitespace,
     /// What closing the window does, where there is a tray.
     Closing,
     /// Whether DoGit starts at sign-in.
@@ -53,6 +57,7 @@ impl Row {
             Row::Colours { dark: true } => "Dark colours",
             Row::Accent => "Accent",
             Row::Highlight => "Code colours",
+            Row::Whitespace => "Show whitespace",
             Row::Closing => "When closed",
             Row::SignIn => autostart::label(),
             Row::Shortcuts => "Keyboard shortcuts",
@@ -94,6 +99,8 @@ pub struct Settings {
     wanted_fonts: fonts::Request,
     fonts: fonts::Found,
     finding: Task<()>,
+    /// `ignore_whitespace` as the diffs were read with it.
+    ignoring_space: bool,
 }
 
 impl EventEmitter<SettingsEvent> for Settings {}
@@ -101,6 +108,7 @@ impl EventEmitter<SettingsEvent> for Settings {}
 impl Settings {
     /// Applies what is in `config` too.
     pub fn new(config: Config, cx: &mut Context<Self>) -> Self {
+        let ignoring_space = config.ignore_whitespace;
         let mut this = Self {
             focus: cx.focus_handle(),
             config,
@@ -113,6 +121,7 @@ impl Settings {
             wanted_fonts: fonts::Request::default(),
             fonts: fonts::Found::default(),
             finding: Task::ready(()),
+            ignoring_space,
         };
         this.apply(cx);
         this
@@ -139,6 +148,15 @@ impl Settings {
             });
         }
         self.apply_look(cx);
+        if self.ignoring_space != self.config.ignore_whitespace {
+            self.ignoring_space = self.config.ignore_whitespace;
+            cx.emit(SettingsEvent::DiffOptions);
+        }
+    }
+
+    /// Ignore changes of whitespace in diffs, or show them again.
+    pub fn set_ignore_whitespace(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.change(|config| config.set_ignore_whitespace(on), cx);
     }
 
     /// The sizes, and the fonts found so far.
@@ -284,7 +302,7 @@ impl Settings {
 
     /// The rows with choices, above the line.
     fn choice_rows(&self) -> Vec<Row> {
-        let mut rows = vec![Row::Theme, Row::Colours { dark: false }, Row::Colours { dark: true }, Row::Accent, Row::Highlight];
+        let mut rows = vec![Row::Theme, Row::Colours { dark: false }, Row::Colours { dark: true }, Row::Accent, Row::Highlight, Row::Whitespace];
         rows.extend(self.has_tray.then_some(Row::Closing));
         rows.extend(self.sign_in.is_some().then_some(Row::SignIn));
         rows
@@ -337,6 +355,7 @@ impl Settings {
             }
             Some(Row::SignIn) => self.set_sign_in(by > 0, cx),
             Some(Row::Highlight) => self.change(|config| config.set_highlight(by > 0), cx),
+            Some(Row::Whitespace) => self.change(|config| config.set_show_whitespace(by > 0), cx),
             Some(Row::Shortcuts | Row::ConfigFile | Row::Log) | None => {}
         }
     }
@@ -417,6 +436,12 @@ impl Settings {
                     .debug_selector(|| format!("highlight-{name}"))
                     .when(choice, |el| el.tooltip(parts::tip("Colour keywords, strings and comments in diffs and blame")))
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.change(|config| config.set_highlight(choice), cx)))
+            })),
+            Row::Whitespace => list.gap_1().children([(false, "Off"), (true, "On")].map(|(choice, name)| {
+                option(name, self.config.show_whitespace == choice)
+                    .debug_selector(|| format!("whitespace-{name}"))
+                    .when(choice, |el| el.tooltip(parts::tip("Draw spaces as · and tabs as → in diffs and blame")))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.change(|config| config.set_show_whitespace(choice), cx)))
             })),
             Row::SignIn => list.gap_1().children([(false, "Off"), (true, "On")].map(|(choice, name)| {
                 option(name, self.sign_in.as_ref().is_some_and(|sign_in| sign_in.enabled == choice))

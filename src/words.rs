@@ -168,7 +168,7 @@ mod tests {
 
     /// The lines of the diff that have marks, with those in brackets.
     fn marked(old: &str, new: &str) -> Vec<String> {
-        let diff = diff_file("a.txt", old.as_bytes(), new.as_bytes());
+        let diff = diff_file("a.txt", old.as_bytes(), new.as_bytes(), false);
         let mut lines: Vec<_> = diff.words.iter().collect();
         lines.sort_by_key(|(line, _)| **line);
         let show = |(&line, places): (&usize, &Places)| {

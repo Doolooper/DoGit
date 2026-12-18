@@ -3,6 +3,7 @@
 //! Like `git.rs` and `graph.rs`, this module has no UI code: it produces plain
 //! data (`FileChange`, `FileDiff`) for the views to draw.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -15,6 +16,7 @@ use gix::object::tree::diff::ChangeDetached;
 use crate::git;
 use crate::highlight::{self, Language, State};
 use crate::stop::Stop;
+use crate::whitespace;
 use crate::words::{self, Places};
 
 /// Lines of unchanged text shown around each change, like `git diff`.
@@ -23,7 +25,6 @@ pub const CONTEXT_LINES: u32 = 3;
 pub const MAX_DIFF_BYTES: usize = 20 * 1024 * 1024;
 /// Git treats a file as binary when it has a NUL byte in its first 8000 bytes.
 const BINARY_PROBE_BYTES: usize = 8000;
-const TAB: &str = "    ";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ChangeKind {
@@ -94,6 +95,10 @@ pub struct FileDiff {
     pub lang: Option<&'static Language>,
     /// The changed words of the lines that have some, by their index.
     pub words: HashMap<usize, Places>,
+    /// Made ignoring changes of whitespace, as `git diff -w`.
+    pub ignores_space: bool,
+    /// And some were there: lines shown as unchanged differ in whitespace.
+    pub hides_space: bool,
 }
 
 /// How many lines a change adds and removes.
@@ -210,8 +215,8 @@ fn file_change(change: ChangeDetached) -> Option<FileChange> {
     Some(file)
 }
 
-/// Line diff of one changed file.
-pub fn file_diff(repo: &gix::Repository, change: &FileChange) -> Result<FileDiff> {
+/// Line diff of one changed file; `ignore_space` as `git diff -w`.
+pub fn file_diff(repo: &gix::Repository, change: &FileChange, ignore_space: bool) -> Result<FileDiff> {
     if change.is_submodule {
         let describe = |id: Option<ObjectId>| id.map_or("(none)".to_string(), |id| id.to_hex_with_len(10).to_string());
         return Ok(note(format!(
@@ -228,7 +233,7 @@ pub fn file_diff(repo: &gix::Repository, change: &FileChange) -> Result<FileDiff
     };
     let old = read(change.old_id)?;
     let new = read(change.new_id)?;
-    Ok(diff_file(&change.path, &old, &new))
+    Ok(diff_file(&change.path, &old, &new, ignore_space))
 }
 
 /// The lines of each of `items`, in their order, counted on all cores by
@@ -301,15 +306,22 @@ pub fn changes_a_line(old: &[u8], new: &[u8], wanted: impl Fn(&[u8]) -> bool) ->
 
 /// `diff_bytes`, highlighted as code of `path`'s language, with the changed
 /// words of its lines.
-pub fn diff_file(path: &str, old: &[u8], new: &[u8]) -> FileDiff {
-    let mut diff = diff_bytes(old, new);
+pub fn diff_file(path: &str, old: &[u8], new: &[u8], ignore_space: bool) -> FileDiff {
+    let mut diff = diff_bytes_with(old, new, ignore_space);
     diff.highlight(path, old, new);
     diff.words = words::changed(&diff.lines);
     diff
 }
 
 /// Line diff of two file contents with `CONTEXT_LINES` lines of context.
+#[cfg(test)]
 pub fn diff_bytes(old: &[u8], new: &[u8]) -> FileDiff {
+    diff_bytes_with(old, new, false)
+}
+
+/// The same; with `ignore_space`, lines that differ only in their
+/// whitespace (line endings too) are the same, and show as the old ones.
+pub fn diff_bytes_with(old: &[u8], new: &[u8], ignore_space: bool) -> FileDiff {
     if old.len() > MAX_DIFF_BYTES || new.len() > MAX_DIFF_BYTES {
         return note("File is too large to show a diff.".into());
     }
@@ -320,15 +332,36 @@ pub fn diff_bytes(old: &[u8], new: &[u8]) -> FileDiff {
         return note("No content changes (mode or rename only).".into());
     }
 
-    let input = InternedInput::new(byte_lines(old), byte_lines(new));
+    let (old_lines, new_lines): (Vec<&[u8]>, Vec<&[u8]>) = (byte_lines(old).collect(), byte_lines(new).collect());
+    fn key(line: &[u8], ignore_space: bool) -> Cow<'_, [u8]> {
+        if ignore_space { Cow::Owned(line.iter().copied().filter(|b| !b.is_ascii_whitespace()).collect()) } else { Cow::Borrowed(line) }
+    }
+    let mut input = InternedInput::default();
+    input.update_before(old_lines.iter().map(|line| key(line, ignore_space)));
+    input.update_after(new_lines.iter().map(|line| key(line, ignore_space)));
     let mut diff = Diff::compute(Algorithm::Histogram, &input);
     diff.postprocess_lines(&input);
     let hunks: Vec<_> = diff.hunks().collect();
 
     let before_len = input.before.len() as u32;
-    let line_text = |token| clean_line(input.interner[token]);
+    let (old_text, new_text) = (|i: u32| clean_line(old_lines[i as usize]), |i: u32| clean_line(new_lines[i as usize]));
 
-    let mut out = FileDiff { additions: diff.count_additions(), deletions: diff.count_removals(), ..FileDiff::default() };
+    let mut out = FileDiff { additions: diff.count_additions(), deletions: diff.count_removals(), ignores_space: ignore_space, ..FileDiff::default() };
+    if ignore_space {
+        // The lines between the hunks are the same but for their whitespace.
+        let (mut b, mut a) = (0, 0);
+        for hunk in hunks.iter().map(|h| Some((h.before.clone(), h.after.clone()))).chain([None]) {
+            let (to, next) = hunk.map_or((before_len, None), |(before, after)| (before.start, Some((before.end, after.end))));
+            out.hides_space |= (b..to).any(|i| old_lines[i as usize] != new_lines[(a + i - b) as usize]);
+            if let Some((next_b, next_a)) = next {
+                (b, a) = (next_b, next_a);
+            }
+        }
+        if hunks.is_empty() {
+            out.note = Some("Only whitespace changed, which is not shown.".into());
+            return out;
+        }
+    }
 
     // Group hunks whose context would touch or overlap, as `git diff` does.
     let mut groups: Vec<std::ops::Range<usize>> = Vec::new();
@@ -366,7 +399,7 @@ pub fn diff_bytes(old: &[u8], new: &[u8]) -> FileDiff {
                     kind: LineKind::Context,
                     old_no: Some(b + 1),
                     new_no: Some(a + 1),
-                    text: line_text(input.before[b as usize]),
+                    text: old_text(b),
                     state: State::Code,
                 });
                 b += 1;
@@ -377,7 +410,7 @@ pub fn diff_bytes(old: &[u8], new: &[u8]) -> FileDiff {
                     kind: LineKind::Removed,
                     old_no: Some(i + 1),
                     new_no: None,
-                    text: line_text(input.before[i as usize]),
+                    text: old_text(i),
                     state: State::Code,
                 });
             }
@@ -386,7 +419,7 @@ pub fn diff_bytes(old: &[u8], new: &[u8]) -> FileDiff {
                     kind: LineKind::Added,
                     old_no: None,
                     new_no: Some(i + 1),
-                    text: line_text(input.after[i as usize]),
+                    text: new_text(i),
                     state: State::Code,
                 });
             }
@@ -398,7 +431,7 @@ pub fn diff_bytes(old: &[u8], new: &[u8]) -> FileDiff {
                 kind: LineKind::Context,
                 old_no: Some(b + 1),
                 new_no: Some(a + 1),
-                text: line_text(input.before[b as usize]),
+                text: old_text(b),
                 state: State::Code,
             });
             b += 1;
@@ -406,7 +439,7 @@ pub fn diff_bytes(old: &[u8], new: &[u8]) -> FileDiff {
         }
     }
 
-    out.max_chars = out.lines.iter().map(|l| l.text.chars().count()).max().unwrap_or(0);
+    out.max_chars = out.lines.iter().map(|l| whitespace::columns(&l.text)).max().unwrap_or(0);
     out
 }
 
@@ -425,11 +458,11 @@ fn range_label(start: u32, end: u32) -> String {
     format!("{first},{count}")
 }
 
-/// Drop the line ending and expand tabs for display.
+/// Drop the line ending; tabs stay, `whitespace.rs` draws them.
 fn clean_line(line: &[u8]) -> String {
     let line = line.strip_suffix(b"\n").unwrap_or(line);
     let line = line.strip_suffix(b"\r").unwrap_or(line);
-    line.to_str_lossy().replace('\t', TAB)
+    line.to_str_lossy().into_owned()
 }
 
 #[cfg(test)]
@@ -498,7 +531,7 @@ mod tests {
         assert_eq!((of("changed"), of("gone"), of("new")), (Some((2, 1)), Some((0, 5)), Some((2, 0))));
         assert_eq!((of("same-text"), of("picture")), (None, None));
         for (file, lines) in files.iter().zip(&lines) {
-            let diff = file_diff(&repo, file).unwrap();
+            let diff = file_diff(&repo, file, false).unwrap();
             let shown = diff.note.is_none().then_some(Lines { added: diff.additions, removed: diff.deletions });
             assert_eq!(*lines, shown, "{}", file.path);
         }
@@ -509,10 +542,30 @@ mod tests {
 
     #[test]
     fn new_file_is_all_additions() {
-        let diff = diff_bytes(b"", b"a\r\n\tb\n");
+        let diff = diff_bytes(b"", b"a\r\n\t\t\t\tb\n");
         assert_eq!(kinds(&diff), "@++");
         assert_eq!(diff.lines[0].text, "@@ -0,0 +1,2 @@");
-        assert_eq!(diff.lines[2].text, "    b");
+        // Tabs stay, and are four columns wide.
+        assert_eq!(diff.lines[2].text, "\t\t\t\tb");
+        assert_eq!(diff.max_chars, 17);
+    }
+
+    #[test]
+    fn whitespace_can_be_ignored() {
+        let old = b"fn a() {\n    one();\n    two();\n}\nb\n";
+        let new = b"fn a() {\n\tone();\n    two( );\n}\nc\n";
+        assert_eq!(kinds(&diff_bytes(old, new)), "@ --++ -+");
+        let diff = diff_bytes_with(old, new, true);
+        assert_eq!(kinds(&diff), "@   -+");
+        assert!(diff.ignores_space && diff.hides_space);
+        assert_eq!(diff.lines[1].text, "    one();", "the old line");
+        assert_eq!((diff.additions, diff.deletions), (1, 1));
+        // A change of whitespace in a changed line is not hidden.
+        let diff = diff_bytes_with(b"a\nb\n", b"a\n b x\n", true);
+        assert!(!diff.hides_space);
+        // Line endings are whitespace.
+        let diff = diff_bytes_with(b"a\nb\n", b"a \r\nb\r\n", true);
+        assert!(diff.lines.is_empty() && diff.hides_space && diff.note.is_some());
     }
 
     #[test]
@@ -520,13 +573,13 @@ mod tests {
         // Line 2 of the old file is inside a block comment; line 3 of the new one is too.
         let old = b"a();\n/* x\nb();\n*/\n";
         let new = b"a();\n/* x\nb();\nc();\n*/\n";
-        let diff = diff_file("src/x.rs", old, new);
+        let diff = diff_file("src/x.rs", old, new, false);
         assert_eq!(diff.lang.unwrap().name, "Rust");
         let added = diff.lines.iter().find(|l| l.kind == LineKind::Added).unwrap();
         assert_eq!((added.text.as_str(), added.state), ("c();", State::Comment(1)));
         let first = diff.lines.iter().find(|l| l.old_no == Some(1)).unwrap();
         assert_eq!(first.state, State::Code);
-        assert!(diff_file("notes.unknown", old, new).lang.is_none());
+        assert!(diff_file("notes.unknown", old, new, false).lang.is_none());
     }
 
     #[test]

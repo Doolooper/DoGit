@@ -33,7 +33,8 @@ from egui cheap: no Git or layout code had to change for it.
 |---|---|---|
 | `src/git.rs` | Opening a repo, reading refs and history into plain structs (`RepoData`, `CommitInfo`, `RefInfo`), time formatting | No |
 | `src/graph.rs` | Commit graph lane layout (`Graph`), stored compactly as per-row lines plus pass-through spans; `Graph::row` gives a row's `Segment`s | No |
-| `src/diff.rs` | Changed files of a commit (`FileChange`), line diffs with context (`FileDiff`, `DiffLine`), and counting the lines of many files | No |
+| `src/diff.rs` | Changed files of a commit (`FileChange`), line diffs with context (`FileDiff`, `DiffLine`), whitespace ignored if asked, and counting the lines of many files | No |
+| `src/whitespace.rs` | A line of code as drawn: tabs as four columns, spaces and tabs as `·` and `→` when shown, and where each byte went (tested) | No |
 | `src/words.rs` | Which removed line an added one replaces, and the words that differ (tested) | No |
 | `src/stop.rs` | Tells work on other threads that nobody waits for it any more | No |
 | `src/worktree.rs` | Working-copy status (porcelain v2 parser), stage/unstage/commit/amend via the `git` CLI, local-change diffs | No |
@@ -78,7 +79,7 @@ from egui cheap: no Git or layout code had to change for it.
 | `src/stashes.rs` | The Stashes mode and its dialogs | Yes |
 | `src/stash_form.rs` | What is asked before stashing, for Changes and Stashes: the message and what to take | Yes |
 | `src/files.rs` | The changed files of a commit or a stash as a folder tree: rows, closed folders, the cursor | Yes |
-| `src/diff_view.rs` | The diff panel, used by all modes | Yes |
+| `src/diff_view.rs` | The diff panel, used by all modes, and its `-w` switch | Yes |
 | `src/find_bar.rs` | The bar that finds text in a diff or blame, its marks and icon | Yes |
 | `src/blame_view.rs` | The lines of a blame, in the same panel, and the line picked with the keys | Yes |
 | `src/log_view.rs` | The Show log window: the error log's entries, Copy, Open log folder | Yes |
@@ -2009,6 +2010,36 @@ UI work (steps 23–25) is closed for now.
       test's line now has a tab and 40 wide characters and checks that the
       match is in view.
     - Binary on Windows 9,885,696 → 9,955,840 bytes (+70,144); tests 327.
+      Tried by hand on Windows.
+
+53. ✅ **Whitespace** (a request).
+    - **Show whitespace** in the settings menu (`show_whitespace` in
+      `[general]`): spaces are drawn as `·` and tabs as `→`, dimmed, in
+      diffs and blame. The lines keep their tabs now (`diff.rs` turned them
+      into four spaces); `whitespace.rs` makes the line as drawn, a tab four
+      columns, with where each byte went, so the colours, changed words and
+      find marks, all found in the line itself, land on it. The find bar
+      measures the drawn line. A blame's width counts a tab as four.
+    - **Ignore whitespace**: the `-w` switch in the line above a diff (not
+      over a blame), the action `ignore_whitespace` (⌥⌘W / Ctrl+Alt+W; also
+      in the View menu) and `ignore_whitespace` in `[general]`. Lines are
+      compared without their whitespace (line endings included), as `git
+      diff -w`; unchanged lines show as in the old file. A file whose changes
+      are all whitespace says so instead of a diff. The history, Changes and
+      Stashes read their diff again when it changes.
+    - In Changes, the lines picked from such a diff are staged, unstaged or
+      discarded as before (`partial.rs` builds the file from the line
+      numbers); the whitespace of the rest stays as it is. Picking every
+      change is no longer the whole file then (`FileDiff::hides_space`), so
+      the hidden changes are not staged with it. The check that the file did
+      not change meanwhile diffs it the same way.
+    - The `[keys]` names in a new config file are padded to the longest
+      name, `ignore_whitespace`, now.
+    - Tests: the drawn line and where bytes go, tabs and marks; a diff with
+      whitespace ignored, what it hides, line endings, a file with only
+      whitespace changed; lines staged and unstaged from such a diff; in the
+      window, the switch and its key in the history, and Show whitespace.
+    - Binary on Windows 9,955,840 → 9,973,760 bytes (+17,920); tests 333.
       Tried by hand on Windows.
 
 Check timings on any repo with (`DOGIT_TEST_FILE` adds one file's

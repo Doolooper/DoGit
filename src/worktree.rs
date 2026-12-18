@@ -387,8 +387,8 @@ pub fn has_head(repo: &Path) -> bool {
 }
 
 /// Diff of one working-copy entry: HEAD → index when `staged`, otherwise
-/// index → working tree.
-pub fn entry_diff(repo: &gix::Repository, entry: &StatusEntry, staged: bool) -> Result<FileDiff> {
+/// index → working tree; `ignore_space` as `git diff -w`.
+pub fn entry_diff(repo: &gix::Repository, entry: &StatusEntry, staged: bool, ignore_space: bool) -> Result<FileDiff> {
     let workdir = repo.workdir().context("bare repository has no working copy")?;
     if let Some(kind) = entry.conflict {
         // Against our side (HEAD), so the conflict markers show as added lines.
@@ -397,7 +397,7 @@ pub fn entry_diff(repo: &gix::Repository, entry: &StatusEntry, staged: bool) -> 
             return Ok(FileDiff { note: Some(format!("In conflict: {}. The file is not in the working copy.", kind.describe())), ..FileDiff::default() });
         }
         let sides = without_crlf(head_blob(repo, &entry.path)?.unwrap_or_default(), file.unwrap_or_default());
-        let mut diff = diff::diff_file(&entry.path, &sides.old, &sides.new);
+        let mut diff = diff::diff_file(&entry.path, &sides.old, &sides.new, ignore_space);
         diff.note = diff.note.or_else(|| diff.lines.is_empty().then(|| format!("In conflict: {}.", kind.describe())));
         return Ok(diff);
     }
@@ -405,7 +405,7 @@ pub fn entry_diff(repo: &gix::Repository, entry: &StatusEntry, staged: bool) -> 
         return Ok(FileDiff { note: Some("Submodule or nested repository.".into()), ..FileDiff::default() });
     }
     let sides = sides(repo, entry, staged)?;
-    Ok(diff::diff_file(&entry.path, &sides.old, &sides.new))
+    Ok(diff::diff_file(&entry.path, &sides.old, &sides.new, ignore_space))
 }
 
 /// How many lines each entry adds and removes, staged (`true`) or not, as
@@ -618,7 +618,7 @@ mod tests {
     fn crlf_worktree_matches_lf_index() {
         let diff = |new: &[u8]| {
             let sides = without_crlf(b"a\nb\n".to_vec(), new.to_vec());
-            diff::diff_file("a.txt", &sides.old, &sides.new)
+            diff::diff_file("a.txt", &sides.old, &sides.new, false)
         };
         assert!(diff(b"a\r\nb\r\n").note.is_some());
         assert_eq!(diff(b"a\r\nc\r\n").additions, 1);
@@ -662,14 +662,14 @@ mod tests {
         // The staged diff of a.txt shows the added line.
         let repo = gix::open(&dir).unwrap();
         let entry = s.entries.iter().find(|e| e.path == "a.txt").unwrap();
-        let d = entry_diff(&repo, entry, true).unwrap();
+        let d = entry_diff(&repo, entry, true, false).unwrap();
         assert_eq!((d.additions, d.deletions), (1, 0));
 
         unstage_all(&dir).unwrap();
         let s = status(&dir).unwrap();
         assert_eq!(s.staged().count(), 0);
         let entry = s.entries.iter().find(|e| e.path == "a.txt").unwrap();
-        assert_eq!(entry_diff(&repo, entry, false).unwrap().additions, 1);
+        assert_eq!(entry_diff(&repo, entry, false, false).unwrap().additions, 1);
 
         assert!(commit(&dir, "nothing staged").is_err());
         let _ = std::fs::remove_dir_all(&dir);
