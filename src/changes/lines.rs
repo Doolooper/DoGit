@@ -45,7 +45,7 @@ impl Changes {
     }
 
     /// Show a diff that was read. What is picked stays if it is the same still.
-    pub(super) fn show_diff(&mut self, diff: diff_view::Read) {
+    pub(super) fn show_diff(&mut self, diff: diff_view::Read, cx: &App) {
         let same = matches!((&self.diff, &diff), (Some(Ok(old)), Ok(new)) if old.lines == new.lines && old.note == new.note && (old.options, old.hides_space) == (new.options, new.hides_space));
         if same && self.diff_of == self.shown {
             return;
@@ -60,18 +60,18 @@ impl Changes {
             && from == side
         {
             self.pick = Pick::nth(diff, by_line, nth);
-            self.reveal();
+            self.reveal(cx);
         }
     }
 
     /// Scroll to what the keys are on.
-    fn reveal(&self) {
-        if let Some(pick) = &self.pick {
-            if pick.by_line() {
-                self.diff_scroll.scroll_to_item(pick.at(), ScrollStrategy::Nearest);
-            } else {
-                self.diff_scroll.scroll_to_item_strict(pick.at(), ScrollStrategy::Top);
-            }
+    fn reveal(&self, cx: &App) {
+        let (Some(pick), Some(Ok(diff))) = (&self.pick, &self.diff) else { return };
+        let row = diff_view::row_for(diff, pick.at(), cx);
+        if pick.by_line() {
+            self.diff_scroll.scroll_to_item(row, ScrollStrategy::Nearest);
+        } else {
+            self.diff_scroll.scroll_to_item_strict(row, ScrollStrategy::Top);
         }
     }
 
@@ -112,7 +112,7 @@ impl Changes {
             None => Pick::nth(diff, false, if by == isize::MAX { usize::MAX } else { 0 }),
         };
         self.pick = pick;
-        self.reveal();
+        self.reveal(cx);
         cx.notify();
     }
 
@@ -121,7 +121,7 @@ impl Changes {
         let diff = Arc::clone(diff);
         if let Some(pick) = &mut self.pick {
             pick.narrow(&diff, by_line);
-            self.reveal();
+            self.reveal(cx);
             cx.notify();
         }
     }
@@ -232,7 +232,7 @@ impl Changes {
             }))
             .flex_1()
             .min_h_0()
-            .child(diff_view::body(self.diff.as_ref(), &self.diff_scroll, split.map(|side| self.picking(side, theme, cx)), marks, theme));
+            .child(diff_view::body(self.diff.as_ref(), &self.diff_scroll, split.map(|side| self.picking(side, theme, cx)), marks, theme, cx));
         let body = blame.unwrap_or(body);
         div()
             .flex()

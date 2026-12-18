@@ -33,7 +33,7 @@ from egui cheap: no Git or layout code had to change for it.
 |---|---|---|
 | `src/git.rs` | Opening a repo, reading refs and history into plain structs (`RepoData`, `CommitInfo`, `RefInfo`), time formatting | No |
 | `src/graph.rs` | Commit graph lane layout (`Graph`), stored compactly as per-row lines plus pass-through spans; `Graph::row` gives a row's `Segment`s | No |
-| `src/diff.rs` | Changed files of a commit (`FileChange`), line diffs with context (`FileDiff`, `DiffLine`), whitespace ignored or the whole file if asked (`Options`), and counting the lines of many files | No |
+| `src/diff.rs` | Changed files of a commit (`FileChange`), line diffs with context (`FileDiff`, `DiffLine`), whitespace ignored or the whole file if asked (`Options`), the rows side by side (`Pair`), and counting the lines of many files | No |
 | `src/whitespace.rs` | A line of code as drawn: tabs as four columns, spaces and tabs as `·` and `→` when shown, and where each byte went (tested) | No |
 | `src/words.rs` | Which removed line an added one replaces, and the words that differ (tested) | No |
 | `src/stop.rs` | Tells work on other threads that nobody waits for it any more | No |
@@ -83,7 +83,7 @@ from egui cheap: no Git or layout code had to change for it.
 | `src/stashes.rs` | The Stashes mode and its dialogs | Yes |
 | `src/stash_form.rs` | What is asked before stashing, for Changes and Stashes: the message and what to take | Yes |
 | `src/files.rs` | The changed files of a commit or a stash as a folder tree: rows, closed folders, the cursor | Yes |
-| `src/diff_view.rs` | The diff panel, used by all modes, and its `-w` switch | Yes |
+| `src/diff_view.rs` | The diff panel, used by all modes, in one column or side by side, and its switches (-w, whole file, side by side) | Yes |
 | `src/find_bar.rs` | The bar that finds text in a diff or blame, its marks and icon | Yes |
 | `src/blame_view.rs` | The lines of a blame, in the same panel, and the line picked with the keys | Yes |
 | `src/log_view.rs` | The Show log window: the error log's entries, Copy, Open log folder | Yes |
@@ -2195,6 +2195,29 @@ UI work (steps 23–25) is closed for now.
       in the window, a clone refused for a folder that is not empty and
       then made, and a new repository after Esc went back to the list.
     - Binary on Windows 10,128,896 → 10,171,904 bytes (+43,008); tests 358.
+      Tried by hand on Windows.
+60. ✅ **Side-by-side diff** (a request).
+    - A third switch beside ¶ and the whole file, two columns (`sides.svg`),
+      or ⌥⌘B / Ctrl+Alt+B and the View menu, draws every diff (a commit's,
+      a stash's, Changes') with the old file on the left and the new one on
+      the right. Kept in the config as `side_by_side`; a look, like
+      `show_whitespace`, so nothing is read again.
+    - `diff::pairs` puts the lines removed in a change beside the lines
+      added in its place, in order, and leaves a side blank (drawn grey)
+      where the other has more; unchanged lines and hunk headers are on
+      both sides (a header goes across). `FileDiff` keeps the rows once
+      made (a `OnceLock`).
+    - Each side has its own line numbers and sign, and is as wide as the
+      longest line in the code font (or half the view); both scroll
+      together, sideways too.
+    - In Changes, each half is the line it shows, so lines are picked with
+      the mouse and keys on either side and staged as before; the keys and
+      find scroll to the row a line is in (`row_for`), and find scrolls
+      sideways to a match on the right side.
+    - Tests: the rows of a change with more added than removed and the row
+      of a line; in the window, removed and added lines on one row, picking
+      on the right side, and the key back to one column.
+    - Binary on Windows 10,171,904 → 10,186,240 bytes (+14,336); tests 360.
       Tried by hand on Windows.
 
 Check timings on any repo with (`DOGIT_TEST_FILE` adds one file's

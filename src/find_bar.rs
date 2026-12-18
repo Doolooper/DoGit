@@ -144,9 +144,14 @@ impl FindBar {
         let list = look::of_list(scroll);
         let (view, offset) = (list.bounds().size, list.offset());
         let row = diff_view::row_height(cx);
-        let top = row * hit.line as f32 + offset.y;
+        let Some((text, _)) = &self.text else { return };
+        let at = match text {
+            Text::Diff(diff) => diff_view::row_for(diff, hit.line, cx),
+            Text::Blame(_) => hit.line,
+        };
+        let top = row * at as f32 + offset.y;
         if top < gpui::px(0.0) || top + row > view.height {
-            scroll.scroll_to_item(hit.line, ScrollStrategy::Center);
+            scroll.scroll_to_item(at, ScrollStrategy::Center);
         }
     }
 
@@ -156,9 +161,9 @@ impl FindBar {
         let (Some((text, scroll)), Some(hit)) = (&self.text, self.at.and_then(|at| self.found.get(at))) else { return };
         let list = look::of_list(scroll);
         let (view, mut offset) = (list.bounds().size, list.offset());
-        let gutter = match text {
-            Text::Diff(_) => diff_view::GUTTER,
-            Text::Blame(_) => crate::blame_view::GUTTER,
+        let start = match text {
+            Text::Diff(diff) => diff_view::text_start(diff, hit.line, cx),
+            Text::Blame(_) => look::scaled(look::for_code(crate::blame_view::GUTTER, cx), cx),
         };
         // As drawn: tabs are spaces, or marks (`whitespace.rs`).
         let line = text.line(hit.line);
@@ -166,7 +171,6 @@ impl FindBar {
         let (line, range) = shown.as_ref().map_or((line, hit.range.clone()), |shown| (shown.text.as_str(), shown.range(&hit.range)));
         let run = TextRun { len: line.len(), font: look::code_font(cx), color: gpui::black(), background_color: None, underline: None, strikethrough: None };
         let layout = window.text_system().layout_line(line, look::code_pixels(cx), &[run], None);
-        let start = look::scaled(look::for_code(gutter, cx), cx);
         let (left, right) = (start + layout.x_for_index(range.start), start + layout.x_for_index(range.end));
         if left + offset.x < gpui::px(0.0) || right + offset.x > view.width {
             offset.x = if right < view.width { gpui::px(0.0) } else { view.width / 3.0 - left };

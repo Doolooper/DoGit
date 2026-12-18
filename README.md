@@ -63,6 +63,10 @@ as they do on the command line.
 - **Whole file**: the switch beside ¶, a line with arrows away from it (⌥⌘U /
   Ctrl+Alt+U) shows every line of the file in diffs, the changes among
   them, instead of only the lines around the changes; the setting is kept.
+- **Side by side**: the third switch, two columns (⌥⌘B / Ctrl+Alt+B), draws
+  diffs with the old file on the left and the new one on the right: lines
+  removed beside the lines added in their place, blank where one side has
+  more. Lines are picked to stage on either side; the setting is kept.
 - **Changes**: unstaged and staged files as folder trees, with a line
   between them that can be dragged; stage or unstage
   a file, a folder or everything, or single hunks and lines of the diff;
@@ -234,6 +238,7 @@ highlight = true        # colour code in diffs and blame by its language
 show_whitespace = false # draw spaces as · and tabs as →
 ignore_whitespace = false  # leave changes of whitespace out of diffs
 whole_file = false         # show every line of the file in diffs
+side_by_side = false       # show diffs as two columns, old and new
 close_to_tray = "ask"   # "ask", true or false (Windows, macOS)
 
 [keys]
@@ -267,6 +272,7 @@ Control key.
 | Show the current branch only, or everything again | ⇧⌘B | Ctrl+Shift+B |
 | Ignore whitespace in diffs, or not | ⌥⌘W | Ctrl+Alt+W |
 | Show the whole file in diffs, or not | ⌥⌘U | Ctrl+Alt+U |
+| Show diffs side by side, or not | ⌥⌘B | Ctrl+Alt+B |
 | Zoom in / out / actual size | ⌘= / ⌘- / ⌘0 | Ctrl+= / Ctrl+- / Ctrl+0 |
 | Keyboard shortcuts | F1 | F1 |
 | Quit | ⌘Q | Ctrl+Q |

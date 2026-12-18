@@ -1194,6 +1194,11 @@ impl DoGit {
         self.settings.update(cx, |settings, cx| settings.set_whole_file(on, cx));
     }
 
+    fn toggle_side_by_side(&self, cx: &mut Context<Self>) {
+        let on = !look::side_by_side(cx);
+        self.settings.update(cx, |settings, cx| settings.set_side_by_side(on, cx));
+    }
+
     /// Whitespace is ignored now, or no more, or the whole file is shown or
     /// not: the diffs shown are read again.
     fn reread_diffs(&mut self, cx: &mut Context<Self>) {
@@ -2387,7 +2392,7 @@ impl DoGit {
         };
         let marks = self.find.update(cx, |find, cx| find.look_in(text, scroll, cx));
         let body = match (self.blame, file, &selected.blame) {
-            (false, ..) => diff_view::body(selected.diff.as_ref(), &self.diff_scroll, None, marks, theme),
+            (false, ..) => diff_view::body(selected.diff.as_ref(), &self.diff_scroll, None, marks, theme, cx),
             (true, None, _) => gpui::Empty.into_any_element(),
             (true, Some(file), _) if file.is_submodule => diff_view::note("A submodule has no blame.", weak),
             (true, Some(file), _) if !can_blame(file) => diff_view::note("The file was deleted in this commit.", weak),
@@ -2584,6 +2589,7 @@ impl Render for DoGit {
             .on_action(cx.listener(|this, _: &ZoomReset, _, cx| this.zoom(None, cx)))
             .on_action(cx.listener(|this, _: &IgnoreWhitespace, _, cx| this.toggle_whitespace(cx)))
             .on_action(cx.listener(|this, _: &WholeFile, _, cx| this.toggle_whole_file(cx)))
+            .on_action(cx.listener(|this, _: &SideBySide, _, cx| this.toggle_side_by_side(cx)))
             .on_action(cx.listener(Self::close_search))
             .on_action(cx.listener(|this, _: &SwitchBranch, window, cx| this.open_branches(None, window, cx)))
             .on_action(cx.listener(|this, _: &ShowHistory, window, cx| this.show_mode(Mode::History, window, cx)))
@@ -6331,6 +6337,34 @@ mod tests {
         keys(cx, &cmd("alt-u"));
         cx.run_until_parked();
         assert_eq!(lines(cx), 9);
+    }
+
+    #[gpui::test]
+    fn diffs_are_shown_side_by_side(cx: &mut TestAppContext) {
+        let (_tmp, repo) = two_hunks();
+        let (_view, changes, cx) = &mut open_changes(&repo, cx);
+        let picked = |cx: &mut VisualTestContext| changes.read_with(cx, |c, _| c.picked());
+        assert!(cx.debug_bounds("side-by-side").is_none());
+        // Header, -a -b +A +B, three lines; header, three lines, -y -z +Y +Z.
+        press_on("side-by-side-switch", MouseButton::Left, cx);
+        assert!(cx.debug_bounds("side-by-side").is_some());
+        let bounds = |row: &'static str, cx: &mut VisualTestContext| cx.debug_bounds(row).unwrap();
+        // -a beside +A, -b beside +B, on one row each.
+        for (left, right) in [("line-1", "line-3"), ("line-2", "line-4")] {
+            let (left, right) = (bounds(left, cx), bounds(right, cx));
+            assert_eq!(left.origin.y, right.origin.y);
+            assert!(right.origin.x > left.origin.x + left.size.width / 2.0);
+        }
+        assert!(bounds("line-2", cx).origin.y > bounds("line-1", cx).origin.y);
+        // Lines are picked on either side.
+        press_on("line-3", MouseButton::Left, cx);
+        assert_eq!(picked(cx), "+A");
+        keys(cx, "down");
+        assert_eq!(picked(cx), "+B");
+        // And its key back to one column.
+        keys(cx, &cmd("alt-b"));
+        assert!(cx.debug_bounds("side-by-side").is_none());
+        assert!(bounds("line-3", cx).origin.y > bounds("line-1", cx).origin.y);
     }
 
     #[gpui::test]

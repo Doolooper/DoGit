@@ -18,6 +18,7 @@ struct Look {
     /// Code is coloured by language.
     highlight: bool,
     show_whitespace: bool,
+    side_by_side: bool,
     diff: diff::Options,
 }
 
@@ -25,7 +26,7 @@ impl Global for Look {}
 
 /// Use the sizes of `config` from the next frame on, with fonts GPUI has (`fonts.rs`).
 pub fn apply(config: &Config, ui_font: Option<SharedString>, code_font: Option<SharedString>, cx: &mut App) {
-    cx.set_global(Look { zoom: config.zoom, code_size: config.code_size, ui_font, code_font, highlight: config.highlight, show_whitespace: config.show_whitespace, diff: diff::Options { ignore_space: config.ignore_whitespace, whole: config.whole_file } });
+    cx.set_global(Look { zoom: config.zoom, code_size: config.code_size, ui_font, code_font, highlight: config.highlight, show_whitespace: config.show_whitespace, side_by_side: config.side_by_side, diff: diff::Options { ignore_space: config.ignore_whitespace, whole: config.whole_file } });
     cx.refresh_windows();
 }
 
@@ -42,6 +43,11 @@ pub fn highlight(cx: &App) -> bool {
 /// Whether spaces and tabs of code are drawn as `·` and `→` (`show_whitespace`).
 pub fn show_whitespace(cx: &App) -> bool {
     cx.try_global::<Look>().is_some_and(|look| look.show_whitespace)
+}
+
+/// Whether diffs are drawn side by side (`side_by_side`).
+pub fn side_by_side(cx: &App) -> bool {
+    cx.try_global::<Look>().is_some_and(|look| look.side_by_side)
 }
 
 /// How diffs are made: without changes of whitespace (`ignore_whitespace`),

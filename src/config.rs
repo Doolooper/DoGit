@@ -100,6 +100,8 @@ pub struct Config {
     pub ignore_whitespace: bool,
     /// Diffs show every line of the file, not only those around the changes.
     pub whole_file: bool,
+    /// Diffs show the old file on the left and the new one on the right.
+    pub side_by_side: bool,
     pub close_to_tray: CloseToTray,
     /// `[keys]` entries as written: action name and its keys.
     pub keys: Vec<(String, Vec<String>)>,
@@ -126,6 +128,7 @@ impl Default for Config {
             show_whitespace: false,
             ignore_whitespace: false,
             whole_file: false,
+            side_by_side: false,
             close_to_tray: CloseToTray::Ask, keys: Vec::new(),
             problems: Vec::new(),
             text: String::new(),
@@ -243,7 +246,8 @@ impl Config {
                 ("general", "show_whitespace", Value::Bool(on)) => config.show_whitespace = on,
                 ("general", "ignore_whitespace", Value::Bool(on)) => config.ignore_whitespace = on,
                 ("general", "whole_file", Value::Bool(on)) => config.whole_file = on,
-                ("general", key @ ("show_whitespace" | "ignore_whitespace" | "whole_file"), _) => config.problems.push(problem(format!("{key}: true or false"))),
+                ("general", "side_by_side", Value::Bool(on)) => config.side_by_side = on,
+                ("general", key @ ("show_whitespace" | "ignore_whitespace" | "whole_file" | "side_by_side"), _) => config.problems.push(problem(format!("{key}: true or false"))),
                 ("general", "zoom", Value::Number(z)) if ZOOM_RANGE.contains(&(z as f32)) => config.zoom = z as f32,
                 ("general", "zoom", _) => config.problems.push(problem("zoom: a number from 0.5 to 3.0".to_string())),
                 ("general", "close_to_tray", Value::Bool(yes)) => config.close_to_tray = if yes { CloseToTray::Yes } else { CloseToTray::No },
@@ -314,6 +318,13 @@ impl Config {
         if self.whole_file != on {
             self.whole_file = on;
             self.set_value("general", "whole_file", if on { "true" } else { "false" });
+        }
+    }
+
+    pub fn set_side_by_side(&mut self, on: bool) {
+        if self.side_by_side != on {
+            self.side_by_side = on;
+            self.set_value("general", "side_by_side", if on { "true" } else { "false" });
         }
     }
 
@@ -513,6 +524,7 @@ pub fn default_text(theme: Theme, mac: bool) -> String {
     out += "# Draw spaces and tabs of code as · and →.\nshow_whitespace = false\n";
     out += "# Leave changes of whitespace out of diffs, as git diff -w.\nignore_whitespace = false\n";
     out += "# Show the whole file in diffs, not only the lines around the changes.\nwhole_file = false\n";
+    out += "# Show diffs side by side: the old file on the left, the new one on the right.\nside_by_side = false\n";
     out += "# Closing the window keeps DoGit running in the tray (Windows) or menu bar\n\
             # (macOS): \"ask\" the first time, then true or false. Linux always quits.\n\
             close_to_tray = \"ask\"\n\n[keys]\n";

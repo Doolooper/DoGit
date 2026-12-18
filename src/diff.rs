@@ -5,6 +5,7 @@
 
 use std::borrow::Cow;
 use std::collections::HashMap;
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use anyhow::{Context, Result};
@@ -115,6 +116,41 @@ pub struct FileDiff {
     pub options: Options,
     /// And some were there: lines shown as unchanged differ in whitespace.
     pub hides_space: bool,
+    /// The rows side by side, made the first time they are drawn: read
+    /// them with `pairs()`.
+    pub sides: OnceLock<Vec<Pair>>,
+}
+
+/// A row of the diff side by side: the old file's line on the left and the
+/// new file's on the right, by their place in `lines`. A hunk's header, and
+/// a line that did not change, are both.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Pair {
+    pub old: Option<usize>,
+    pub new: Option<usize>,
+}
+
+/// The lines side by side: the lines removed in a change beside the lines
+/// added in their place, in order, and blank where one side has more.
+pub fn pairs(lines: &[DiffLine]) -> Vec<Pair> {
+    let mut pairs = Vec::with_capacity(lines.len());
+    let mut i = 0;
+    while i < lines.len() {
+        if matches!(lines[i].kind, LineKind::Hunk | LineKind::Context) {
+            pairs.push(Pair { old: Some(i), new: Some(i) });
+            i += 1;
+            continue;
+        }
+        let (mut removed, mut added) = (Vec::new(), Vec::new());
+        while let Some(line) = lines.get(i).filter(|line| matches!(line.kind, LineKind::Removed | LineKind::Added)) {
+            if line.kind == LineKind::Removed { removed.push(i) } else { added.push(i) }
+            i += 1;
+        }
+        for row in 0..removed.len().max(added.len()) {
+            pairs.push(Pair { old: removed.get(row).copied(), new: added.get(row).copied() });
+        }
+    }
+    pairs
 }
 
 /// How many lines a change adds and removes.
@@ -125,6 +161,16 @@ pub struct Lines {
 }
 
 impl FileDiff {
+    /// The rows side by side.
+    pub fn pairs(&self) -> &[Pair] {
+        self.sides.get_or_init(|| pairs(&self.lines))
+    }
+
+    /// The row side by side that line `i` is in.
+    pub fn pair_of(&self, i: usize) -> usize {
+        self.pairs().iter().position(|pair| pair.old == Some(i) || pair.new == Some(i)).unwrap_or(i)
+    }
+
     /// Highlight the lines as code of `path`'s language: each line gets the
     /// state its file (`old` or `new`) is in there.
     pub fn highlight(&mut self, path: &str, old: &[u8], new: &[u8]) {
@@ -601,6 +647,27 @@ mod tests {
         // A file that grows at its end.
         let diff = diff_bytes_with(b"a\n", b"a\nb\nc\nd\ne\n", Options::WHOLE);
         assert_eq!(kinds(&diff), "@ ++++");
+    }
+
+    #[test]
+    fn pairs_removed_lines_with_the_added_ones() {
+        let diff = diff_bytes(b"a\nb\nc\nd\ne\n", b"a\nB\nC\nD\nd\nX\n");
+        assert_eq!(kinds(&diff), "@ --+++ -+");
+        let shown: Vec<String> = diff
+            .pairs()
+            .iter()
+            .map(|pair| {
+                let text = |at: Option<usize>| at.map_or("_", |at| diff.lines[at].text.as_str());
+                format!("{}|{}", text(pair.old), text(pair.new))
+            })
+            .collect();
+        let hunk = &diff.lines[0].text;
+        assert_eq!(shown, [format!("{hunk}|{hunk}"), "a|a".into(), "b|B".into(), "c|C".into(), "_|D".into(), "d|d".into(), "e|X".into()]);
+        // "D", the seventh line, is in the fifth row; "d" in the sixth, "X" the last.
+        assert_eq!((diff.pair_of(6), diff.pair_of(7), diff.pair_of(9)), (4, 5, 6));
+        // Only added, then only removed.
+        let diff = diff_bytes(b"a\nb\n", b"x\na\n");
+        assert_eq!(diff.pairs().iter().filter(|pair| pair.old.is_none() || pair.new.is_none()).count(), 2);
     }
 
     #[test]

@@ -430,7 +430,7 @@ impl Changes {
         self.diffing = cx.spawn(async move |this, cx| {
             let diff = job.await;
             this.update(cx, |this, cx| {
-                this.show_diff(diff.map(Arc::new).map_err(|e| format!("{e:#}")));
+                this.show_diff(diff.map(Arc::new).map_err(|e| format!("{e:#}")), cx);
                 cx.notify();
             })
             .ok();

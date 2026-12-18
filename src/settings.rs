@@ -164,6 +164,11 @@ impl Settings {
         self.change(|config| config.set_whole_file(on), cx);
     }
 
+    /// Draw diffs side by side, or as one column.
+    pub fn set_side_by_side(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.change(|config| config.set_side_by_side(on), cx);
+    }
+
     /// The sizes, and the fonts found so far.
     fn apply_look(&self, cx: &mut Context<Self>) {
         look::apply(&self.config, self.fonts.ui.clone(), self.fonts.code.clone(), cx);

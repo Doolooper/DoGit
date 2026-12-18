@@ -701,7 +701,7 @@ impl Stashes {
             .on_action(cx.listener(|this, _: &Search, window, cx| this.find.update(cx, |find, cx| find.open(window, cx))))
             .child(diff_view::header(file, self.diff.as_ref(), theme).child(div().flex_1()).children(switch.into_iter().flatten()))
             .child(self.find.clone())
-            .child(div().flex_1().min_h_0().child(diff_view::body(self.diff.as_ref(), &self.diff_scroll, None, marks, theme)))
+            .child(div().flex_1().min_h_0().child(diff_view::body(self.diff.as_ref(), &self.diff_scroll, None, marks, theme, cx)))
             .relative()
             .flex_shrink_0()
             .h(pt(self.diff_height))

@@ -28,6 +28,7 @@ pub enum Action {
     CurrentBranch,
     IgnoreWhitespace,
     WholeFile,
+    SideBySide,
     ZoomIn,
     ZoomOut,
     ZoomReset,
@@ -83,6 +84,7 @@ const TABLE: &[Info] = &[
     Info { action: Action::CurrentBranch, name: "current_branch", description: "Show the current branch only", scope: Scope::Everywhere, keys: &["Cmd+Shift+B"] },
     Info { action: Action::IgnoreWhitespace, name: "ignore_whitespace", description: "Ignore whitespace in diffs, or not", scope: Scope::Everywhere, keys: &["Cmd+Alt+W"] },
     Info { action: Action::WholeFile, name: "whole_file", description: "Show the whole file in diffs, or not", scope: Scope::Everywhere, keys: &["Cmd+Alt+U"] },
+    Info { action: Action::SideBySide, name: "side_by_side", description: "Show diffs side by side, or not", scope: Scope::Everywhere, keys: &["Cmd+Alt+B"] },
     Info { action: Action::ZoomIn, name: "zoom_in", description: "Zoom in", scope: Scope::Everywhere, keys: &["Cmd+=", "Cmd+Plus"] },
     Info { action: Action::ZoomOut, name: "zoom_out", description: "Zoom out", scope: Scope::Everywhere, keys: &["Cmd+-"] },
     Info { action: Action::ZoomReset, name: "zoom_reset", description: "Actual size", scope: Scope::Everywhere, keys: &["Cmd+0"] },
@@ -91,7 +93,7 @@ const TABLE: &[Info] = &[
 ];
 
 impl Action {
-    pub const ALL: [Action; 28] = [
+    pub const ALL: [Action; 29] = [
         Action::OpenRepo,
         Action::SwitchBranch,
         Action::History,
@@ -115,6 +117,7 @@ impl Action {
         Action::CurrentBranch,
         Action::IgnoreWhitespace,
         Action::WholeFile,
+        Action::SideBySide,
         Action::ZoomIn,
         Action::ZoomOut,
         Action::ZoomReset,
