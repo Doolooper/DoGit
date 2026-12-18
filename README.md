@@ -21,7 +21,8 @@ as they do on the command line.
   folder tree, and a diff for each file. Right-click a commit to copy its
   hash or message, check it out, put a branch or tag on it (a tag with a
   message is an annotated one), cherry-pick or revert it, merge it into the
-  current branch or rebase the current branch onto it, or reset the
+  current branch or rebase the current branch onto it, rebase the commits
+  after it interactively, or reset the
   current branch to it.
 - **Search** (⌘F / Ctrl+F): filters the history as you type, by summary,
   author, hash, branch or tag, with the matches highlighted. A word that is
@@ -98,6 +99,12 @@ as they do on the command line.
   could just move up can still make a merge commit. When it stops on
   conflicts, Changes opens with them, to resolve and Continue. The history's
   commit menu does the same for a commit.
+- **Interactive rebase**: right-click a commit of the current branch and
+  pick "Interactive rebase from here…". The commits after it are listed,
+  oldest first: pick (P), squash (S) or fix up (F) into the commit above,
+  or drop (D) each one, move them with Alt+↑ and Alt+↓, and change the
+  selected one's message below the list. When it stops on conflicts,
+  Changes opens with them, to resolve and Continue.
 - **Repositories**: a repository window with pinned and recent repositories.
 - **Remotes**: fetch, pull and push (or publish a new branch) with progress
   and Cancel. The arrow beside Push asks for the remote and the branch there.

@@ -2,6 +2,7 @@
 //! name for a branch or tag, a yes before a checkout or reset), and the git
 //! command that follows. What each does is in `commit_ops.rs`.
 
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use gix::ObjectId;
@@ -20,6 +21,8 @@ pub enum CommitEvent {
     Closed,
     /// Git is done. `moved`: HEAD is at another commit now.
     Done { moved: bool },
+    /// Open the interactive rebase of the commits after `base`.
+    Rebase { repo: PathBuf, base: String, changes: Option<Entity<Changes>> },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -33,12 +36,13 @@ enum Act {
     Revert,
     Merge,
     Rebase,
+    Interactive,
     Reset(ResetMode),
 }
 
 impl Act {
     /// With `None` where a line goes between.
-    const MENU: [Option<Act>; 15] = [
+    const MENU: [Option<Act>; 16] = [
         Some(Act::CopyHash),
         Some(Act::CopyMessage),
         None,
@@ -50,6 +54,7 @@ impl Act {
         Some(Act::Revert),
         Some(Act::Merge),
         Some(Act::Rebase),
+        Some(Act::Interactive),
         None,
         Some(Act::Reset(ResetMode::Soft)),
         Some(Act::Reset(ResetMode::Mixed)),
@@ -67,6 +72,7 @@ impl Act {
             Act::Revert => "Revert",
             Act::Merge => "Merge into the current branch…",
             Act::Rebase => "Rebase the current branch onto here…",
+            Act::Interactive => "Interactive rebase from here…",
             Act::Reset(ResetMode::Soft) => "Reset to here, soft…",
             Act::Reset(ResetMode::Mixed) => "Reset to here, mixed…",
             Act::Reset(ResetMode::Hard) => "Reset to here, hard…",
@@ -81,6 +87,7 @@ impl Act {
             Act::Revert => "A new commit that undoes it",
             Act::Merge => "Join it to the current branch",
             Act::Rebase => "Its own commits, made again on this one",
+            Act::Interactive => "Reorder, squash, drop or reword the commits after it",
             Act::Reset(ResetMode::Soft) => "Keep later changes, staged",
             Act::Reset(ResetMode::Mixed) => "Keep later changes, unstaged",
             Act::Reset(ResetMode::Hard) => "Drop later and uncommitted changes",
@@ -93,7 +100,7 @@ impl Act {
         match self {
             Act::CopyHash | Act::CopyMessage => true,
             Act::NewBranch | Act::NewTag | Act::Revert => free,
-            Act::Checkout | Act::CherryPick | Act::Merge | Act::Rebase | Act::Reset(_) => free && !is_head,
+            Act::Checkout | Act::CherryPick | Act::Merge | Act::Rebase | Act::Interactive | Act::Reset(_) => free && !is_head,
         }
     }
 }
@@ -279,6 +286,11 @@ impl CommitMenu {
                     name.take_focus(window, cx);
                 });
                 return cx.notify();
+            }
+            Act::Interactive => {
+                self.close(cx);
+                let (repo, base, changes) = (target.repo.path.clone(), target.id().to_string(), target.changes.clone());
+                return cx.emit(CommitEvent::Rebase { repo, base, changes });
             }
             Act::Checkout => CommitOp::Checkout,
             Act::CherryPick => CommitOp::CherryPick,
@@ -496,7 +508,7 @@ mod tests {
                 at = next;
             }
         };
-        assert_eq!(down(false, true).len(), 12);
+        assert_eq!(down(false, true).len(), 13);
         assert_eq!(down(true, true), [Act::CopyHash, Act::CopyMessage, Act::NewBranch, Act::NewTag, Act::Revert]);
         assert_eq!(down(false, false), [Act::CopyHash, Act::CopyMessage]);
     }

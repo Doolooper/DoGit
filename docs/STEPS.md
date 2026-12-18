@@ -67,6 +67,7 @@ from egui cheap: no Git or layout code had to change for it.
 | `src/stash.rs` | Stash list from the `refs/stash` reflog, a stash's files, `git stash push/apply/pop/drop/branch`, whether a stash has a staged part (tested) | No |
 | `src/commit_ops.rs` | The history's right-click operations: git arguments, which ask first and their text, ref-name check (tested) | No |
 | `src/joining.rs` | Merging a branch or tag into the current branch, or rebasing that onto one: the commits on each side, the question, git's command, whether it stopped on conflicts (tested) | No |
+| `src/rebasing.rs` | Interactive rebase: the commits after one, their steps, order and new messages, git's todo list, running `rebase -i` with it and whether it stopped (tested) | No |
 | `src/watch.rs` | Watches `.git` (notify): which changed paths mean history or status, waiting for quiet (tested) | No |
 | `src/instance.rs` | Single instance: hands a later launch's repository to the running copy over a localhost socket (tested) | No |
 | `src/autostart.rs` | Start at sign-in: macOS LaunchAgent, Windows Run value via `reg.exe`; their text formats (tested) | No |
@@ -84,6 +85,7 @@ from egui cheap: no Git or layout code had to change for it.
 | `src/find_bar.rs` | The bar that finds text in a diff or blame, its marks and icon | Yes |
 | `src/blame_view.rs` | The lines of a blame, in the same panel, and the line picked with the keys | Yes |
 | `src/log_view.rs` | The Show log window: the error log's entries, Copy, Open log folder | Yes |
+| `src/rebase_view.rs` | The interactive rebase window: the commits, their steps and order, the selected one's message | Yes |
 | `src/branch_picker.rs` | The branch window (Ctrl+B) | Yes |
 | `src/branch_picker/change.rs` | Its right-click menu, and the dialogs to make, rename and delete a branch | Yes |
 | `src/repo_picker.rs` | The repository window (Ctrl+O), folder picker | Yes |
@@ -2103,6 +2105,43 @@ UI work (steps 23–25) is closed for now.
     - Tests: the whole file as one hunk (and one that grows at its end); in
       the window, the switch, the setting written and the key.
     - Binary on Windows 9,993,728 → 9,997,824 bytes (+4,096); tests 342.
+      Tried by hand on Windows.
+
+57. ✅ **Interactive rebase** (a request).
+    - The history's commit menu has **Interactive rebase from here…** for a
+      commit other than HEAD. A window lists the commits after it, oldest
+      first (`git log --reverse <commit>..HEAD`); a commit that is not on the
+      current branch, or merge commits after it, are refused with a reason
+      (merges would be flattened).
+    - Each commit is picked, squashed or fixed up into the commit above it,
+      or dropped: P, S, F and D, or the buttons. Alt+↑ and Alt+↓ (or the
+      buttons) move it. The selected commit's message is in a field below
+      the list; changing it gives the commit a new message ("reword" in the
+      list), and its own text again takes that back. Escape in the field
+      goes back to the list; Enter in the list runs it. The line under the
+      list says what will happen ("3 commits made again on 1a2b3c4d: 1
+      joined to the one above, 1 dropped"), or why it cannot (the first
+      commit kept cannot be a squash or fixup).
+    - `rebasing.rs` writes git's todo list and the new messages into
+      `.git/dogit-rebase/`, and runs `git -c sequence.editor=… -c
+      core.editor=true rebase -i --no-autosquash <commit>`. The sequence
+      editor is a shell function of the shell's own `read` and `printf`
+      that copies our list over git's (git runs editors through its `sh`,
+      Git for Windows' too), so nothing else has to be installed. A new
+      message is an `exec git commit --amend --allow-empty -F <file>` after
+      the commit's line, so hooks still run; a squash keeps git's joined
+      message. The folder is removed when it ends, and kept while a stop
+      waits.
+    - When it stops on conflicts (or a hook refuses a message), the window
+      closes and Changes opens with the rebase in progress, to resolve and
+      Continue or Skip (step 44's box). Git's other refusals, such as
+      uncommitted changes, show in the window.
+    - Tests: reading (refusals: the last commit, another branch, merges);
+      the summary and the problem; a run that moves, squashes, fixes up and
+      rewords (with quotes in the message); a drop; a stop; a refusal; in
+      the window, the keys, the message field and the result, and a stop
+      that opens Changes.
+    - Binary on Windows 9,997,824 → 10,076,672 bytes (+78,848); tests 348.
       Tried by hand on Windows.
 
 Check timings on any repo with (`DOGIT_TEST_FILE` adds one file's

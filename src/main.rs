@@ -50,6 +50,8 @@ mod pickaxe;
 mod parts;
 mod picker;
 mod presets;
+mod rebase_view;
+mod rebasing;
 mod push_to;
 mod remote;
 mod remote_view;

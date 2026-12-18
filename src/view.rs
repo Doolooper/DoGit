@@ -47,6 +47,7 @@ use crate::search::{self, Query};
 use crate::suggest::{self, Sources, Suggestion};
 use crate::settings::{self, Settings, SettingsEvent};
 use crate::log_view::LogView;
+use crate::rebase_view::{RebaseEvent, RebaseView};
 use crate::shortcut_list::{Closed, ShortcutList};
 use crate::shortcuts::{self, Action};
 use crate::stashes::Stashes;
@@ -255,6 +256,7 @@ pub struct DoGit {
     settings: Entity<Settings>,
     shortcuts: Entity<ShortcutList>,
     log: Entity<LogView>,
+    rebase: Entity<RebaseView>,
     closing: Entity<Closing>,
     /// The icon in the menu bar or tray, where there is one.
     tray: Option<Tray>,
@@ -396,6 +398,26 @@ impl DoGit {
                 }
                 this.reload_history(cx);
             }
+            CommitEvent::Rebase { repo, base, changes } => {
+                let (repo, base, changes) = (repo.clone(), base.clone(), changes.clone());
+                this.rebase.update(cx, |rebase, cx| rebase.open(repo, base, changes, window, cx));
+            }
+        })
+        .detach();
+        let rebase = cx.new(RebaseView::new);
+        cx.subscribe_in(&rebase, window, |this, _, event: &RebaseEvent, window, cx| match event {
+            RebaseEvent::Closed => this.picker_closed(window, cx),
+            RebaseEvent::Done => {
+                this.to_head = true;
+                this.close_file_history(cx);
+                this.reload_history(cx);
+            }
+            RebaseEvent::Stopped => {
+                this.to_head = true;
+                this.close_file_history(cx);
+                this.reload_history(cx);
+                this.show_mode(Mode::Changes, window, cx);
+            }
         })
         .detach();
         let settings = cx.new(|cx| Settings::new(config, cx));
@@ -458,6 +480,7 @@ impl DoGit {
             settings,
             shortcuts,
             log,
+            rebase,
             closing,
             tray: None,
             serving: Task::ready(()),
@@ -1131,6 +1154,7 @@ impl DoGit {
         self.settings.update(cx, Settings::close);
         self.shortcuts.update(cx, ShortcutList::close);
         self.log.update(cx, LogView::close);
+        self.rebase.update(cx, RebaseView::close);
     }
 
     fn show_log(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1183,7 +1207,7 @@ impl DoGit {
     /// Take the keyboard back, unless the other window opened in its place.
     fn picker_closed(&self, window: &mut Window, cx: &mut Context<Self>) {
         let open = self.branch_picker.read(cx).is_open() || self.repo_picker.read(cx).is_open() || self.file_menu.read(cx).is_open();
-        if !open && !self.commit_menu.read(cx).is_open() && !self.settings.read(cx).is_open() && !self.shortcuts.read(cx).is_open() && !self.log.read(cx).is_open() {
+        if !open && !self.commit_menu.read(cx).is_open() && !self.settings.read(cx).is_open() && !self.shortcuts.read(cx).is_open() && !self.log.read(cx).is_open() && !self.rebase.read(cx).is_open() {
             self.focus_mode(window, cx);
         }
     }
@@ -2475,6 +2499,7 @@ impl Render for DoGit {
             .child(self.settings.clone())
             .child(self.shortcuts.clone())
             .child(self.log.clone())
+            .child(self.rebase.clone())
             // Over the others, which stay open.
             .child(self.closing.clone())
     }
@@ -4348,6 +4373,71 @@ mod tests {
         assert_eq!(git(&repo, &["rev-list", "--count", "--merges", "HEAD"]).trim(), "1");
     }
 
+    /// "base", then "one" to "four", each with its own file.
+    fn four_after_base() -> (TempDir, PathBuf) {
+        let (tmp, repo) = temp_repo();
+        for name in ["base", "one", "two", "three", "four"] {
+            std::fs::write(repo.join(format!("{name}.txt")), name).unwrap();
+            git(&repo, &["add", "."]);
+            git(&repo, &["commit", "-q", "-m", name]);
+        }
+        (tmp, repo)
+    }
+
+    #[gpui::test]
+    fn rebases_interactively(cx: &mut TestAppContext) {
+        let (_tmp, repo) = four_after_base();
+        let (view, cx) = &mut open(&repo, cx);
+        let rebase = view.read_with(cx, |view, _| view.rebase.clone());
+        let shown = |cx: &mut VisualTestContext| rebase.read_with(cx, |r, _| r.shown().join(", "));
+        choose(view, "base", "Interactive rebase from here…", cx);
+        keys(cx, "enter");
+        cx.run_until_parked();
+        assert_eq!(shown(cx), "[pick one], pick two, pick three, pick four");
+        // Drop "two"; move "four" up under "one", and fix it up into it.
+        keys(cx, "down d down down alt-up alt-up f");
+        assert_eq!(shown(cx), "pick one, [fixup four], drop two, pick three");
+        // A new message for "three", typed below the list; Escape goes back to the list.
+        keys(cx, "down down");
+        press_on("rebase-message", MouseButton::Left, cx);
+        keys(cx, &cmd("a"));
+        cx.simulate_input("Three, better");
+        cx.run_until_parked();
+        assert_eq!(shown(cx), "pick one, fixup four, drop two, [reword Three, better]");
+        keys(cx, "escape enter");
+        cx.run_until_parked();
+        assert!(!rebase.read_with(cx, |r, _| r.is_open()));
+        assert_eq!(git(&repo, &["log", "--format=%s", "--reverse"]).trim().replace('\n', " "), "base one Three, better");
+        assert_eq!(git(&repo, &["show", "--name-only", "--format=", "HEAD~1"]).trim(), "four.txt\none.txt");
+        assert_eq!(selected_message(view, cx), "Three, better");
+        // From "one", only the commit after it.
+        choose(view, "one", "Interactive rebase from here…", cx);
+        keys(cx, "enter");
+        cx.run_until_parked();
+        assert_eq!(shown(cx), "[pick Three, better]");
+        keys(cx, "escape");
+        assert!(!rebase.read_with(cx, |r, _| r.is_open()));
+    }
+
+    #[gpui::test]
+    fn an_interactive_rebase_that_stops_opens_changes(cx: &mut TestAppContext) {
+        let (_tmp, repo) = temp_repo();
+        for text in ["base", "a", "b"] {
+            std::fs::write(repo.join("same.txt"), text).unwrap();
+            git(&repo, &["add", "."]);
+            git(&repo, &["commit", "-q", "-m", text]);
+        }
+        let (view, cx) = &mut open(&repo, cx);
+        choose(view, "base", "Interactive rebase from here…", cx);
+        keys(cx, "enter");
+        cx.run_until_parked();
+        keys(cx, "down alt-up enter");
+        cx.run_until_parked();
+        assert_eq!(view.read_with(cx, |view, _| view.mode), Mode::Changes);
+        let changes = view.read_with(cx, |view, _| view.changes.clone().unwrap());
+        assert_eq!(lists(&changes, cx)[0], "same.txt");
+    }
+
     #[gpui::test]
     fn the_commit_menu_merges_and_rebases(cx: &mut TestAppContext) {
         let (_tmp, repo) = parted();
@@ -5294,7 +5384,7 @@ mod tests {
         });
         press_on(format!("row-{row}").leak(), MouseButton::Right, cx);
         assert_eq!(selected_message(view, cx), message);
-        for _ in 0..12 {
+        for _ in 0..16 {
             if menu_at(view, cx) == Some(choice) {
                 return;
             }
