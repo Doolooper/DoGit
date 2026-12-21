@@ -26,6 +26,8 @@ pub enum SettingsEvent {
     Shortcuts,
     /// The same for the Log window.
     Log,
+    /// The same for the Git commands window.
+    GitCommands,
     /// Whether diffs ignore whitespace changed: they are to be read again.
     DiffOptions,
 }
@@ -46,6 +48,7 @@ enum Row {
     SignIn,
     Shortcuts,
     ConfigFile,
+    GitCommands,
     Log,
 }
 
@@ -62,6 +65,7 @@ impl Row {
             Row::SignIn => autostart::label(),
             Row::Shortcuts => "Keyboard shortcuts",
             Row::ConfigFile => "Edit config file",
+            Row::GitCommands => "Git commands",
             Row::Log => "Show log",
         }
     }
@@ -171,6 +175,10 @@ impl Settings {
 
     pub fn set_side_by_side(&mut self, on: bool, cx: &mut Context<Self>) {
         self.change(|config| config.set_side_by_side(on), cx);
+    }
+
+    pub fn set_dock_git_commands(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.change(|config| config.set_dock_git_commands(on), cx);
     }
 
     /// The sizes, and the fonts found so far.
@@ -324,7 +332,7 @@ impl Settings {
 
     fn rows(&self) -> Vec<Row> {
         let mut rows = self.choice_rows();
-        rows.extend([Row::Shortcuts, Row::ConfigFile]);
+        rows.extend([Row::Shortcuts, Row::ConfigFile, Row::GitCommands]);
         rows.extend(errlog::folder().map(|_| Row::Log));
         rows
     }
@@ -370,7 +378,7 @@ impl Settings {
             Some(Row::SignIn) => self.set_sign_in(by > 0, cx),
             Some(Row::Highlight) => self.change(|config| config.set_highlight(by > 0), cx),
             Some(Row::Whitespace) => self.change(|config| config.set_show_whitespace(by > 0), cx),
-            Some(Row::Shortcuts | Row::ConfigFile | Row::Log) | None => {}
+            Some(Row::Shortcuts | Row::ConfigFile | Row::GitCommands | Row::Log) | None => {}
         }
     }
 
@@ -389,6 +397,10 @@ impl Settings {
             Some(Row::Log) => {
                 self.open = None;
                 cx.emit(SettingsEvent::Log);
+            }
+            Some(Row::GitCommands) => {
+                self.open = None;
+                cx.emit(SettingsEvent::GitCommands);
             }
             _ => self.close(cx),
         }
@@ -463,7 +475,7 @@ impl Settings {
                     .when(choice, |el| el.tooltip(parts::tip(format!("Start DoGit in the {} when you sign in, without opening a window", tray::place()))))
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.set_sign_in(choice, cx)))
             })),
-            Row::Shortcuts | Row::ConfigFile | Row::Log => list,
+            Row::Shortcuts | Row::ConfigFile | Row::GitCommands | Row::Log => list,
         }
     }
 
@@ -508,6 +520,7 @@ impl Render for Settings {
             let (about, hint) = match row {
                 Row::ConfigFile => (format!("{}\nAlso has the keys, the zoom and the fonts.", self.file().unwrap_or(Path::new("")).display()), None),
                 Row::Log => (format!("Failed git commands and crashes, written to {}", errlog::folder().unwrap_or_default().join(errlog::FILE).display()), None),
+                Row::GitCommands => ("What DoGit asked git and what git answered".into(), keys::labels(Action::GitCommands, cx).into_iter().next()),
                 _ => ("All actions and their keys".into(), keys::labels(Action::Shortcuts, cx).into_iter().next()),
             };
             files.push(

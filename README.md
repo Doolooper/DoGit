@@ -185,6 +185,17 @@ as they do on the command line.
   running copy forward and opens that repository there.
 - **Start at sign-in** (Windows, macOS): a checkbox in the settings menu
   starts DoGit hidden in the tray or menu bar when you sign in.
+- **Git commands**: View → Git Commands… (⇧⌘G / Ctrl+Shift+G, or Git
+  commands in the settings menu) lists every git command DoGit ran, the
+  newest first, with ✓ or ✗, which repository, how long it took and when.
+  Click one for what git printed. Changes only leaves out the status, log,
+  diff and other reads that run all the time. It follows new commands while
+  open; Copy puts them on the clipboard, Clear empties it. The last 300 are
+  kept, in memory only. Dock makes it a panel along the bottom of the window
+  (drag its top edge to size it, × or Ctrl+Shift+G to hide it, Escape to go
+  back to the list), with icons for Copy, Clear, Float (back to a window)
+  and Hide. Docked, it shows as
+  DoGit starts.
 - **Error log**: failed git commands, repositories that fail to load and
   crashes are written to a log file, for reporting a problem after its
   message is gone (see Configuration).
@@ -290,6 +301,7 @@ show_whitespace = false # draw spaces as · and tabs as →
 ignore_whitespace = false  # leave changes of whitespace out of diffs
 whole_file = false         # show every line of the file in diffs
 side_by_side = false       # show diffs as two columns, old and new
+dock_git_commands = false  # the Git commands as a panel along the bottom
 fetch = "all-prune"        # what Fetch runs: "current", "all", "all-prune", "all-prune-tags"
 close_to_tray = "ask"   # "ask", true or false (Windows, macOS)
 
@@ -315,6 +327,7 @@ Control key.
 | Fetch / Pull / Push | ⇧⌘F / ⇧⌘L / ⇧⌘P | Ctrl+Shift+F / L / P |
 | Choose where to push | ⌥⌘P | Ctrl+Alt+P |
 | Remotes: add, rename, remove, change their URLs | ⇧⌘R | Ctrl+Shift+R |
+| The git commands DoGit ran, and what git answered | ⇧⌘G | Ctrl+Shift+G |
 | Apply a patch file | ⇧⌘I | Ctrl+Shift+I |
 | Open the selected file's changes in the diff tool | ⇧⌘D | Ctrl+Shift+D |
 | Stage or unstage the selected file, folder or lines | Space | Space |

@@ -13,7 +13,7 @@ actions!(
     [
         Open, Reload, Quit, SwitchBranch, ShowHistory, ShowChanges, ShowStashes, Search, Find, CurrentBranch, CloseSearch, NextMatch, PreviousMatch, Up, Down,
         PageUp, PageDown, First, Last, ExtendUp, ExtendDown, NextList, Expand, Collapse, ToggleStaged, StageAll, UnstageAll, DiscardChanges, Commit, Amend, StashChanges, Confirm, Cancel, ShowInHistory,
-        TogglePin, RemoveRepo, NewBranch, RenameBranch, DeleteBranch, Fetch, Pull, Push, PushTo, OpenSettings, ShowShortcuts, ZoomIn, ZoomOut, ZoomReset, IgnoreWhitespace, WholeFile, SideBySide, UndoHistory, ShowRemotes, ApplyPatch, OpenDiffTool
+        TogglePin, RemoveRepo, NewBranch, RenameBranch, DeleteBranch, Fetch, Pull, Push, PushTo, OpenSettings, ShowShortcuts, ZoomIn, ZoomOut, ZoomReset, IgnoreWhitespace, WholeFile, SideBySide, UndoHistory, ShowRemotes, ApplyPatch, OpenDiffTool, ShowGitCommands
     ]
 );
 
@@ -48,6 +48,7 @@ fn meaning(action: Action) -> (Box<dyn gpui::Action>, &'static str) {
         Action::Remotes => (Box::new(ShowRemotes), MAIN),
         Action::ApplyPatch => (Box::new(ApplyPatch), MAIN),
         Action::DiffTool => (Box::new(OpenDiffTool), MAIN),
+        Action::GitCommands => (Box::new(ShowGitCommands), MAIN),
         // The lists say which of them the cursor is in. On a conflict it opens the Resolve menu.
         Action::Stage => (Box::new(ToggleStaged), "Unstaged || Conflicts"),
         Action::Unstage => (Box::new(ToggleStaged), "Staged"),
@@ -142,6 +143,10 @@ pub fn apply(entries: &[(String, Vec<String>)], cx: &mut App) -> Vec<String> {
         bind("escape", Cancel, "Dialog", cx),
         bind("up", Up, "Dialog", cx),
         bind("down", Down, "Dialog", cx),
+        // The docked Git commands: Escape gives the keyboard back.
+        bind("escape", Cancel, "GitCommands", cx),
+        bind("up", Up, "GitCommands", cx),
+        bind("down", Down, "GitCommands", cx),
         bind("left", Collapse, "Settings", cx),
         bind("right", Expand, "Settings", cx),
         bind("pageup", PageUp, "Picker || ShortcutList", cx),
@@ -249,6 +254,8 @@ fn menus() -> [Menu; 3] {
             MenuItem::action("Whole File", WholeFile),
             MenuItem::action("Side by Side", SideBySide),
             MenuItem::action("Open in Diff Tool", OpenDiffTool),
+            MenuItem::separator(),
+            MenuItem::action("Git Commands…", ShowGitCommands),
             MenuItem::separator(),
             MenuItem::action("Zoom In", ZoomIn),
             MenuItem::action("Zoom Out", ZoomOut),

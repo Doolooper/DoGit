@@ -44,6 +44,10 @@ pub const SIDES: Icon = include_str!("../assets/icons/sides.svg");
 pub const PIN: Icon = include_str!("../assets/icons/pin.svg");
 /// Two sheets: copy.
 pub const COPY: Icon = include_str!("../assets/icons/copy.svg");
+/// A bin: clear a list.
+pub const TRASH: Icon = include_str!("../assets/icons/trash.svg");
+/// An arrow out of a box: a docked panel becomes a window.
+pub const FLOAT: Icon = include_str!("../assets/icons/float.svg");
 
 pub const CONTROL: &str = "⌃";
 pub const OPTION: &str = "⌥";
@@ -91,7 +95,7 @@ mod tests {
 
     #[test]
     fn every_icon_is_read_whole() {
-        for icon in [FOLDER, FILE, BRANCH, FETCH, PUBLISH, PULL, PUSH, RELOAD, HISTORY, LINE, CHANGES, STASHES, SEARCH, SETTINGS, CLOSE, PLUS, MINUS, REVERT, UP, DOWN, SPACE, WHOLE, SIDES, PIN, COPY] {
+        for icon in [FOLDER, FILE, BRANCH, FETCH, PUBLISH, PULL, PUSH, RELOAD, HISTORY, LINE, CHANGES, STASHES, SEARCH, SETTINGS, CLOSE, PLUS, MINUS, REVERT, UP, DOWN, SPACE, WHOLE, SIDES, PIN, COPY, TRASH, FLOAT] {
             let path = icon.split('"').find(|part| part.starts_with('M')).unwrap();
             let pieces: Vec<Piece> = outline(icon).collect();
             assert_eq!(pieces.len(), path.chars().filter(char::is_ascii_alphabetic).count(), "{path}");

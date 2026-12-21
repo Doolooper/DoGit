@@ -91,6 +91,8 @@ from egui cheap: no Git or layout code had to change for it.
 | `src/diff_view.rs` | The diff panel, used by all modes, in one column or side by side, and its switches (-w, whole file, side by side) | Yes |
 | `src/find_bar.rs` | The bar that finds text in a diff or blame, its marks and icon | Yes |
 | `src/blame_view.rs` | The lines of a blame, in the same panel, and the line picked with the keys | Yes |
+| `src/gitlog.rs` | The git commands run and git's answers, the newest 300 in memory; which only read (tested) | No |
+| `src/gitlog_view.rs` | The Git commands, as a window or docked along the bottom (sized by its edge): the commands, ✓/✗, time, git's answer on a click, Changes only, Copy, Clear | Yes |
 | `src/log_view.rs` | The Show log window: the error log's entries, Copy, Open log folder | Yes |
 | `src/reflog_view.rs` | The undo history window: where HEAD has been, to show, go back to, or branch from | Yes |
 | `src/rebase_view.rs` | The interactive rebase window: the commits, their steps and order, the selected one's message | Yes |
@@ -2481,6 +2483,53 @@ UI work (steps 23–25) is closed for now.
       window: marks from the menu, the badge, the bar's counts and buttons
       until found, Show, Stop.
     - Binary on Windows 10,505,728 → 10,531,840 bytes (+26,112); tests 395.
+      Tried by hand on Windows.
+71. ✅ **The git commands log** (a request: "some place to see what is ran
+    through git and what was the response").
+    - Every git process DoGit starts is recorded: `run_git` (status, reads
+      and every write), the remote commands with progress (fetch, pull,
+      push, clone) and the one `merge-base --is-ancestor` asked directly.
+      Each keeps its arguments, the repository, when it started, how long it
+      took, whether it exited 0, and up to 16 KB each of stdout and stderr;
+      a fetch's `\r` progress keeps only the last of each line. The newest
+      300 stay, in memory only (`gitlog.rs`), for no reading cost: an entry
+      is a few hundred bytes but for what git printed.
+    - View → Git Commands… (⇧⌘G / Ctrl+Shift+G) and a Git commands row in
+      the settings menu open a window over the others: ✓, ✗ or … for one
+      still running, `git <args>`, the repository, how long, and how long
+      ago. A click shows what git printed (red when it failed). It reads the
+      log again twice a second while open, when it changed.
+    - Changes only leaves out the reads (status, log, diff, rev-parse,
+      `config <key>`, `worktree list`…), which the history and the file
+      watcher run all the time; the first word decides, with the arguments
+      for config, branch, tag, remote, stash and worktree.
+    - Copy (the commands shown with their answers) and Clear.
+    - Docked (asked for after): Dock in the window makes it a panel along
+      the bottom of the main window, under History, Changes or Stashes, and
+      saves `dock_git_commands = true`; Float makes it a window again. Its
+      top edge sizes it (90 points to 70% of the window; the height is not
+      saved, as the other panels' are not). Docked, it shows as DoGit
+      starts, without the keyboard; other windows opening leave it;
+      Ctrl+Shift+G gives it the keyboard, or hides it when it has it; Hide
+      hides it; Escape gives the keyboard back to the list it came from.
+      It has its own key context (`GitCommands`), not `Dialog`, so the main
+      window's shortcuts work while it has the keyboard. No docking
+      framework: GPUI has none, and one bottom panel needed none.
+    - The panel's header is one line: Copy, Clear, Float and Hide are icons
+      with tooltips (two sheets, a bin, an arrow out of a box, ×). The bin
+      and the arrow are new outlines drawn on Phosphor's 256 grid
+      (`trash.svg`, `float.svg`); the window keeps its worded buttons.
+    - Tests: commands run through `run_git` are kept with their answer,
+      failure and whether they read; long output is cut; which lines read.
+      The window: Ctrl+Shift+G, a new command appears while open, Changes
+      only, a click for the answer, Escape. Docked: Dock saves it and puts
+      the panel under the history, Escape gives the keys back, the edge
+      sizes it, settings leave it, Ctrl+Shift+G focuses then hides it, Float
+      saves and makes the window, its icons' tooltips; with the setting it
+      shows at start.
+    - Binary on Windows 10,531,840 → 10,578,432 bytes (+46,592) for the
+      window, → 10,595,328 (+16,896) for docking, → 10,596,864 (+1,536) for
+      its icons; tests 401.
       Tried by hand on Windows.
 
 Check timings on any repo with (`DOGIT_TEST_FILE` adds one file's

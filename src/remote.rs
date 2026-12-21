@@ -164,9 +164,16 @@ fn default_remote(repo: &Path) -> Result<String> {
 /// Run git, sending each progress line (git separates them with `\r` or `\n`)
 /// to `progress` and killing git if `cancel` is set.
 pub fn run_streaming(repo: &Path, args: &[&str], progress: &Sender<String>, cancel: &Arc<AtomicBool>) -> Result<String> {
-    let mut child = git_command(repo, args)
-        .spawn()
-        .context("could not start git; is it installed and on PATH?")?;
+    let logged = crate::gitlog::started(repo, args);
+    let mut child = match git_command(repo, args).spawn() {
+        Ok(child) => child,
+        Err(error) => {
+            crate::gitlog::finished(logged, false, b"", format!("could not start git: {error}").as_bytes());
+            return Err(error).context("could not start git; is it installed and on PATH?");
+        }
+    };
+    // All that git said on stderr, progress included, for the log.
+    let mut said: Vec<u8> = Vec::new();
     let tree = Tree::of(&child);
     let mut stderr = child.stderr.take().expect("stderr is piped");
     let mut stdout = child.stdout.take().expect("stdout is piped");
@@ -209,6 +216,7 @@ pub fn run_streaming(repo: &Path, args: &[&str], progress: &Sender<String>, canc
             Ok(0) | Err(_) => break,
             Ok(n) => n,
         };
+        said.extend_from_slice(&buf[..n]);
         for &byte in &buf[..n] {
             if byte == b'\r' || byte == b'\n' {
                 let text = String::from_utf8_lossy(&line).trim().to_string();
@@ -233,7 +241,11 @@ pub fn run_streaming(repo: &Path, args: &[&str], progress: &Sender<String>, canc
     let status = child.lock().expect("child lock").wait()?;
     finished.store(true, Ordering::Relaxed);
     let _ = watcher.join();
-    let stdout = String::from_utf8_lossy(&stdout_thread.join().unwrap_or_default()).into_owned();
+    let stdout = stdout_thread.join().unwrap_or_default();
+    // Progress lines overwrite each other with `\r`: the log keeps the last of each run.
+    let said: String = String::from_utf8_lossy(&said).split('\n').map(|line| line.rsplit('\r').find(|part| !part.trim().is_empty()).unwrap_or("")).collect::<Vec<_>>().join("\n");
+    crate::gitlog::finished(logged, status.success() && !cancel.load(Ordering::Relaxed), &stdout, said.as_bytes());
+    let stdout = String::from_utf8_lossy(&stdout).into_owned();
 
     if cancel.load(Ordering::Relaxed) {
         bail!("cancelled");

@@ -104,6 +104,8 @@ pub struct Config {
     pub whole_file: bool,
     /// Diffs show the old file on the left and the new one on the right.
     pub side_by_side: bool,
+    /// The Git commands are a panel along the bottom of the window, not a window of their own.
+    pub dock_git_commands: bool,
     /// What the Fetch button runs.
     pub fetch: FetchKind,
     pub close_to_tray: CloseToTray,
@@ -133,6 +135,7 @@ impl Default for Config {
             ignore_whitespace: false,
             whole_file: false,
             side_by_side: false,
+            dock_git_commands: false,
             fetch: FetchKind::AllPrune,
             close_to_tray: CloseToTray::Ask, keys: Vec::new(),
             problems: Vec::new(),
@@ -252,9 +255,10 @@ impl Config {
                 ("general", "ignore_whitespace", Value::Bool(on)) => config.ignore_whitespace = on,
                 ("general", "whole_file", Value::Bool(on)) => config.whole_file = on,
                 ("general", "side_by_side", Value::Bool(on)) => config.side_by_side = on,
+                ("general", "dock_git_commands", Value::Bool(on)) => config.dock_git_commands = on,
                 ("general", "fetch", Value::Text(t)) if FetchKind::from_key(&t).is_some() => config.fetch = FetchKind::from_key(&t).unwrap_or_default(),
                 ("general", "fetch", _) => config.problems.push(problem("fetch: \"current\", \"all\", \"all-prune\" or \"all-prune-tags\"".to_string())),
-                ("general", key @ ("show_whitespace" | "ignore_whitespace" | "whole_file" | "side_by_side"), _) => config.problems.push(problem(format!("{key}: true or false"))),
+                ("general", key @ ("show_whitespace" | "ignore_whitespace" | "whole_file" | "side_by_side" | "dock_git_commands"), _) => config.problems.push(problem(format!("{key}: true or false"))),
                 ("general", "zoom", Value::Number(z)) if ZOOM_RANGE.contains(&(z as f32)) => config.zoom = z as f32,
                 ("general", "zoom", _) => config.problems.push(problem("zoom: a number from 0.5 to 3.0".to_string())),
                 ("general", "close_to_tray", Value::Bool(yes)) => config.close_to_tray = if yes { CloseToTray::Yes } else { CloseToTray::No },
@@ -339,6 +343,13 @@ impl Config {
         if self.side_by_side != on {
             self.side_by_side = on;
             self.set_value("general", "side_by_side", if on { "true" } else { "false" });
+        }
+    }
+
+    pub fn set_dock_git_commands(&mut self, on: bool) {
+        if self.dock_git_commands != on {
+            self.dock_git_commands = on;
+            self.set_value("general", "dock_git_commands", if on { "true" } else { "false" });
         }
     }
 
@@ -539,6 +550,8 @@ pub fn default_text(theme: Theme, mac: bool) -> String {
     out += "# Leave changes of whitespace out of diffs, as git diff -w.\nignore_whitespace = false\n";
     out += "# Show the whole file in diffs, not only the lines around the changes.\nwhole_file = false\n";
     out += "# Show diffs side by side: the old file on the left, the new one on the right.\nside_by_side = false\n";
+    out += "# Show the Git commands (View → Git Commands…) as a panel along the bottom\n\
+            # of the window instead of a window of their own.\ndock_git_commands = false\n";
     out += "# What Fetch runs: \"current\" (git fetch), \"all\" (--all), \"all-prune\"\n\
             # (--all --prune) or \"all-prune-tags\" (--all --prune --tags).\nfetch = \"all-prune\"\n";
     out += "# Closing the window keeps DoGit running in the tray (Windows) or menu bar\n\

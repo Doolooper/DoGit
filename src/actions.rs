@@ -33,6 +33,7 @@ pub enum Action {
     WholeFile,
     SideBySide,
     DiffTool,
+    GitCommands,
     ZoomIn,
     ZoomOut,
     ZoomReset,
@@ -93,6 +94,7 @@ const TABLE: &[Info] = &[
     Info { action: Action::WholeFile, name: "whole_file", description: "Show the whole file in diffs, or not", scope: Scope::Everywhere, keys: &["Cmd+Alt+U"] },
     Info { action: Action::SideBySide, name: "side_by_side", description: "Show diffs side by side, or not", scope: Scope::Everywhere, keys: &["Cmd+Alt+B"] },
     Info { action: Action::DiffTool, name: "diff_tool", description: "Open the selected file's changes in the diff tool (git difftool)", scope: Scope::Everywhere, keys: &["Cmd+Shift+D"] },
+    Info { action: Action::GitCommands, name: "git_commands", description: "The git commands DoGit ran, and what git answered", scope: Scope::Everywhere, keys: &["Cmd+Shift+G"] },
     Info { action: Action::ZoomIn, name: "zoom_in", description: "Zoom in", scope: Scope::Everywhere, keys: &["Cmd+=", "Cmd+Plus"] },
     Info { action: Action::ZoomOut, name: "zoom_out", description: "Zoom out", scope: Scope::Everywhere, keys: &["Cmd+-"] },
     Info { action: Action::ZoomReset, name: "zoom_reset", description: "Actual size", scope: Scope::Everywhere, keys: &["Cmd+0"] },
@@ -101,7 +103,7 @@ const TABLE: &[Info] = &[
 ];
 
 impl Action {
-    pub const ALL: [Action; 33] = [
+    pub const ALL: [Action; 34] = [
         Action::OpenRepo,
         Action::SwitchBranch,
         Action::History,
@@ -130,6 +132,7 @@ impl Action {
         Action::WholeFile,
         Action::SideBySide,
         Action::DiffTool,
+        Action::GitCommands,
         Action::ZoomIn,
         Action::ZoomOut,
         Action::ZoomReset,

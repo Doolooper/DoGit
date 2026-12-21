@@ -40,6 +40,8 @@ mod find;
 mod find_bar;
 mod fuzzy;
 mod git;
+mod gitlog;
+mod gitlog_view;
 mod graph;
 mod highlight;
 mod icons;

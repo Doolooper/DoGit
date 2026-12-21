@@ -134,9 +134,11 @@ fn run_git_logged(repo: &Path, args: &[&str], stdin: Option<&[u8]>, log: bool) -
     let mut command = git_command(repo, args);
     command.stdin(if stdin.is_some() { Stdio::piped() } else { Stdio::null() });
 
+    let logged = crate::gitlog::started(repo, args);
     let mut child = match command.spawn() {
         Ok(child) => child,
         Err(err) => {
+            crate::gitlog::finished(logged, false, b"", format!("could not start git: {err}").as_bytes());
             if log {
                 crate::errlog::git_failed(repo, args, &format!("could not start git: {err}"));
             }
@@ -152,6 +154,7 @@ fn run_git_logged(repo: &Path, args: &[&str], stdin: Option<&[u8]>, log: bool) -
         });
     }
     let output = child.wait_with_output()?;
+    crate::gitlog::finished(logged, output.status.success(), &output.stdout, &output.stderr);
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         let stdout = String::from_utf8_lossy(&output.stdout);

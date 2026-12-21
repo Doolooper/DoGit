@@ -50,6 +50,7 @@ use crate::filters;
 use crate::search::{self, Query};
 use crate::suggest::{self, Sources, Suggestion};
 use crate::settings::{self, Settings, SettingsEvent};
+use crate::gitlog_view::{Docking, GitLogView};
 use crate::log_view::LogView;
 use crate::rebase_view::{RebaseEvent, RebaseView};
 use crate::reflog_view::{ReflogEvent, ReflogView};
@@ -268,6 +269,7 @@ pub struct DoGit {
     settings: Entity<Settings>,
     shortcuts: Entity<ShortcutList>,
     log: Entity<LogView>,
+    git_log: Entity<GitLogView>,
     rebase: Entity<RebaseView>,
     reflog: Entity<ReflogView>,
     remotes: Entity<RemotesView>,
@@ -471,6 +473,7 @@ impl DoGit {
             SettingsEvent::Closed => this.picker_closed(window, cx),
             SettingsEvent::Shortcuts => this.show_shortcuts(&ShowShortcuts, window, cx),
             SettingsEvent::Log => this.show_log(window, cx),
+            SettingsEvent::GitCommands => this.show_git_commands(&ShowGitCommands, window, cx),
             SettingsEvent::DiffOptions => this.reread_diffs(cx),
         })
         .detach();
@@ -478,6 +481,16 @@ impl DoGit {
         cx.subscribe_in(&shortcuts, window, |this, _, _: &Closed, window, cx| this.picker_closed(window, cx)).detach();
         let log = cx.new(LogView::new);
         cx.subscribe_in(&log, window, |this, _, _: &Closed, window, cx| this.picker_closed(window, cx)).detach();
+        let git_log = cx.new(GitLogView::new);
+        cx.subscribe_in(&git_log, window, |this, _, _: &Closed, window, cx| this.picker_closed(window, cx)).detach();
+        cx.subscribe_in(&git_log, window, |this, git_log, Docking(on): &Docking, window, cx| {
+            this.settings.update(cx, |settings, cx| settings.set_dock_git_commands(*on, cx));
+            git_log.update(cx, |log, cx| log.open(window, cx));
+        })
+        .detach();
+        if look::dock_git_commands(cx) {
+            git_log.update(cx, GitLogView::show);
+        }
         let closing = cx.new(|cx| Closing::new(settings.clone(), cx));
         cx.subscribe_in(&closing, window, |this, _, closing::Closed(before): &closing::Closed, window, cx| match before {
             Some(before) => before.focus(window, cx),
@@ -526,6 +539,7 @@ impl DoGit {
             settings,
             shortcuts,
             log,
+            git_log,
             rebase,
             reflog,
             remotes,
@@ -1212,6 +1226,7 @@ impl DoGit {
         self.settings.update(cx, Settings::close);
         self.shortcuts.update(cx, ShortcutList::close);
         self.log.update(cx, LogView::close);
+        self.git_log.update(cx, GitLogView::close);
         self.rebase.update(cx, RebaseView::close);
         self.reflog.update(cx, ReflogView::close);
         self.remotes.update(cx, RemotesView::close);
@@ -1258,6 +1273,22 @@ impl DoGit {
         self.close_open(cx);
         self.close_pickers(cx);
         self.log.update(cx, |log, cx| log.open(window, cx));
+    }
+
+    fn show_git_commands(&mut self, _: &ShowGitCommands, window: &mut Window, cx: &mut Context<Self>) {
+        // The docked panel: shown and given the keyboard, or hidden when it has it.
+        if look::dock_git_commands(cx) {
+            let log = self.git_log.read(cx);
+            if log.is_shown() && log.has_focus(window, cx) {
+                self.git_log.update(cx, GitLogView::hide);
+            } else {
+                self.git_log.update(cx, |log, cx| log.open(window, cx));
+            }
+            return;
+        }
+        self.close_open(cx);
+        self.close_pickers(cx);
+        self.git_log.update(cx, |log, cx| log.open(window, cx));
     }
 
     fn show_shortcuts(&mut self, _: &ShowShortcuts, window: &mut Window, cx: &mut Context<Self>) {
@@ -1309,7 +1340,7 @@ impl DoGit {
     /// Take the keyboard back, unless the other window opened in its place.
     fn picker_closed(&self, window: &mut Window, cx: &mut Context<Self>) {
         let open = self.branch_picker.read(cx).is_open() || self.repo_picker.read(cx).is_open() || self.file_menu.read(cx).is_open();
-        if !open && !self.commit_menu.read(cx).is_open() && !self.settings.read(cx).is_open() && !self.shortcuts.read(cx).is_open() && !self.log.read(cx).is_open() && !self.rebase.read(cx).is_open() && !self.reflog.read(cx).is_open() && !self.remotes.read(cx).is_open() {
+        if !open && !self.commit_menu.read(cx).is_open() && !self.settings.read(cx).is_open() && !self.shortcuts.read(cx).is_open() && !self.log.read(cx).is_open() && !self.git_log.read(cx).is_open(cx) && !self.rebase.read(cx).is_open() && !self.reflog.read(cx).is_open() && !self.remotes.read(cx).is_open() {
             self.focus_mode(window, cx);
         }
     }
@@ -2814,6 +2845,7 @@ impl Render for DoGit {
             .on_action(cx.listener(|this, _: &SideBySide, _, cx| this.toggle_side_by_side(cx)))
             .on_action(cx.listener(Self::open_reflog))
             .on_action(cx.listener(Self::open_remotes))
+            .on_action(cx.listener(Self::show_git_commands))
             .on_action(cx.listener(Self::apply_patch))
             .on_action(cx.listener(Self::open_in_diff_tool))
             .on_action(cx.listener(Self::close_search))
@@ -2855,6 +2887,8 @@ impl Render for DoGit {
             .child(self.toolbar(theme, window, cx))
             .children(self.errors(theme, cx))
             .child(div().flex_1().min_h_0().child(body))
+            // Docked, a panel under the mode; else a window over it.
+            .child(self.git_log.clone())
             .child(self.branch_picker.clone())
             .child(self.repo_picker.clone())
             .child(self.file_menu.clone())
@@ -7079,6 +7113,101 @@ mod tests {
         keys(cx, &cmd("alt-b"));
         assert!(cx.debug_bounds("side-by-side").is_none());
         assert!(bounds("line-3", cx).origin.y > bounds("line-1", cx).origin.y);
+    }
+
+    #[gpui::test]
+    fn the_git_commands_window_follows_what_ran(cx: &mut TestAppContext) {
+        let (_tmp, repo) = sixty();
+        let (view, cx) = &mut open(&repo, cx);
+        let log = view.read_with(cx, |view, _| view.git_log.clone());
+        keys(cx, &cmd("shift-g"));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("git-commands-window").is_some());
+        // A command run now shows while it is open (other tests' too: they run side by side).
+        crate::worktree::run_git(&repo, &["tag", "made-for-the-log"], None).unwrap();
+        cx.executor().advance_clock(std::time::Duration::from_secs(1));
+        cx.run_until_parked();
+        let lines = log.read_with(cx, |log, _| log.lines());
+        assert!(lines.iter().any(|(line, _)| line == "tag made-for-the-log"), "{lines:?}");
+        // Changes only leaves out the reads.
+        crate::worktree::run_git(&repo, &["rev-parse", "HEAD"], None).unwrap();
+        cx.executor().advance_clock(std::time::Duration::from_secs(1));
+        cx.run_until_parked();
+        assert!(log.read_with(cx, |log, _| log.lines()).iter().any(|(line, _)| line == "rev-parse HEAD"));
+        press_on("changes-only", MouseButton::Left, cx);
+        let lines = log.read_with(cx, |log, _| log.lines());
+        assert!(!lines.iter().any(|(line, _)| line == "rev-parse HEAD") && lines.iter().any(|(line, _)| line == "tag made-for-the-log"));
+        // A click shows git's answer.
+        press_on("git-command-0", MouseButton::Left, cx);
+        assert!(log.read_with(cx, |log, _| log.lines()[0].1));
+        keys(cx, "escape");
+        assert!(!log.read_with(cx, |log, cx| log.is_open(cx)));
+    }
+
+    #[gpui::test]
+    fn the_git_commands_dock_at_the_bottom_and_float_again(cx: &mut TestAppContext) {
+        let (_tmp, repo) = sixty();
+        let dir = temp_dir();
+        let file = dir.0.join("config.toml");
+        let (view, cx) = &mut open_with(Some(&repo), Box::new(RepoList::default), Config::load_file(file.clone()), cx);
+        let log = view.read_with(cx, |view, _| view.git_log.clone());
+        let docked = |cx: &mut VisualTestContext| (cx.debug_bounds("git-commands-panel").is_some(), cx.debug_bounds("git-commands-window").is_some());
+        keys(cx, "home");
+        keys(cx, &cmd("shift-g"));
+        press_on("dock-commands", MouseButton::Left, cx);
+        assert_eq!(docked(cx), (true, false));
+        assert!(std::fs::read_to_string(&file).unwrap().contains("dock_git_commands = true"));
+        // Under the history, which it leaves room for; the keys are its own until Escape.
+        let panel = cx.debug_bounds("git-commands-panel").unwrap();
+        assert!(cx.debug_bounds("row-0").unwrap().bottom() < panel.top());
+        keys(cx, "down");
+        assert_eq!(selected(view, cx), Some(0));
+        keys(cx, "escape");
+        keys(cx, "down");
+        assert_eq!(selected(view, cx), Some(1));
+        assert_eq!(docked(cx), (true, false));
+        // Its top edge sizes it.
+        let height = |cx: &mut VisualTestContext| log.read_with(cx, |log, _| log.height());
+        let before = height(cx);
+        let from = point(panel.center().x, panel.top() + px(2.0));
+        let to = from - point(px(0.0), px(100.0));
+        cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_move(from - point(px(0.0), px(50.0)), MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+        cx.run_until_parked();
+        // Taken 2 points under the edge.
+        assert_eq!(height(cx), before + 98.0);
+        // Other windows leave it; the shortcut gives it the keyboard, then hides it.
+        keys(cx, &cmd(","));
+        keys(cx, "escape");
+        assert_eq!(docked(cx), (true, false));
+        keys(cx, &cmd("shift-g"));
+        assert!(cx.update(|window, cx| log.read(cx).has_focus(window, cx)));
+        keys(cx, &cmd("shift-g"));
+        assert_eq!(docked(cx), (false, false));
+        keys(cx, &cmd("shift-g"));
+        assert_eq!(docked(cx), (true, false));
+        // Its buttons are icons that say what they do.
+        assert!(says("float-commands", "Show as a window", cx));
+        assert!(says("clear-commands", "Clear the list", cx));
+        // Float makes it a window again.
+        press_on("float-commands", MouseButton::Left, cx);
+        assert_eq!(docked(cx), (false, true));
+        assert!(std::fs::read_to_string(&file).unwrap().contains("dock_git_commands = false"));
+    }
+
+    #[gpui::test]
+    fn the_docked_git_commands_show_as_dogit_starts(cx: &mut TestAppContext) {
+        let (_tmp, repo) = sixty();
+        let dir = temp_dir();
+        let file = dir.0.join("config.toml");
+        std::fs::write(&file, "[general]\ndock_git_commands = true\n").unwrap();
+        let (view, cx) = &mut open_with(Some(&repo), Box::new(RepoList::default), Config::load_file(file), cx);
+        assert!(cx.debug_bounds("git-commands-panel").is_some());
+        // The keyboard stays in the history.
+        keys(cx, "home");
+        assert_eq!(selected(view, cx), Some(0));
     }
 
     #[gpui::test]

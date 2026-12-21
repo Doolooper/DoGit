@@ -113,7 +113,11 @@ fn made_before(repo: &Path, renamed: ObjectId, path: &str, later: &[(ObjectId, b
 /// Whether `commit` is in the history of `of`. Git says no by its exit code.
 fn is_ancestor(repo: &Path, commit: ObjectId, of: ObjectId) -> Result<bool> {
     let (commit, of) = (commit.to_string(), of.to_string());
-    let out = git_command(repo, &["merge-base", "--is-ancestor", &commit, &of]).output().context("could not start git")?;
+    let args = ["merge-base", "--is-ancestor", &commit, &of];
+    let logged = crate::gitlog::started(repo, &args);
+    let out = git_command(repo, &args).output().context("could not start git")?;
+    // "No" is exit code 1: an answer, not a failure.
+    crate::gitlog::finished(logged, matches!(out.status.code(), Some(0 | 1)), &out.stdout, &out.stderr);
     match out.status.code() {
         Some(0) => Ok(true),
         Some(1) => Ok(false),
