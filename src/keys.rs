@@ -192,6 +192,7 @@ pub fn apply(entries: &[(String, Vec<String>)], cx: &mut App) -> Vec<String> {
     keys.extend(crate::rebase_view::bindings(cx));
     keys.extend(crate::reflog_view::bindings(cx));
     keys.extend(crate::remotes_view::bindings(cx));
+    keys.extend(crate::remote_view::bindings(cx));
     // In a picker these move in the list, until there is text for them to
     // move in. After the field's own, for the same reason.
     keys.extend([

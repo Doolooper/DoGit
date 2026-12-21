@@ -25,6 +25,7 @@ mod diff_view;
 mod discard;
 mod edit;
 mod errlog;
+mod fetching;
 mod field;
 mod file_history;
 mod file_menu;

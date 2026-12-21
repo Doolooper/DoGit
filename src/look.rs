@@ -19,6 +19,7 @@ struct Look {
     highlight: bool,
     show_whitespace: bool,
     side_by_side: bool,
+    fetch: crate::fetching::FetchKind,
     diff: diff::Options,
 }
 
@@ -26,7 +27,7 @@ impl Global for Look {}
 
 /// Use the sizes of `config` from the next frame on, with fonts GPUI has (`fonts.rs`).
 pub fn apply(config: &Config, ui_font: Option<SharedString>, code_font: Option<SharedString>, cx: &mut App) {
-    cx.set_global(Look { zoom: config.zoom, code_size: config.code_size, ui_font, code_font, highlight: config.highlight, show_whitespace: config.show_whitespace, side_by_side: config.side_by_side, diff: diff::Options { ignore_space: config.ignore_whitespace, whole: config.whole_file } });
+    cx.set_global(Look { zoom: config.zoom, code_size: config.code_size, ui_font, code_font, highlight: config.highlight, show_whitespace: config.show_whitespace, side_by_side: config.side_by_side, fetch: config.fetch, diff: diff::Options { ignore_space: config.ignore_whitespace, whole: config.whole_file } });
     cx.refresh_windows();
 }
 
@@ -43,6 +44,11 @@ pub fn highlight(cx: &App) -> bool {
 /// Whether spaces and tabs of code are drawn as `·` and `→` (`show_whitespace`).
 pub fn show_whitespace(cx: &App) -> bool {
     cx.try_global::<Look>().is_some_and(|look| look.show_whitespace)
+}
+
+/// What the Fetch button runs (`fetch`).
+pub fn fetch(cx: &App) -> crate::fetching::FetchKind {
+    cx.try_global::<Look>().map(|look| look.fetch).unwrap_or_default()
 }
 
 /// Whether diffs are drawn side by side (`side_by_side`).

@@ -165,6 +165,10 @@ impl Settings {
     }
 
     /// Draw diffs side by side, or as one column.
+    pub fn set_fetch(&mut self, kind: crate::fetching::FetchKind, cx: &mut Context<Self>) {
+        self.change(|config| config.set_fetch(kind), cx);
+    }
+
     pub fn set_side_by_side(&mut self, on: bool, cx: &mut Context<Self>) {
         self.change(|config| config.set_side_by_side(on), cx);
     }

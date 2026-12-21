@@ -3,6 +3,7 @@
 //! Also the question before a force push; `choose.rs` asks where to push.
 
 mod choose;
+mod fetch_menu;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -13,18 +14,28 @@ use std::time::Duration;
 use gpui::{ClickEvent, Context, Entity, EventEmitter, FocusHandle, MouseDownEvent, Stateful, Task, Window, div, prelude::*, relative};
 
 use crate::changes::Changes;
+use crate::fetching::{Fetch, FetchKind};
 use crate::field::{Changed, Field};
 use crate::icons::{self, Icon};
 use crate::keys::{self, Cancel, Confirm};
-use crate::look::pt;
+use crate::look::{self, pt};
 use crate::parts;
 use crate::remote::{self, ForcePush, RemoteOp};
 use crate::shortcuts::Action;
 use crate::theme::{Theme, color};
 use choose::Choosing;
+use fetch_menu::FetchMenu;
+pub use fetch_menu::bindings;
 
 /// Git is done; branches and the working copy may have changed, also when it failed.
 pub struct Synced;
+
+pub enum FetchEvent {
+    /// Make this the way Fetch fetches.
+    Default(FetchKind),
+    /// The menu closed; the keyboard is free.
+    MenuClosed,
+}
 
 /// How often git's progress is read, and the window drawn with it.
 const PROGRESS: Duration = Duration::from_millis(100);
@@ -70,10 +81,13 @@ pub struct Remote {
     choosing: Option<Choosing>,
     /// The name of the branch there, while `choosing`.
     there: Entity<Field>,
+    /// The ways to fetch, under the arrow beside Fetch.
+    fetch_menu: Option<FetchMenu>,
     focus: FocusHandle,
 }
 
 impl EventEmitter<Synced> for Remote {}
+impl EventEmitter<FetchEvent> for Remote {}
 
 /// Whether staging, commits and checkouts wait for `op`: a pull changes the
 /// files, and publishing sets the upstream of the branch that is checked out
@@ -104,6 +118,7 @@ impl Remote {
             asking: None,
             choosing: None,
             there,
+            fetch_menu: None,
             focus: cx.focus_handle(),
         }
     }
@@ -175,7 +190,7 @@ impl Remote {
     /// Close the question or the choice. The window gives the keyboard back to its mode.
     pub fn close_open(&mut self, cx: &mut Context<Self>) {
         self.reading = Task::ready(());
-        if self.asking.take().is_some() | self.choosing.take().is_some() {
+        if self.asking.take().is_some() | self.choosing.take().is_some() | self.fetch_menu.take().is_some() {
             cx.notify();
         }
     }
@@ -198,7 +213,7 @@ impl Remote {
     }
 
     pub fn fetch(&mut self, cx: &mut Context<Self>) {
-        self.start(RemoteOp::Fetch, cx);
+        self.start(RemoteOp::Fetch(Fetch::Kind(look::fetch(cx))), cx);
     }
 
     pub fn pull(&mut self, cx: &mut Context<Self>) {
@@ -344,9 +359,18 @@ impl Remote {
             .ml(-pt(5.0))
             .tooltip(parts::tip(choose_tip))
             .debug_selector(|| "push-to".into());
-        let fetch_tip = keys::tip("Fetch: git fetch from every remote, and forget branches deleted there", Action::Fetch, cx);
+        let kind = look::fetch(cx);
+        let fetch_tip = keys::tip(&format!("Fetch: {} {}", Fetch::Kind(kind).command(), kind.about()), Action::Fetch, cx);
+        let ways = parts::button("fetch-ways", "▾", true, theme)
+            .on_click(cx.listener(|this, event: &ClickEvent, window, cx| this.open_fetch_menu(event.position(), window, cx)))
+            .occlude()
+            .px_1()
+            .ml(-pt(5.0))
+            .tooltip(parts::tip("Other ways to fetch, and which one Fetch runs"))
+            .debug_selector(|| "fetch-ways".into());
         div()
             .child(button("fetch", icons::FETCH, String::new(), true, fetch_tip, Self::fetch, cx))
+            .child(ways)
             .child(button("pull", icons::PULL, count(behind), ops.pull.is_some(), pull_tip, Self::pull, cx))
             .child(button("push", push_icon, push_count, ops.push.is_some(), push_tip, Self::push, cx))
             .child(choose)
@@ -395,7 +419,8 @@ impl Render for Remote {
         };
         let question = self.asking.as_ref().map(|push| self.question(push, theme, window, cx));
         let choice = self.choosing.as_ref().map(|choosing| self.choice(choosing, theme, window, cx));
-        controls.flex().items_center().gap_2().children(question).children(choice)
+        let ways = self.fetch_menu.as_ref().map(|menu| self.fetch_menu_panel(menu, theme, window, cx));
+        controls.flex().items_center().gap_2().children(question).children(choice).children(ways)
     }
 }
 
@@ -429,7 +454,7 @@ mod tests {
         pub fn pretend(&mut self, line: Option<&str>, cx: &mut Context<Self>) {
             self.last = None;
             self.running = line.map(|line| Running {
-                op: RemoteOp::Fetch,
+                op: RemoteOp::Fetch(Fetch::Kind(FetchKind::AllPrune)),
                 progress: channel().1,
                 cancel: Arc::new(AtomicBool::new(false)),
                 line: line.into(),

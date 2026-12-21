@@ -128,7 +128,10 @@ as they do on the command line.
   Clone… clones one from a URL into a new folder, with git's progress and
   Stop; New… makes a new, empty repository (`git init`). Either opens it.
 - **Remotes**: fetch, pull and push (or publish a new branch) with progress
-  and Cancel. The arrow beside Push asks for the remote and the branch there.
+  and Cancel. The arrow beside Fetch lists the ways to fetch, each with its
+  command (`git fetch`, `--all`, `--all --prune`, `--all --prune --tags`, and
+  each remote when there are several): Enter runs one once, its pin or
+  Ctrl+Enter makes it what Fetch runs (`fetch` in the config). The arrow beside Push asks for the remote and the branch there.
   When a push is refused because commits were amended, rebased or
   reset, force push with lease, after a question that says how many commits
   it drops.
@@ -251,6 +254,7 @@ show_whitespace = false # draw spaces as · and tabs as →
 ignore_whitespace = false  # leave changes of whitespace out of diffs
 whole_file = false         # show every line of the file in diffs
 side_by_side = false       # show diffs as two columns, old and new
+fetch = "all-prune"        # what Fetch runs: "current", "all", "all-prune", "all-prune-tags"
 close_to_tray = "ask"   # "ask", true or false (Windows, macOS)
 
 [keys]

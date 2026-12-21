@@ -40,7 +40,7 @@ use crate::keys::{self, *};
 use crate::look::{self, pt};
 use crate::nav::{self, TreeCursor};
 use crate::parts::{self, EdgeAt};
-use crate::remote_view::{Remote, Synced};
+use crate::remote_view::{FetchEvent, Remote, Synced};
 use crate::repos;
 use crate::repo_picker::{RepoEvent, RepoPicker, Source};
 use crate::filters;
@@ -742,6 +742,16 @@ impl DoGit {
             })
             .detach();
             let remote = cx.new(|cx| Remote::new(path.clone(), changes.clone(), cx));
+            cx.subscribe(&remote, |this, _, event: &FetchEvent, cx| match event {
+                FetchEvent::Default(kind) => this.settings.update(cx, |settings, cx| settings.set_fetch(*kind, cx)),
+                FetchEvent::MenuClosed => {
+                    let (window, view) = (this.window, cx.entity());
+                    cx.defer(move |cx| {
+                        window.update(cx, |_, window, cx| view.update(cx, |view, cx| view.picker_closed(window, cx))).ok();
+                    });
+                }
+            })
+            .detach();
             cx.subscribe(&remote, |this, _, _: &Synced, cx| {
                 this.reload_history(cx);
                 // A pull may have stashed changes (`pull.autostash`) and kept them.
@@ -4707,6 +4717,49 @@ mod tests {
     }
 
     #[gpui::test]
+    fn the_arrow_beside_fetch_runs_another_way_once_or_makes_it_the_default(cx: &mut TestAppContext) {
+        use crate::fetching::FetchKind;
+        let (_tmp, repo) = four_after_base();
+        let (_one_tmp, one) = temp_repo();
+        let (_two_tmp, two) = temp_repo();
+        for (name, dir) in [("origin", &one), ("up", &two)] {
+            git(dir, &["commit", "-q", "--allow-empty", "-m", name]);
+            git(&repo, &["remote", "add", name, &dir.to_string_lossy().replace('\\', "/")]);
+        }
+        let (_view, cx) = &mut open(&repo, cx);
+        let fetched = |name: &str| git(&repo, &["branch", "-r", "--list", name]).trim().to_string();
+        let default = |cx: &mut VisualTestContext| cx.update(|_, cx| look::fetch(cx));
+        let menu = |cx: &mut VisualTestContext| cx.debug_bounds("fetch-menu").is_some();
+
+        // The ways, then each remote; a remote runs once and the default stays.
+        press_on("fetch-ways", MouseButton::Left, cx);
+        assert!(menu(cx));
+        assert!(cx.debug_bounds("fetch-way-5").is_some() && cx.debug_bounds("fetch-way-6").is_none());
+        press_on("fetch-way-5", MouseButton::Left, cx);
+        cx.run_until_parked();
+        assert!(!menu(cx));
+        assert_eq!((fetched("up/main"), fetched("origin/main")), ("up/main".into(), String::new()));
+        assert_eq!(default(cx), FetchKind::AllPrune);
+
+        // Made the default with its button, or with Ctrl+Enter on its row.
+        press_on("fetch-ways", MouseButton::Left, cx);
+        press_on("fetch-pin-1", MouseButton::Left, cx);
+        assert!(menu(cx), "it stays open");
+        assert_eq!(default(cx), FetchKind::All);
+        // The arrow keys are still on the old default, the third.
+        keys(cx, "up up");
+        keys(cx, &cmd("enter"));
+        assert_eq!(default(cx), FetchKind::Current);
+        keys(cx, "escape");
+        assert!(!menu(cx));
+
+        // Fetch runs the default: git fetch, from origin here.
+        press_on("fetch", MouseButton::Left, cx);
+        cx.run_until_parked();
+        assert_eq!(fetched("origin/main"), "origin/main");
+    }
+
+    #[gpui::test]
     fn remotes_are_added_fetched_changed_renamed_and_removed(cx: &mut TestAppContext) {
         let (_tmp, repo) = four_after_base();
         let (_other_tmp, other) = temp_repo();
@@ -6336,7 +6389,7 @@ mod tests {
             cx.simulate_resize(size(width, px(400.0)));
             cx.run_until_parked();
             let mut right = px(0.0);
-            for id in ["repository", "branch", "fetch", "pull", "push", "push-to", "head-only", "history-mode", "changes-mode", "stashes-mode", "search", "undo-history", "reload", "settings"] {
+            for id in ["repository", "branch", "fetch", "fetch-ways", "pull", "push", "push-to", "head-only", "history-mode", "changes-mode", "stashes-mode", "search", "undo-history", "reload", "settings"] {
                 let bounds = cx.debug_bounds(id).unwrap();
                 assert!(bounds.left() >= right && bounds.size.width > px(16.0), "zoom {zoom}, {id}: {bounds:?} after {right:?}");
                 right = bounds.right();
@@ -6971,7 +7024,7 @@ mod tests {
         // By the window buttons, and on the number of commits.
         assert!(press(point(px(5.0), px(5.0)), cx));
         assert!(press(point(px(640.0), px(19.0)), cx));
-        for id in ["repository", "branch", "fetch", "pull", "push", "push-to", "head-only", "history-mode", "changes-mode", "stashes-mode", "search", "undo-history", "reload", "settings"] {
+        for id in ["repository", "branch", "fetch", "fetch-ways", "pull", "push", "push-to", "head-only", "history-mode", "changes-mode", "stashes-mode", "search", "undo-history", "reload", "settings"] {
             let at = cx.debug_bounds(id).unwrap_or_else(|| panic!("no {id}")).center();
             assert!(!press(at, cx), "{id}");
             keys(cx, "escape");

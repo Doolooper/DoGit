@@ -40,6 +40,8 @@ pub const REVERT: Icon = include_str!("../assets/icons/revert.svg");
 pub const SPACE: Icon = include_str!("../assets/icons/space.svg");
 pub const WHOLE: Icon = include_str!("../assets/icons/whole.svg");
 pub const SIDES: Icon = include_str!("../assets/icons/sides.svg");
+/// A pushpin: the way to fetch that Fetch runs.
+pub const PIN: Icon = include_str!("../assets/icons/pin.svg");
 
 pub const CONTROL: &str = "⌃";
 pub const OPTION: &str = "⌥";
@@ -87,7 +89,7 @@ mod tests {
 
     #[test]
     fn every_icon_is_read_whole() {
-        for icon in [FOLDER, FILE, BRANCH, FETCH, PUBLISH, PULL, PUSH, RELOAD, HISTORY, LINE, CHANGES, STASHES, SEARCH, SETTINGS, CLOSE, PLUS, MINUS, REVERT, UP, DOWN, SPACE, WHOLE, SIDES] {
+        for icon in [FOLDER, FILE, BRANCH, FETCH, PUBLISH, PULL, PUSH, RELOAD, HISTORY, LINE, CHANGES, STASHES, SEARCH, SETTINGS, CLOSE, PLUS, MINUS, REVERT, UP, DOWN, SPACE, WHOLE, SIDES, PIN] {
             let path = icon.split('"').find(|part| part.starts_with('M')).unwrap();
             let pieces: Vec<Piece> = outline(icon).collect();
             assert_eq!(pieces.len(), path.chars().filter(char::is_ascii_alphabetic).count(), "{path}");

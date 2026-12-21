@@ -11,13 +11,14 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail};
 
+use crate::fetching::Fetch;
 use crate::push_to::PushTo;
 use crate::worktree::{git_command, run_git};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RemoteOp {
-    /// Fetch every remote and prune deleted remote branches.
-    Fetch,
+    /// Fetch as chosen: by default every remote, pruning deleted remote branches.
+    Fetch(Fetch),
     /// Pull the current branch from its upstream, as configured (merge or rebase).
     Pull,
     /// Push the current branch to its upstream.
@@ -33,7 +34,7 @@ pub enum RemoteOp {
 impl RemoteOp {
     pub fn name(&self) -> &'static str {
         match self {
-            RemoteOp::Fetch => "Fetch",
+            RemoteOp::Fetch(_) => "Fetch",
             RemoteOp::Pull => "Pull",
             RemoteOp::Push | RemoteOp::PushTo(_) => "Push",
             RemoteOp::Publish => "Publish",
@@ -127,7 +128,7 @@ pub fn needs_force(error: &str) -> bool {
 /// setting `cancel` stops git. Returns git's closing messages.
 pub fn run(repo: &Path, op: &RemoteOp, progress: &Sender<String>, cancel: &Arc<AtomicBool>) -> Result<String> {
     let args: Vec<String> = match op {
-        RemoteOp::Fetch => vec!["fetch".into(), "--all".into(), "--prune".into(), "--progress".into()],
+        RemoteOp::Fetch(fetch) => fetch.args(),
         RemoteOp::Pull => vec!["pull".into(), "--progress".into()],
         RemoteOp::Push => vec!["push".into(), "--progress".into()],
         RemoteOp::Publish => {
@@ -421,7 +422,7 @@ mod tests {
         worktree::commit(&b, "Second").unwrap();
         run(&b, &RemoteOp::Push, &tx, &cancel).unwrap();
 
-        run(&a, &RemoteOp::Fetch, &tx, &cancel).unwrap();
+        run(&a, &RemoteOp::Fetch(Fetch::Kind(Default::default())), &tx, &cancel).unwrap();
         assert_eq!(worktree::status(&a).unwrap().behind, 1);
         run(&a, &RemoteOp::Pull, &tx, &cancel).unwrap();
         assert_eq!(worktree::status(&a).unwrap().behind, 0);
@@ -530,7 +531,7 @@ mod tests {
         assert!(error.contains("rejected") && !needs_force(&error), "{error}");
         for fetched in [false, true] {
             if fetched {
-                push(&a, &RemoteOp::Fetch).unwrap();
+                push(&a, &RemoteOp::Fetch(Fetch::Kind(Default::default()))).unwrap();
             }
             let error = push(&a, &RemoteOp::ForcePush(force.clone())).unwrap_err().to_string();
             assert!(error.contains("(stale info)") && error.contains("Nothing was overwritten: origin/main has changed"), "{error}");

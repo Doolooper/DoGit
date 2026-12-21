@@ -95,6 +95,8 @@ from egui cheap: no Git or layout code had to change for it.
 | `src/branch_picker/change.rs` | Its right-click menu, and the dialogs to make, rename and delete a branch | Yes |
 | `src/repo_picker.rs` | The repository window (Ctrl+O), folder picker, the forms to clone and to make a repository | Yes |
 | `src/picker.rs` | What those two share: rows, list height, footer | Yes |
+| `src/fetching.rs` | The ways to fetch (`FetchKind`, a single remote), their git commands and names in the config, and the menu's list (tested) | No |
+| `src/remote_view/fetch_menu.rs` | The menu under the arrow beside Fetch: run a way once, or make it the default | Yes |
 | `src/remotes.rs` | The remotes and their URLs (gix), the checks of a name and a URL, and `git remote add/rename/remove/set-url` (tested) | No |
 | `src/remotes_view.rs` | The Remotes window: the list, and adding, changing the URL of, renaming and removing one | Yes |
 | `src/remote_view.rs` | Fetch, pull and push in the toolbar: progress, Cancel, last result; the question before a force push | Yes |
@@ -2294,6 +2296,30 @@ UI work (steps 23–25) is closed for now.
     - Binary on Windows 10,264,576 → 10,347,008 bytes (+82,432; most of it
       gix's reading of remotes and their URLs, used for the first time);
       tests 370.
+      Tried by hand on Windows.
+64. ✅ **Ways to fetch, and the default one** (a request).
+    - Fetch ran `git fetch --all --prune` only. Now an arrow beside it opens
+      a menu: Fetch (`git fetch`: the current branch's remote, or origin),
+      Fetch all remotes (`--all`), Fetch all and prune (`--all --prune`,
+      the default, as before), Fetch all, prune and tags (`--all --prune
+      --tags`), and "Fetch <remote>" (`--prune <remote>`) for each remote
+      when there are several. Each row shows its command. `--prune-tags`
+      is left out: it deletes tags made here and not pushed.
+    - A row runs once and leaves the default alone; the pin of a way
+      (`pin.svg`, in the accent colour on the default and faint on the
+      others), or Ctrl+Enter on its row, makes it what Fetch runs (and the
+      Fetch key, the tray's Fetch and the fetch of a remote just added). A
+      single remote cannot be the default. Kept as `fetch` in the config;
+      Fetch's tooltip says the command it runs.
+    - The remotes for the menu are read with gix as it opens (in-process,
+      quick).
+    - The narrowest window is 20 pixels wider again (840 before the window
+      buttons), for the arrow at zoom 1.5.
+    - Tests: the commands, args and config names; remotes offered only when
+      there are several; in the window, a remote fetched once with the
+      default kept, a default made with the button and with Ctrl+Enter,
+      and Fetch running it.
+    - Binary on Windows 10,347,008 → 10,371,584 bytes (+24,576); tests 373.
       Tried by hand on Windows.
 
 Check timings on any repo with (`DOGIT_TEST_FILE` adds one file's
