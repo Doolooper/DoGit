@@ -34,6 +34,8 @@ pub struct RepoData {
     pub labels: HashMap<ObjectId, Vec<RefLabel>>,
     /// Row index in `commits` for every commit id.
     pub index_of: HashMap<ObjectId, usize>,
+    /// The bisect in progress, if one is.
+    pub bisect: Option<crate::bisecting::State>,
 }
 
 pub struct RefInfo {
@@ -53,6 +55,8 @@ pub enum RefKind {
     Local,
     Remote,
     Tag,
+    /// A commit marked in a bisect: the name says how.
+    Bisect,
 }
 
 #[derive(Clone)]
@@ -182,6 +186,11 @@ fn load_from(path: &Path, prev: Option<&RepoData>) -> Result<RepoData> {
         }
     }
 
+    let bisect = crate::bisecting::read(&repo);
+    for (id, mark) in bisect.iter().flat_map(|state| state.marks()) {
+        labels.entry(id).or_default().push(RefLabel { name: format!("bisect: {}", mark.word()), kind: RefKind::Bisect });
+    }
+
     // Walk from every branch, tag and HEAD so the whole graph is visible.
     let mut tips: Vec<ObjectId> = local_branches
         .iter()
@@ -223,6 +232,7 @@ fn load_from(path: &Path, prev: Option<&RepoData>) -> Result<RepoData> {
         commits,
         labels,
         index_of,
+        bisect,
     })
 }
 

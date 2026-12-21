@@ -106,6 +106,7 @@ from egui cheap: no Git or layout code had to change for it.
 | `src/remote_view/choose.rs` | The dialog that asks where to push | Yes |
 | `src/commit_help.rs` | Help with a commit message: git's `commit.template`, whether it is still untouched, the authors of the recent commits and the `Co-authored-by:` line (tested) | No |
 | `src/changes/coauthor.rs` | The Co-author… list in the commit box: the people, searched, and the one picked put in the message | Yes |
+| `src/bisecting.rs` | Bisect: the state from `BISECT_START` and `refs/bisect/*`, what is left to test from the loaded history, and the marks and reset through `git bisect` (tested) | No |
 | `src/commit_menu.rs` | The right-click menu of a commit and its dialogs | Yes |
 | `src/file_menu.rs` | The right-click menu of a file or folder: history, blame, the diff tool, copy path or diff as patch, ignore, discard | Yes |
 | `src/settings.rs` | The config: applying it, and the settings menu | Yes |
@@ -2453,6 +2454,33 @@ UI work (steps 23–25) is closed for now.
       committed untouched, typing above its comments, the list searched and
       picked, Esc, the commit's message, the template back after it.
     - Binary on Windows 10,468,352 → 10,505,728 bytes (+37,376); tests 392.
+      Tried by hand on Windows.
+70. ✅ **Bisect** (a request, with step 69). The folder history asked for
+    beside it was already there ("Show folder history", step 51, and the
+    search's `path:`), so nothing was done for it.
+    - The commit menu ends with Bisect: mark bad, mark good and skip. The
+      first mark runs `git bisect start` first; once there is a bad and a
+      good commit git checks out the one halfway.
+    - The state is read with the repository (gix): `BISECT_START` (what
+      was checked out) and `refs/bisect/bad`, `good-*`, `skip-*`. Marked
+      commits get a badge ("bisect: bad" red, "good" green, "skip" grey),
+      after the current branch's.
+    - What is left is worked out from the loaded history when it loads:
+      the commits the bad one has and no good one has, less the bad one and
+      the skipped, as git counts them; steps are log₂ of that.
+    - A bar above the history while it runs: what to mark next, or
+      "Testing <commit>  ·  N commits left, about K steps" with Good, Bad
+      and Skip for the checked-out commit; then "The first bad commit is
+      <commit>" with Show, or that only skipped commits are left. Stop (Done
+      when found) runs `git bisect reset`. The marks run like the menu's
+      commands: its status and error bar, and the history follows HEAD.
+    - Git exits with an error when only skipped commits are left though it
+      kept the mark: that is taken as done.
+    - Tests: a bisect of eight commits found in three marks, with the
+      start remembered and reset back on the branch; only skipped left. The
+      window: marks from the menu, the badge, the bar's counts and buttons
+      until found, Show, Stop.
+    - Binary on Windows 10,505,728 → 10,531,840 bytes (+26,112); tests 395.
       Tried by hand on Windows.
 
 Check timings on any repo with (`DOGIT_TEST_FILE` adds one file's

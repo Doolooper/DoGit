@@ -9,6 +9,7 @@ use std::sync::Arc;
 use gix::ObjectId;
 use gpui::{ClickEvent, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable, MouseDownEvent, MouseMoveEvent, PathPromptOptions, Pixels, Point, Task, Window, div, prelude::*};
 
+use crate::bisecting::Mark;
 use crate::changes::Changes;
 use crate::commit_ops::{self, CommitOp, ResetMode, check_name};
 use crate::compare::{Asked, Side, Way};
@@ -49,11 +50,12 @@ enum Act {
     CompareHead,
     Choose,
     CompareChosen,
+    Bisect(Mark),
 }
 
 impl Act {
     /// With `None` where a line goes between.
-    const MENU: [Option<Act>; 24] = [
+    const MENU: [Option<Act>; 28] = [
         Some(Act::CopyHash),
         Some(Act::CopyMessage),
         Some(Act::CopyPatch),
@@ -78,6 +80,10 @@ impl Act {
         Some(Act::Reset(ResetMode::Soft)),
         Some(Act::Reset(ResetMode::Mixed)),
         Some(Act::Reset(ResetMode::Hard)),
+        None,
+        Some(Act::Bisect(Mark::Bad)),
+        Some(Act::Bisect(Mark::Good)),
+        Some(Act::Bisect(Mark::Skip)),
     ];
 
     fn label(self) -> &'static str {
@@ -101,6 +107,9 @@ impl Act {
             Act::CompareHead => "Compare with the current commit",
             Act::Choose => "Choose for comparing",
             Act::CompareChosen => "Compare with the chosen commit",
+            Act::Bisect(Mark::Bad) => "Bisect: mark bad",
+            Act::Bisect(Mark::Good) => "Bisect: mark good",
+            Act::Bisect(Mark::Skip) => "Bisect: skip",
         }
     }
 
@@ -122,6 +131,9 @@ impl Act {
             Act::CompareHead => "Files and diffs between the two",
             Act::Choose => "Then pick another commit to compare it with",
             Act::CompareChosen => "With the one picked with Choose for comparing",
+            Act::Bisect(Mark::Bad) => "It is broken here; the first mark starts a bisect",
+            Act::Bisect(Mark::Good) => "It works here, before it broke",
+            Act::Bisect(Mark::Skip) => "It cannot be tested here",
         }
     }
 
@@ -137,7 +149,7 @@ impl Act {
             Act::SavePatches => free && !merge && !is_head,
             Act::CompareHead => !is_head,
             Act::CompareChosen => chosen,
-            Act::NewBranch | Act::NewTag | Act::Revert => free,
+            Act::NewBranch | Act::NewTag | Act::Revert | Act::Bisect(_) => free,
             Act::Checkout | Act::CherryPick | Act::Merge | Act::Rebase | Act::Interactive | Act::Reset(_) => free && !is_head,
         }
     }
@@ -373,6 +385,7 @@ impl CommitMenu {
             Act::Merge => CommitOp::Merge,
             Act::Rebase => CommitOp::Rebase,
             Act::Reset(mode) => CommitOp::Reset(mode),
+            Act::Bisect(mark) => CommitOp::Bisect(mark),
         };
         match op.confirmation(&target.short(), target.repo.head_branch.as_deref()) {
             Some(text) => {
@@ -444,6 +457,11 @@ impl CommitMenu {
             })
             .ok();
         });
+    }
+
+    /// Mark the commit in the bisect, or end it (`None`), from the bisect's bar.
+    pub fn bisect(&mut self, mark: Option<Mark>, target: Target, cx: &mut Context<Self>) {
+        self.run(mark.map_or(CommitOp::BisectStop, CommitOp::Bisect), target, cx);
     }
 
     fn run(&mut self, op: CommitOp, target: Target, cx: &mut Context<Self>) {
@@ -572,6 +590,8 @@ fn title(op: &CommitOp) -> &'static str {
         CommitOp::Reset(ResetMode::Soft) => "Reset (soft)",
         CommitOp::Reset(ResetMode::Mixed) => "Reset (mixed)",
         CommitOp::Reset(ResetMode::Hard) => "Reset (hard)",
+        CommitOp::Bisect(_) => "Bisect",
+        CommitOp::BisectStop => "End the bisect",
     }
 }
 
@@ -645,8 +665,10 @@ mod tests {
                 at = next;
             }
         };
-        assert_eq!(down(false, true, true).len(), 19);
-        assert_eq!(down(true, true, false), [Act::CopyHash, Act::CopyMessage, Act::CopyPatch, Act::Choose, Act::SavePatch, Act::NewBranch, Act::NewTag, Act::Revert]);
+        assert_eq!(down(false, true, true).len(), 22);
+        let bisect = [Act::Bisect(Mark::Bad), Act::Bisect(Mark::Good), Act::Bisect(Mark::Skip)];
+        let head = [Act::CopyHash, Act::CopyMessage, Act::CopyPatch, Act::Choose, Act::SavePatch, Act::NewBranch, Act::NewTag, Act::Revert];
+        assert_eq!(down(true, true, false), [&head[..], &bisect[..]].concat());
         assert_eq!(down(false, false, false), [Act::CopyHash, Act::CopyMessage, Act::CopyPatch, Act::CompareHead, Act::Choose]);
     }
 }

@@ -44,6 +44,7 @@ fn full_name(kind: RefKind, name: &str) -> String {
         RefKind::Tag => "tags",
         RefKind::Remote => "remotes",
         RefKind::Local | RefKind::Head => "heads",
+        RefKind::Bisect => "bisect",
     };
     format!("refs/{folder}/{name}")
 }
@@ -217,7 +218,7 @@ impl Deletion {
         let mut args = vec!["rev-list", "--count", &full, "--not"];
         args.extend(excluded.iter().map(String::as_str));
         args.extend(match branch.kind {
-            RefKind::Tag => ["--tags", "--branches", "--remotes"],
+            RefKind::Tag | RefKind::Bisect => ["--tags", "--branches", "--remotes"],
             RefKind::Remote => ["--remotes", "--branches", "--tags"],
             RefKind::Local | RefKind::Head => ["--branches", "--tags", "--remotes"],
         });

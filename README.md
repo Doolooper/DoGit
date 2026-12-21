@@ -42,6 +42,12 @@ as they do on the command line.
 - **Find in a diff or blame** (⌥⌘F / Ctrl+Alt+F, the magnifying glass above
   it, or ⌘F / Ctrl+F after a click into it): marks every match, and Enter and
   Shift+Enter go through them; Match case and Whole words narrow them.
+- **Bisect**: right-click a commit where something is broken, Bisect: mark
+  bad, then one from before it broke, Bisect: mark good. Git checks out the
+  commit halfway between; a bar above the history says which and how many
+  are left, with Good, Bad and Skip for it, until it names the first bad
+  commit (Show selects it). The marked commits have badges. Stop (or Done)
+  goes back to what was checked out (`git bisect reset`).
 - **File history and blame**: right-click a file for its history across
   renames, or a folder for the commits that changed a file in it; the Diff | Blame switch shows who last changed each line, and
   clicking a line's commit goes there. In Changes it blames the working

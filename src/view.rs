@@ -25,6 +25,7 @@ use crate::commit_menu::{self, CommitEvent, CommitMenu};
 use crate::compare::{self, Asked, Compared, Side, Way};
 use crate::config::Config;
 use crate::diff::{self, FileChange};
+use crate::bisecting;
 use crate::diff_view;
 use crate::difftool;
 use crate::field::{Changed, Field};
@@ -76,6 +77,8 @@ struct Loaded {
     file: Option<FileView>,
     /// The matches of a search, shown instead of what it searched.
     found: Option<Found>,
+    /// How far the bisect in progress is.
+    bisect: Option<bisecting::Progress>,
 }
 
 /// Part of the history.
@@ -154,7 +157,8 @@ impl Loaded {
         let graph = graph::layout(&repo.commits);
         let badges = BadgeRules::new(&repo).all(&repo.labels);
         let line = head_only.then(|| View::line(&repo)).flatten();
-        Self { repo: Arc::new(repo), graph, badges, line, file: None, found: None }
+        let bisect = repo.bisect.as_ref().map(|state| bisecting::progress(state, &repo.commits, &repo.index_of));
+        Self { repo: Arc::new(repo), graph, badges, line, file: None, found: None, bisect }
     }
 
     /// How many rows the history shows.
@@ -2237,6 +2241,82 @@ impl DoGit {
             .when(shown, |el| el.child(div().absolute().top_full().left_0().child(deferred(anchored().child(panel)))))
     }
 
+    /// Mark the checked-out commit in the bisect, or end it (`None`).
+    fn bisect_head(&mut self, mark: Option<bisecting::Mark>, cx: &mut Context<Self>) {
+        let State::Ready(loaded) = &self.state else { return };
+        let Some(commit) = loaded.repo.head_id.and_then(|id| loaded.repo.index_of.get(&id)).copied() else { return };
+        let target = commit_menu::Target { repo: Arc::clone(&loaded.repo), commit, changes: self.changes.clone() };
+        self.commit_menu.update(cx, |menu, cx| menu.bisect(mark, target, cx));
+    }
+
+    /// The bar above the history while a bisect runs: what is tested and
+    /// what is left, the marks for the checked-out commit, and Stop.
+    fn bisect_bar(&self, progress: &bisecting::Progress, loaded: &Loaded, theme: &'static Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        use bisecting::{Mark, Progress};
+        let free = !self.commit_menu.read(cx).is_running();
+        let head = loaded.repo.head_id.and_then(|id| loaded.repo.index_of.get(&id)).map(|&i| &loaded.repo.commits[i]);
+        let short = |id: ObjectId| id.to_hex_with_len(8).to_string();
+        let (text, found) = match progress {
+            Progress::NeedsBad => ("Mark a commit where it is broken: right-click it, or Bad here for the checked-out one.".to_string(), None),
+            Progress::NeedsGood => ("Now mark a commit from before it broke: right-click it, Bisect: mark good.".to_string(), None),
+            Progress::Testing { left, steps } => {
+                let testing = head.map_or_else(String::new, |commit| format!("Testing {} {}  ·  ", short(commit.id), commit.summary));
+                let steps = if *steps == 1 { "1 step".to_string() } else { format!("about {steps} steps") };
+                (format!("{testing}{left} commit{} left, {steps}", if *left == 1 { "" } else { "s" }), None)
+            }
+            Progress::Found(id) => {
+                let summary = loaded.repo.index_of.get(id).map(|&i| loaded.repo.commits[i].summary.clone()).unwrap_or_default();
+                (format!("The first bad commit is {} {summary}", short(*id)), Some(*id))
+            }
+            Progress::OnlySkipped(n) => (format!("Only skipped commits are left: the first bad one is the bad commit or one of the {n} skipped."), None),
+            Progress::Unknown => ("Bisecting; the marked commits are not in the history.".to_string(), None),
+        };
+        let testing = matches!(progress, Progress::NeedsBad | Progress::NeedsGood | Progress::Testing { .. });
+        let mark = |id: &'static str, label: &'static str, mark: Mark, tip: &'static str| {
+            parts::button(id, label, free, theme)
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.bisect_head(Some(mark), cx)))
+                .debug_selector(move || id.into())
+                .tooltip(parts::tip(tip))
+                .py_0()
+                .text_size(pt(12.0))
+        };
+        div()
+            .flex()
+            .flex_shrink_0()
+            .items_center()
+            .gap_2()
+            .px_3()
+            .py_1()
+            .border_b_1()
+            .border_color(color(theme.line))
+            .debug_selector(|| "bisect-bar".into())
+            .child(div().flex_shrink_0().font_weight(gpui::FontWeight::SEMIBOLD).child("Bisect"))
+            .child(parts::cut("bisect-state", text).flex_1().text_color(color(if found.is_some() { theme.palette.deleted } else { theme.weak })))
+            .when(testing && head.is_some(), |el| {
+                el.child(mark("bisect-good", "Good", Mark::Good, "The checked-out commit works"))
+                    .child(mark("bisect-bad", "Bad", Mark::Bad, "The checked-out commit is broken"))
+                    .child(mark("bisect-skip", "Skip", Mark::Skip, "The checked-out commit cannot be tested"))
+            })
+            .when_some(found, |el, id| {
+                el.child(
+                    parts::button("bisect-show", "Show", true, theme)
+                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.show_commit(id, None, window, cx)))
+                        .debug_selector(|| "bisect-show".into())
+                        .py_0()
+                        .text_size(pt(12.0)),
+                )
+            })
+            .child(
+                parts::button("bisect-stop", if found.is_some() { "Done" } else { "Stop" }, free, theme)
+                    .icon(icons::CLOSE)
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.bisect_head(None, cx)))
+                    .debug_selector(|| "bisect-stop".into())
+                    .tooltip(parts::tip("End the bisect and go back to what was checked out before (git bisect reset)"))
+                    .py_0()
+                    .text_size(pt(12.0)),
+            )
+    }
+
     /// The bar above the history while it is one file's.
     fn file_history_bar(&self, following: &Following, loaded: &Loaded, theme: &'static Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let weak = color(theme.weak);
@@ -2610,6 +2690,7 @@ impl DoGit {
                     .flex_col()
                     .flex_1()
                     .min_w_0()
+                    .when_some(loaded.bisect.as_ref(), |el, progress| el.child(self.bisect_bar(progress, loaded, theme, cx)))
                     .when_some(self.following.as_ref(), |el, following| el.child(self.file_history_bar(following, loaded, theme, cx)))
                     .when(self.search_open, |el| el.child(self.search_bar(loaded, typing, theme, cx)))
                     .child(self.history(loaded, theme, cx))
@@ -6179,6 +6260,59 @@ mod tests {
 
     fn clipboard(cx: &mut VisualTestContext) -> String {
         cx.read_from_clipboard().and_then(|item| item.text()).unwrap_or_default()
+    }
+
+    #[gpui::test]
+    fn bisects_from_the_history(cx: &mut TestAppContext) {
+        let (_tmp, repo) = temp_repo();
+        // Eight commits; c5 breaks it.
+        for n in 1..=8 {
+            std::fs::write(repo.join("n.txt"), format!("{n}\n")).unwrap();
+            git(&repo, &["add", "n.txt"]);
+            git(&repo, &["commit", "-q", "-m", &format!("c{n}")]);
+        }
+        let (view, cx) = &mut open(&repo, cx);
+        assert!(cx.debug_bounds("bisect-bar").is_none());
+        let state = |view: &Entity<DoGit>, cx: &mut VisualTestContext| {
+            view.read_with(cx, |view, _| match &view.state {
+                State::Ready(loaded) => loaded.bisect.clone(),
+                _ => None,
+            })
+        };
+        choose(view, "c8", "Copy hash", cx);
+        press_on("commit-Bisect: mark bad", MouseButton::Left, cx);
+        cx.run_until_parked();
+        assert_eq!(state(view, cx), Some(bisecting::Progress::NeedsGood));
+        assert!(cx.debug_bounds("bisect-bar").is_some());
+        // The mark shows on the commit.
+        let badges = view.read_with(cx, |view, _| match &view.state {
+            State::Ready(loaded) => loaded.repo.head_id.and_then(|id| loaded.badges.get(&id)).map(|row| row.badges.iter().map(|b| b.full.clone()).collect::<Vec<_>>()),
+            _ => None,
+        });
+        assert_eq!(badges.unwrap()[..2], ["main", "bisect: bad"], "after the current branch");
+        choose(view, "c1", "Copy hash", cx);
+        press_on("commit-Bisect: mark good", MouseButton::Left, cx);
+        cx.run_until_parked();
+        assert_eq!(state(view, cx), Some(bisecting::Progress::Testing { left: 6, steps: 3 }));
+        // Good or Bad in the bar, for what git checked out, until it is found.
+        for _ in 0..4 {
+            if matches!(state(view, cx), Some(bisecting::Progress::Found(_))) {
+                break;
+            }
+            let n: u32 = std::fs::read_to_string(repo.join("n.txt")).unwrap().trim().parse().unwrap();
+            press_on(if n >= 5 { "bisect-bad" } else { "bisect-good" }, MouseButton::Left, cx);
+            cx.run_until_parked();
+        }
+        let found = state(view, cx);
+        let first_bad = ObjectId::from_hex(git(&repo, &["rev-parse", "refs/bisect/bad"]).trim().as_bytes()).unwrap();
+        assert_eq!(found, Some(bisecting::Progress::Found(first_bad)));
+        assert_eq!(git(&repo, &["log", "-1", "--format=%s", "refs/bisect/bad"]).trim(), "c5");
+        press_on("bisect-show", MouseButton::Left, cx);
+        assert_eq!(selected_message(view, cx), "c5");
+        press_on("bisect-stop", MouseButton::Left, cx);
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("bisect-bar").is_none());
+        assert_eq!(git(&repo, &["branch", "--show-current"]).trim(), "main");
     }
 
     #[gpui::test]

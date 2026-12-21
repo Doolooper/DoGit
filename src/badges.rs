@@ -44,6 +44,7 @@ impl Badge {
             RefKind::Local => format!("Branch {}", self.full),
             RefKind::Remote => format!("Remote branch {}", self.full),
             RefKind::Tag => format!("Tag {}", self.full),
+            RefKind::Bisect => format!("Marked {} in the bisect", self.full.trim_start_matches("bisect: ")),
         };
         if self.current && self.kind == RefKind::Local {
             tip.push_str(" (checked out)");
@@ -132,6 +133,10 @@ impl BadgeRules {
             if is_current { current.push(b) } else { others.push(b) }
         }
         others.extend(tags.iter().map(|t| badge(RefKind::Tag, t, false, None)));
+        // A bisect's marks come first: they are what matters while it runs.
+        for mark in names_of(RefKind::Bisect).into_iter().rev() {
+            others.insert(0, badge(RefKind::Bisect, mark, false, None));
+        }
 
         let mut folded = Vec::new();
         for remote in remotes {

@@ -12,6 +12,7 @@ use std::path::Path;
 use anyhow::Result;
 use gix::ObjectId;
 
+use crate::bisecting::{self, Mark};
 use crate::worktree::run_git;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -70,6 +71,10 @@ pub enum CommitOp {
     Rebase,
     /// `git reset --soft|--mixed|--hard <commit>`
     Reset(ResetMode),
+    /// `git bisect good|bad|skip <commit>`, after `git bisect start` for the first.
+    Bisect(Mark),
+    /// `git bisect reset`: back to what was checked out before.
+    BisectStop,
 }
 
 impl CommitOp {
@@ -102,6 +107,8 @@ impl CommitOp {
             CommitOp::Merge => vec!["merge".into(), "--no-edit".into(), id],
             CommitOp::Rebase => vec!["rebase".into(), id],
             CommitOp::Reset(mode) => vec!["reset".into(), mode.flag().into(), id],
+            CommitOp::Bisect(mark) => vec!["bisect".into(), mark.word().into(), id],
+            CommitOp::BisectStop => vec!["bisect".into(), "reset".into()],
         }
     }
 
@@ -141,6 +148,8 @@ impl CommitOp {
             CommitOp::Merge => format!("Merging {short}…"),
             CommitOp::Rebase => format!("Rebasing onto {short}…"),
             CommitOp::Reset(mode) => format!("Resetting ({}) to {short}…", mode.name().to_lowercase()),
+            CommitOp::Bisect(mark) => format!("Marking {short} {}…", mark.word()),
+            CommitOp::BisectStop => "Ending the bisect…".into(),
         }
     }
 
@@ -156,6 +165,9 @@ impl CommitOp {
             CommitOp::Merge => format!("Merged {short}"),
             CommitOp::Rebase => format!("Rebased onto {short}"),
             CommitOp::Reset(mode) => format!("Reset ({}) to {short}", mode.name().to_lowercase()),
+            CommitOp::Bisect(Mark::Skip) => format!("Skipped {short}"),
+            CommitOp::Bisect(mark) => format!("Marked {short} {}", mark.word()),
+            CommitOp::BisectStop => "Ended the bisect".into(),
         }
     }
 
@@ -168,6 +180,11 @@ impl CommitOp {
 /// Run `op` on commit `id`. Git's own message is the error, including its
 /// hints when a cherry-pick or revert stops on conflicts.
 pub fn run(repo: &Path, op: &CommitOp, id: ObjectId, is_merge: bool) -> Result<()> {
+    match op {
+        CommitOp::Bisect(mark) => return bisecting::mark(repo, *mark, id),
+        CommitOp::BisectStop => return bisecting::stop(repo),
+        _ => {}
+    }
     let args = op.args(id, is_merge);
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     run_git(repo, &args, None).map(drop)

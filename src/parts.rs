@@ -85,6 +85,14 @@ fn one_badge(badge: &Badge, marks: &dyn Fn(&str) -> Vec<usize>, theme: &Theme) -
         (_, RefKind::Local | RefKind::Head) => (color(theme.palette.badge_local), color(theme.text), color(theme.weak)),
         (_, RefKind::Tag) => (color(theme.palette.badge_tag), color(theme.text), color(theme.weak)),
         (_, RefKind::Remote) => (color(theme.weak), color(theme.weak), color(theme.weak)),
+        (_, RefKind::Bisect) => {
+            let mark = match badge.full.as_str() {
+                "bisect: bad" => color(theme.palette.deleted),
+                "bisect: good" => color(theme.palette.added),
+                _ => color(theme.weak),
+            };
+            (mark, mark, mark)
+        }
     };
     div()
         .flex()

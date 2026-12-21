@@ -242,7 +242,7 @@ impl Catalog {
                     Checkout::Track(r.full.clone())
                 }
             }
-            RefKind::Tag => Checkout::Detach(r.full.clone()),
+            RefKind::Tag | RefKind::Bisect => Checkout::Detach(r.full.clone()),
         }
     }
 }
@@ -396,6 +396,7 @@ mod tests {
             commits: Vec::new(),
             labels: HashMap::new(),
             index_of: HashMap::new(),
+            bisect: None,
         }
     }
 
