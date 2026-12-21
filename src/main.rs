@@ -60,6 +60,8 @@ mod reflog_view;
 mod push_to;
 mod remote;
 mod remote_view;
+mod remotes;
+mod remotes_view;
 mod repo_picker;
 mod repos;
 mod search;

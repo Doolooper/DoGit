@@ -38,6 +38,8 @@ pub enum PickerEvent {
     Show(ObjectId),
     /// Show what this branch has that the current one has not.
     Compare { id: ObjectId, name: String },
+    /// Open the Remotes window.
+    Remotes,
 }
 
 /// A row that stays the same row when the list is built again.
@@ -491,12 +493,26 @@ impl Render for BranchPicker {
             .on_action(cx.listener(|this, _: &Expand, _, cx| this.fold(true, cx)))
             .on_action(cx.listener(|this, _: &Collapse, _, cx| this.fold(false, cx)))
             .child(
-                div().flex().items_center().gap_2().child(div().flex_1().min_w_0().child(self.search.clone())).child(
-                    parts::button("new-branch", "New branch…", open.busy.is_none(), theme)
-                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.ask_for_new(window, cx)))
-                        .tooltip(parts::tip(format!("Make a branch from the selected one ({})", shortcuts::cmd("N"))))
-                        .debug_selector(|| "new-branch".into()),
-                ),
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(div().flex_1().min_w_0().child(self.search.clone()))
+                    .child(
+                        parts::button("new-branch", "New branch…", open.busy.is_none(), theme)
+                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.ask_for_new(window, cx)))
+                            .tooltip(parts::tip(format!("Make a branch from the selected one ({})", shortcuts::cmd("N"))))
+                            .debug_selector(|| "new-branch".into()),
+                    )
+                    .child(
+                        parts::button("remotes", "Remotes…", open.busy.is_none(), theme)
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.close(cx);
+                                cx.emit(PickerEvent::Remotes);
+                            }))
+                            .tooltip(parts::tip("Add, rename or remove remotes, or change their URLs"))
+                            .debug_selector(|| "remotes".into()),
+                    ),
             )
             .child(list)
             .child(self.footer(open, theme));

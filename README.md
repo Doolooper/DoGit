@@ -132,6 +132,9 @@ as they do on the command line.
   When a push is refused because commits were amended, rebased or
   reset, force push with lease, after a question that says how many commits
   it drops.
+  "Remotes…" in the branch window (⇧⌘R / Ctrl+Shift+R, or Repository →
+  Remotes…) lists them with their URLs: add one (A, fetched at once), change
+  its URL (E), rename it (R) or remove it (Delete), with `git remote`.
 - **Keyboard**: arrow keys in every list and tree, and configurable
   shortcuts for every action (see below).
 - **Tray / menu bar**: on Windows and macOS, closing the window can keep
@@ -271,6 +274,7 @@ Control key.
 | Undo history (where HEAD has been) | ⇧⌘H | Ctrl+Shift+H |
 | Fetch / Pull / Push | ⇧⌘F / ⇧⌘L / ⇧⌘P | Ctrl+Shift+F / L / P |
 | Choose where to push | ⌥⌘P | Ctrl+Alt+P |
+| Remotes: add, rename, remove, change their URLs | ⇧⌘R | Ctrl+Shift+R |
 | Stage or unstage the selected file, folder or lines | Space | Space |
 | Stage all / Unstage all | ⇧⌘S / ⇧⌘U | Ctrl+Shift+S / U |
 | Discard the changes of the selected file, folder or lines | Delete (⌦), ⌘⌫ | Delete, Ctrl+Backspace |

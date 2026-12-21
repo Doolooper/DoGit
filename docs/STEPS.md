@@ -95,6 +95,8 @@ from egui cheap: no Git or layout code had to change for it.
 | `src/branch_picker/change.rs` | Its right-click menu, and the dialogs to make, rename and delete a branch | Yes |
 | `src/repo_picker.rs` | The repository window (Ctrl+O), folder picker, the forms to clone and to make a repository | Yes |
 | `src/picker.rs` | What those two share: rows, list height, footer | Yes |
+| `src/remotes.rs` | The remotes and their URLs (gix), the checks of a name and a URL, and `git remote add/rename/remove/set-url` (tested) | No |
+| `src/remotes_view.rs` | The Remotes window: the list, and adding, changing the URL of, renaming and removing one | Yes |
 | `src/remote_view.rs` | Fetch, pull and push in the toolbar: progress, Cancel, last result; the question before a force push | Yes |
 | `src/remote_view/choose.rs` | The dialog that asks where to push | Yes |
 | `src/commit_menu.rs` | The right-click menu of a commit and its dialogs | Yes |
@@ -2267,6 +2269,31 @@ UI work (steps 23–25) is closed for now.
       a last line without one kept; in the window, a folder and an
       extension ignored from the menu, and a staged file not offered it.
     - Binary on Windows 10,258,944 → 10,264,576 bytes (+5,632); tests 367.
+      Tried by hand on Windows.
+63. ✅ **Managing remotes** (from the same list).
+    - `remotes.rs` reads the remotes with gix (name, fetch URL, and the
+      push URL when it is another one) and changes them with `git remote
+      add`, `rename` (branches following it follow the new name), `remove`
+      and `set-url`. A name is checked before git sees it (no spaces, none
+      of `~ ^ : ? * [ \`, `..`, not starting with `-` `.` `/`, not taken),
+      and a URL (not empty, no spaces, not starting with `-`, so neither
+      can be read as an option).
+    - The window (`remotes_view.rs`): the list with each URL; A adds (name,
+      Tab, URL), E changes the URL (the old one in the field, selected), R
+      renames, Delete removes after a question that says nothing changes
+      on the server. What is wrong with what is typed is said as it is
+      typed, and the button waits for it. A remote added is fetched at
+      once, so its branches are there; the history is read again when the
+      window closes after a change.
+    - Opened from "Remotes…" beside "New branch…" in the branch window (the
+      toolbar is full), ⇧⌘R / Ctrl+Shift+R (`remotes`) and the Repository
+      menu.
+    - Tests: names and URLs checked; adding, a branch following a renamed
+      remote, a push URL of its own, removing; in the window, adding and
+      fetching, a taken name refused, a new URL, renaming and removing.
+    - Binary on Windows 10,264,576 → 10,347,008 bytes (+82,432; most of it
+      gix's reading of remotes and their URLs, used for the first time);
+      tests 370.
       Tried by hand on Windows.
 
 Check timings on any repo with (`DOGIT_TEST_FILE` adds one file's

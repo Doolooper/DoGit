@@ -50,6 +50,7 @@ use crate::settings::{self, Settings, SettingsEvent};
 use crate::log_view::LogView;
 use crate::rebase_view::{RebaseEvent, RebaseView};
 use crate::reflog_view::{ReflogEvent, ReflogView};
+use crate::remotes_view::{RemotesEvent, RemotesView};
 use crate::shortcut_list::{Closed, ShortcutList};
 use crate::shortcuts::{self, Action};
 use crate::stashes::Stashes;
@@ -263,6 +264,7 @@ pub struct DoGit {
     log: Entity<LogView>,
     rebase: Entity<RebaseView>,
     reflog: Entity<ReflogView>,
+    remotes: Entity<RemotesView>,
     closing: Entity<Closing>,
     /// The icon in the menu bar or tray, where there is one.
     tray: Option<Tray>,
@@ -373,6 +375,7 @@ impl DoGit {
                 this.show_mode(Mode::Changes, window, cx);
             }
             PickerEvent::Show(id) => this.show_commit(*id, None, window, cx),
+            PickerEvent::Remotes => this.open_remotes(&ShowRemotes, window, cx),
             PickerEvent::Compare { id, name } => {
                 let State::Ready(loaded) = &this.state else { return };
                 let Some(head) = loaded.repo.head_id else { return };
@@ -446,6 +449,14 @@ impl DoGit {
             ReflogEvent::Branched => this.reload_history(cx),
         })
         .detach();
+        let remotes = cx.new(RemotesView::new);
+        cx.subscribe_in(&remotes, window, |this, _, event: &RemotesEvent, window, cx| match event {
+            RemotesEvent::Closed => this.picker_closed(window, cx),
+            // Its branches, to see and follow.
+            RemotesEvent::Added => this.with_remote(cx, Remote::fetch),
+            RemotesEvent::Changed => this.reload_history(cx),
+        })
+        .detach();
         let settings = cx.new(|cx| Settings::new(config, cx));
         cx.subscribe_in(&settings, window, |this, _, event: &SettingsEvent, window, cx| match event {
             SettingsEvent::Closed => this.picker_closed(window, cx),
@@ -508,6 +519,7 @@ impl DoGit {
             log,
             rebase,
             reflog,
+            remotes,
             closing,
             tray: None,
             serving: Task::ready(()),
@@ -1183,6 +1195,15 @@ impl DoGit {
         self.log.update(cx, LogView::close);
         self.rebase.update(cx, RebaseView::close);
         self.reflog.update(cx, ReflogView::close);
+        self.remotes.update(cx, RemotesView::close);
+    }
+
+    fn open_remotes(&mut self, _: &ShowRemotes, window: &mut Window, cx: &mut Context<Self>) {
+        let State::Ready(loaded) = &self.state else { return };
+        let path = loaded.repo.path.clone();
+        self.close_open(cx);
+        self.close_pickers(cx);
+        self.remotes.update(cx, |remotes, cx| remotes.open(path, window, cx));
     }
 
     fn open_reflog(&mut self, _: &UndoHistory, window: &mut Window, cx: &mut Context<Self>) {
@@ -1249,7 +1270,7 @@ impl DoGit {
     /// Take the keyboard back, unless the other window opened in its place.
     fn picker_closed(&self, window: &mut Window, cx: &mut Context<Self>) {
         let open = self.branch_picker.read(cx).is_open() || self.repo_picker.read(cx).is_open() || self.file_menu.read(cx).is_open();
-        if !open && !self.commit_menu.read(cx).is_open() && !self.settings.read(cx).is_open() && !self.shortcuts.read(cx).is_open() && !self.log.read(cx).is_open() && !self.rebase.read(cx).is_open() && !self.reflog.read(cx).is_open() {
+        if !open && !self.commit_menu.read(cx).is_open() && !self.settings.read(cx).is_open() && !self.shortcuts.read(cx).is_open() && !self.log.read(cx).is_open() && !self.rebase.read(cx).is_open() && !self.reflog.read(cx).is_open() && !self.remotes.read(cx).is_open() {
             self.focus_mode(window, cx);
         }
     }
@@ -2625,6 +2646,7 @@ impl Render for DoGit {
             .on_action(cx.listener(|this, _: &WholeFile, _, cx| this.toggle_whole_file(cx)))
             .on_action(cx.listener(|this, _: &SideBySide, _, cx| this.toggle_side_by_side(cx)))
             .on_action(cx.listener(Self::open_reflog))
+            .on_action(cx.listener(Self::open_remotes))
             .on_action(cx.listener(Self::close_search))
             .on_action(cx.listener(|this, _: &SwitchBranch, window, cx| this.open_branches(None, window, cx)))
             .on_action(cx.listener(|this, _: &ShowHistory, window, cx| this.show_mode(Mode::History, window, cx)))
@@ -2673,6 +2695,7 @@ impl Render for DoGit {
             .child(self.log.clone())
             .child(self.rebase.clone())
             .child(self.reflog.clone())
+            .child(self.remotes.clone())
             // Over the others, which stay open.
             .child(self.closing.clone())
     }
@@ -4681,6 +4704,65 @@ mod tests {
         assert_eq!(selected_message(view, cx), "third");
         press_on("compare-close", MouseButton::Left, cx);
         assert_eq!(compared(view, cx), None);
+    }
+
+    #[gpui::test]
+    fn remotes_are_added_fetched_changed_renamed_and_removed(cx: &mut TestAppContext) {
+        let (_tmp, repo) = four_after_base();
+        let (_other_tmp, other) = temp_repo();
+        git(&other, &["commit", "-q", "--allow-empty", "-m", "theirs"]);
+        let url = other.to_string_lossy().replace('\\', "/");
+        let (view, picker, cx) = &mut open_picker(&repo, cx);
+        let remotes = view.read_with(cx, |view, _| view.remotes.clone());
+        let shown = |cx: &mut VisualTestContext| remotes.read_with(cx, |r, _| r.shown());
+        let status = |cx: &mut VisualTestContext| cx.debug_bounds("remotes-status").is_some();
+        // From the branch window.
+        press_on("remotes", MouseButton::Left, cx);
+        cx.run_until_parked();
+        assert!(!picker.read_with(cx, |p, _| p.is_open()));
+        assert_eq!(shown(cx), Vec::<String>::new());
+
+        // Added, then fetched: its branch is there to see.
+        keys(cx, "a");
+        cx.simulate_input("origin");
+        keys(cx, "tab");
+        cx.simulate_input(&url);
+        keys(cx, "enter");
+        cx.run_until_parked();
+        assert_eq!(shown(cx), [format!("[origin {url}]")]);
+        assert_eq!(git(&repo, &["log", "-1", "--format=%s", "origin/main"]).trim(), "theirs");
+
+        // A name that is taken is said, and Enter does nothing.
+        keys(cx, "a");
+        cx.simulate_input("origin");
+        assert!(status(cx));
+        keys(cx, "enter escape");
+        assert_eq!(shown(cx).len(), 1);
+
+        // A new URL: the field has the old one, selected, to type over.
+        keys(cx, "e");
+        cx.simulate_input("https://example.com/moved.git");
+        keys(cx, "enter");
+        cx.run_until_parked();
+        assert_eq!(shown(cx), ["[origin https://example.com/moved.git]"]);
+
+        keys(cx, "r");
+        cx.simulate_input("upstream");
+        keys(cx, "enter");
+        cx.run_until_parked();
+        assert_eq!(shown(cx), ["[upstream https://example.com/moved.git]"]);
+
+        // Removed, after a question; Esc then closes it.
+        keys(cx, "delete");
+        assert!(status(cx));
+        keys(cx, "enter");
+        cx.run_until_parked();
+        assert_eq!(shown(cx), Vec::<String>::new());
+        assert_eq!(git(&repo, &["remote"]).trim(), "");
+        keys(cx, "escape");
+        assert!(!remotes.read_with(cx, |r, _| r.is_open()));
+        keys(cx, &cmd("shift-r"));
+        assert!(remotes.read_with(cx, |r, _| r.is_open()));
     }
 
     #[gpui::test]

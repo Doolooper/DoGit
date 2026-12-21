@@ -16,6 +16,7 @@ pub enum Action {
     Pull,
     Push,
     PushTo,
+    Remotes,
     Stage,
     Unstage,
     StageAll,
@@ -73,6 +74,7 @@ const TABLE: &[Info] = &[
     Info { action: Action::Pull, name: "pull", description: "Pull", scope: Scope::Everywhere, keys: &["Cmd+Shift+L"] },
     Info { action: Action::Push, name: "push", description: "Push (or Publish)", scope: Scope::Everywhere, keys: &["Cmd+Shift+P"] },
     Info { action: Action::PushTo, name: "push_to", description: "Choose where to push", scope: Scope::Everywhere, keys: &["Cmd+Alt+P"] },
+    Info { action: Action::Remotes, name: "remotes", description: "Remotes: add, rename, remove, change their URLs", scope: Scope::Everywhere, keys: &["Cmd+Shift+R"] },
     Info { action: Action::Stage, name: "stage", description: "Stage the selected file, folder or lines", scope: Scope::UnstagedList, keys: &["Space"] },
     Info { action: Action::Unstage, name: "unstage", description: "Unstage the selected file, folder or lines", scope: Scope::StagedList, keys: &["Space"] },
     Info { action: Action::StageAll, name: "stage_all", description: "Stage all", scope: Scope::Everywhere, keys: &["Cmd+Shift+S"] },
@@ -95,7 +97,7 @@ const TABLE: &[Info] = &[
 ];
 
 impl Action {
-    pub const ALL: [Action; 30] = [
+    pub const ALL: [Action; 31] = [
         Action::OpenRepo,
         Action::SwitchBranch,
         Action::History,
@@ -107,6 +109,7 @@ impl Action {
         Action::Pull,
         Action::Push,
         Action::PushTo,
+        Action::Remotes,
         Action::Stage,
         Action::Unstage,
         Action::StageAll,
