@@ -24,6 +24,7 @@ use crate::diff_view;
 use crate::discard;
 use crate::field::{Changed, Field};
 use crate::file_menu::{Ask, Target};
+use crate::ignore;
 use crate::file_tree::{self, TreeRow};
 use crate::find_bar::FindBar;
 use crate::git;
@@ -568,6 +569,14 @@ impl Changes {
         }
     }
 
+    /// Add `pattern` to the repository's `.gitignore`, then read the status again.
+    pub fn ignore(&mut self, pattern: String, cx: &mut Context<Self>) {
+        self.run(cx, Moves::Nothing, move |path| {
+            let added = ignore::add(path, &pattern)?;
+            Ok(Outcome::Finished(if added { format!("Added {pattern} to .gitignore") } else { format!(".gitignore has {pattern} already") }))
+        });
+    }
+
     pub fn discard_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.ask_discard(self.list(Side::Unstaged).entries.clone(), window, cx);
     }
@@ -844,7 +853,9 @@ impl Changes {
                 // One with only new files below it has no history yet.
                 let tracked = files.iter().any(|&i| menu_target(&list.entries[i], side).history.is_some());
                 let history = tracked.then(|| key.clone());
-                Some((Target { path: key.clone(), folder: true, history, blame: false, discard }, place.clone()))
+                // Only a folder of files that are not tracked: ignoring the others does nothing.
+                let ignore = side == Side::Unstaged && files.iter().all(|&i| list.entries[i].untracked);
+                Some((Target { path: key.clone(), folder: true, history, blame: false, discard, ignore }, place.clone()))
             }
         };
         Some(
@@ -951,7 +962,8 @@ fn menu_target(entry: &StatusEntry, side: Side) -> Target {
         (false, true) => "Back to what is staged",
         (false, false) => "Back to the last commit",
     });
-    Target { path: entry.path.clone(), folder: false, history, blame: blame::can_blame(entry), discard }
+    let ignore = side == Side::Unstaged && entry.untracked;
+    Target { path: entry.path.clone(), folder: false, history, blame: blame::can_blame(entry), discard, ignore }
 }
 
 fn letter(entry: &StatusEntry, side: Side, theme: &Theme) -> (&'static str, Hsla) {

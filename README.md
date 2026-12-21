@@ -67,6 +67,9 @@ as they do on the command line.
   diffs with the old file on the left and the new one on the right: lines
   removed beside the lines added in their place, blank where one side has
   more. Lines are picked to stage on either side; the setting is kept.
+- **Ignore**: right-click a file or folder that is not tracked, in
+  Changes, and pick "Ignore" (just that path) or "Ignore all *.log files"
+  (by its extension); the line goes into the repository's `.gitignore`.
 - **Changes**: unstaged and staged files as folder trees, with a line
   between them that can be dragged; stage or unstage
   a file, a folder or everything, or single hunks and lines of the diff;

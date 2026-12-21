@@ -39,6 +39,7 @@ mod git;
 mod graph;
 mod highlight;
 mod icons;
+mod ignore;
 mod instance;
 mod key_names;
 mod keys;

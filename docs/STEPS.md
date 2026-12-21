@@ -38,6 +38,7 @@ from egui cheap: no Git or layout code had to change for it.
 | `src/words.rs` | Which removed line an added one replaces, and the words that differ (tested) | No |
 | `src/stop.rs` | Tells work on other threads that nobody waits for it any more | No |
 | `src/worktree.rs` | Working-copy status (porcelain v2 parser), stage/unstage/commit/amend via the `git` CLI, local-change diffs | No |
+| `src/ignore.rs` | The `.gitignore` line for a path or an extension, escaped, and adding it to the repository's `.gitignore` (tested) | No |
 | `src/discard.rs` | Discarding unstaged changes: what is asked first, and the git commands (tested) | No |
 | `src/partial.rs` | Staging, unstaging and discarding some lines: which are picked in a diff, and the file with only those changed (tested) | No |
 | `src/remote.rs` | Fetch/pull/push/publish via the `git` CLI with streamed progress lines and cancellation; force push with lease and what is asked before it (tested) | No |
@@ -97,7 +98,7 @@ from egui cheap: no Git or layout code had to change for it.
 | `src/remote_view.rs` | Fetch, pull and push in the toolbar: progress, Cancel, last result; the question before a force push | Yes |
 | `src/remote_view/choose.rs` | The dialog that asks where to push | Yes |
 | `src/commit_menu.rs` | The right-click menu of a commit and its dialogs | Yes |
-| `src/file_menu.rs` | The right-click menu of a file or folder | Yes |
+| `src/file_menu.rs` | The right-click menu of a file or folder: history, blame, copy path, ignore, discard | Yes |
 | `src/settings.rs` | The config: applying it, and the settings menu | Yes |
 | `src/shortcut_list.rs` | The Keyboard shortcuts window | Yes |
 | `src/closing.rs` | What closing the window does: the question, hiding and showing; icons as pixels | Yes |
@@ -2247,6 +2248,25 @@ UI work (steps 23–25) is closed for now.
       commit on a branch, going back to it (Esc leaving the question),
       and showing a commit.
     - Binary on Windows 10,186,240 → 10,258,944 bytes (+72,704); tests 363.
+      Tried by hand on Windows.
+62. ✅ **Add to .gitignore** (from the same list).
+    - In Changes, the menu of a file that is not tracked has "Ignore" (its
+      path from the root, `/logs/out.log`) and, when it has an extension,
+      "Ignore all *.log files" (`*.log`, anywhere); a folder of such files
+      has "Ignore folder" (`/logs/`). Each row says the line it adds.
+      Tracked files are not offered it: a `.gitignore` line does not stop
+      git following them.
+    - `ignore.rs` escapes what a pattern would read as a wildcard (`*`,
+      `?`, `[`, `\`) and spaces at the end, and adds the line to the
+      `.gitignore` at the root of the working tree: made if there is none,
+      in the line endings it has, not twice. It is a plain file write, not
+      a git command; Changes reads the status again after it and says what
+      was added.
+    - Tests: the patterns; that `git check-ignore` reads them as meant
+      (brackets, a folder, an extension in a subfolder); line endings and
+      a last line without one kept; in the window, a folder and an
+      extension ignored from the menu, and a staged file not offered it.
+    - Binary on Windows 10,258,944 → 10,264,576 bytes (+5,632); tests 367.
       Tried by hand on Windows.
 
 Check timings on any repo with (`DOGIT_TEST_FILE` adds one file's

@@ -393,6 +393,7 @@ impl DoGit {
             MenuEvent::Blame if this.mode == Mode::Changes => this.with_changes(cx, |changes, cx| changes.show_blame(true, cx)),
             MenuEvent::Blame => this.show_blame(true, cx),
             MenuEvent::Discard => this.with_changes(cx, |changes, cx| changes.discard(window, cx)),
+            MenuEvent::Ignore(pattern) => this.with_changes(cx, |changes, cx| changes.ignore(pattern.clone(), cx)),
             MenuEvent::History(path, folder) => {
                 // From the commit it was asked in, or from HEAD in Changes.
                 let from = if this.mode == Mode::History { this.selected_id() } else { None };
@@ -2367,9 +2368,9 @@ impl DoGit {
         let menu = match &target {
             TreeCursor::File(index) => {
                 let file = &files.all()[*index];
-                (Some(*index), Target { path: file.path.clone(), folder: false, history: Some(file.path.clone()), blame: can_blame(file), discard: None })
+                (Some(*index), Target { path: file.path.clone(), folder: false, history: Some(file.path.clone()), blame: can_blame(file), discard: None, ignore: false })
             }
-            TreeCursor::Folder(key) => (None, Target { path: key.clone(), folder: true, history: Some(key.clone()), blame: false, discard: None }),
+            TreeCursor::Folder(key) => (None, Target { path: key.clone(), folder: true, history: Some(key.clone()), blame: false, discard: None, ignore: false }),
         };
         let el = el.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| match &target {
             TreeCursor::Folder(key) => this.move_in_files(cx, |files, _| {
@@ -3959,6 +3960,38 @@ mod tests {
         (view, changes, cx)
     }
 
+    #[gpui::test]
+    fn files_that_are_not_tracked_are_ignored_from_their_menu(cx: &mut TestAppContext) {
+        let (_tmp, repo) = temp_repo();
+        for path in ["logs/a.log", "logs/b.log", "notes.log", "keep.txt"] {
+            let file = repo.join(path);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, "x\n").unwrap();
+        }
+        let (view, changes, cx) = &mut open_changes(&repo, cx);
+        let menu = view.read_with(cx, |view, _| view.file_menu.clone());
+        let info = |cx: &mut VisualTestContext| changes.read_with(cx, |c, _| c.info().map(String::from));
+        // A folder of new files, ignored as a whole.
+        press_on("Unstaged-0", MouseButton::Right, cx);
+        assert_eq!(menu.read_with(cx, |menu, _| menu.shown()), ["Copy path", "Ignore folder", "Discard changes…"]);
+        keys(cx, "down enter");
+        cx.run_until_parked();
+        assert_eq!(lists(changes, cx)[1], ".gitignore keep.txt notes.log");
+        assert_eq!(info(cx).as_deref(), Some("Added /logs/ to .gitignore"));
+        // A file, by its extension.
+        press_on("Unstaged-2", MouseButton::Right, cx);
+        assert_eq!(menu.read_with(cx, |menu, _| menu.shown()), ["Blame", "Copy path", "Ignore", "Ignore all *.log files", "Discard changes…"]);
+        keys(cx, "down down down enter");
+        cx.run_until_parked();
+        assert_eq!(lists(changes, cx)[1], ".gitignore keep.txt");
+        assert_eq!(std::fs::read_to_string(repo.join(".gitignore")).unwrap(), "/logs/\n*.log\n");
+        // A tracked file is not offered it: ignoring it would change nothing.
+        git(&repo, &["add", "keep.txt"]);
+        changed(view, HISTORY, cx);
+        press_on("Staged-0", MouseButton::Right, cx);
+        assert!(!menu.read_with(cx, |menu, _| menu.shown()).iter().any(|act| act.starts_with("Ignore")));
+    }
+
     /// The conflicted, unstaged and staged paths.
     fn lists(changes: &Entity<Changes>, cx: &mut VisualTestContext) -> [String; 3] {
         changes.read_with(cx, |c, _| [Side::Conflicts, Side::Unstaged, Side::Staged].map(|side| c.paths(side).join(" ")))
@@ -5255,7 +5288,7 @@ mod tests {
         // A file that was never committed has no history to show, only a blame.
         let menu = view.read_with(cx, |view, _| view.file_menu.clone());
         press_on("Unstaged-1", MouseButton::Right, cx);
-        assert_eq!(menu.read_with(cx, |menu, _| menu.shown()), ["Blame", "Copy path", "Discard changes…"]);
+        assert_eq!(menu.read_with(cx, |menu, _| menu.shown()), ["Blame", "Copy path", "Ignore", "Ignore all *.txt files", "Discard changes…"]);
         keys(cx, "down enter");
         assert_eq!(cx.read_from_clipboard().and_then(|item| item.text()).as_deref(), Some("untracked.txt"));
         press_on("Unstaged-0", MouseButton::Right, cx);
@@ -7100,7 +7133,7 @@ mod tests {
             shoot(&mut cx, "reset");
             press(&mut cx, "escape");
             let file = cx.update(|cx| view.read(cx).selected.as_ref().and_then(|s| s.change()).unwrap().path.clone());
-            let target = Target { path: file.clone(), folder: false, history: Some(file.clone()), blame: true, discard: None };
+            let target = Target { path: file.clone(), folder: false, history: Some(file.clone()), blame: true, discard: None, ignore: false };
             cx.update_window(window, |_, window, cx| view.update(cx, |view, cx| view.show_history_of(file, false, None, window, cx))).unwrap();
             cx.run_until_parked();
             cx.update(|cx| view.update(cx, |view, cx| view.show_blame(true, cx)));
