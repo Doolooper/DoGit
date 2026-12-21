@@ -53,6 +53,26 @@ the Windows installer (step 27).
 - Check with `brew install --build-from-source`, `brew test` and `brew
   audit --strict` on a macOS runner before publishing.
 
+### 3. Git LFS
+
+Files tracked by Git LFS show their pointer text in diffs and blame today.
+
+- Mark LFS files in Changes and a commit's files, and show the size and
+  object id from the pointer instead of a diff of the pointer.
+- Locks: lock and unlock a file (`git lfs lock`/`unlock`) from its menu,
+  and show who holds a lock. Only when `git lfs` is installed.
+
+### 4. Signed commits and tags
+
+Signing already happens through the user's git config (`commit.gpgsign`,
+`tag.gpgsign`), but DoGit does not show it.
+
+- In a commit's details and an annotated tag's box (step 68): signed or
+  not, and whether git verifies it (`git verify-commit`/`verify-tag`, or
+  `log --format=%G?`), with the signer.
+- A mark in the history for verified commits, if it can be read without
+  slowing the load.
+
 ## On hold
 
 ### More custom theming

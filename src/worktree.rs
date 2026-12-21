@@ -34,6 +34,8 @@ pub struct WorkingStatus {
     pub merge_tool: Option<String>,
     /// The diff tool from git's config, for "Open in" a file's menu.
     pub diff_tool: Option<String>,
+    /// The text of git's `commit.template`, for an empty commit box.
+    pub commit_template: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -191,6 +193,7 @@ pub fn status(repo: &Path) -> Result<WorkingStatus> {
     if let Ok(handle) = gix::open(repo) {
         status.operation = conflicts::in_progress(&handle);
         status.diff_tool = crate::difftool::tool(&handle);
+        status.commit_template = crate::commit_help::template(&handle);
         if status.conflicted().next().is_some() {
             status.merge_tool = conflicts::merge_tool(&handle);
         }

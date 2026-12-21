@@ -5,6 +5,7 @@
 //! background threads, one action at a time.
 
 mod blame;
+mod coauthor;
 pub mod lines;
 mod resolve;
 
@@ -21,6 +22,7 @@ use gpui::{
 
 use crate::diff::{ChangeKind, Lines};
 use crate::diff_view;
+use crate::commit_help;
 use crate::difftool;
 use crate::discard;
 use crate::field::{Changed, Field};
@@ -182,6 +184,10 @@ pub struct Changes {
     message: Entity<Field>,
     /// The message git prepared for Continue, as last put in the field.
     prepared: String,
+    /// git's commit template, as last put in the field.
+    templated: String,
+    /// Of the co-author list's search.
+    coauthor_search: Entity<Field>,
     amend: Option<Amend>,
     /// Of the lists, in points at zoom 1.0.
     width: f32,
@@ -205,6 +211,8 @@ pub struct Changes {
     counting: Task<()>,
     /// Reads the message to amend.
     recalling: Task<()>,
+    /// Reads the people for the co-author list.
+    reading_authors: Task<()>,
 }
 
 impl EventEmitter<Committed> for Changes {}
@@ -230,6 +238,15 @@ impl Changes {
         let message = cx.new(|cx| Field::new("Summary line, then optional details", true, cx));
         // The Commit button depends on the message.
         cx.subscribe(&message, |_, _, _: &Changed, cx| cx.notify()).detach();
+        let coauthor_search = cx.new(|cx| Field::new("Search by name or email", false, cx));
+        // The list follows the search, from its first row.
+        cx.subscribe(&coauthor_search, |this: &mut Self, _, _: &Changed, cx| {
+            if let Some(resolve::Popup::CoAuthor { at, .. }) = &mut this.popup {
+                *at = 0;
+            }
+            cx.notify();
+        })
+        .detach();
         let lines_focus = cx.focus_handle();
         let mut this = Self {
             path,
@@ -256,6 +273,8 @@ impl Changes {
             blame_at: None,
             message,
             prepared: String::new(),
+            templated: String::new(),
+            coauthor_search,
             amend: None,
             width: 380.0,
             staged_height: None,
@@ -272,6 +291,7 @@ impl Changes {
             blaming: Task::ready(()),
             counting: Task::ready(()),
             recalling: Task::ready(()),
+            reading_authors: Task::ready(()),
         };
         this.refresh(cx);
         this
@@ -343,6 +363,7 @@ impl Changes {
         self.check_popup();
         self.check_amend(cx);
         self.take_prepared(cx);
+        self.take_template(cx);
         // Keep the cursor if its row is still there, else take the first file.
         let there = self.cursor.as_ref().is_some_and(|(side, place)| self.list(*side).row_of(place).is_some());
         if !there {
@@ -680,6 +701,26 @@ impl Changes {
         self.prepared = prepared;
     }
 
+    /// Put git's commit template in an empty box, once: not again after it
+    /// is cleared, until the next commit.
+    fn take_template(&mut self, cx: &mut Context<Self>) {
+        let Some(template) = self.status.as_ref().and_then(|status| status.commit_template.clone()) else { return };
+        if self.amend.is_none() && self.prepared.is_empty() && self.templated != template && self.message.read(cx).text().trim().is_empty() {
+            // The summary goes at the top, above the template's lines.
+            self.message.update(cx, |message, cx| {
+                message.set_text(&template, cx);
+                message.put_cursor(0, cx);
+            });
+            self.templated = template;
+        }
+    }
+
+    /// The template with nothing written in it yet.
+    fn untouched_template(&self, cx: &App) -> bool {
+        let template = self.status.as_ref().and_then(|status| status.commit_template.as_deref());
+        template.is_some_and(|template| commit_help::untouched(self.message.read(cx).text(), template))
+    }
+
     /// The message Continue gives the commit: the field's, if it is not git's.
     fn continue_message(&self, cx: &App) -> Option<String> {
         let text = self.message.read(cx).text();
@@ -693,7 +734,7 @@ impl Changes {
     }
 
     fn can_commit(&self, cx: &App) -> bool {
-        !self.busy && self.has_something(cx) && !self.message.read(cx).text().trim().is_empty()
+        !self.busy && self.has_something(cx) && !self.message.read(cx).text().trim().is_empty() && !self.untouched_template(cx)
     }
 
     /// What the Commit button does, or why it does nothing.
@@ -752,6 +793,8 @@ impl Changes {
                     Ok(Outcome::Committed(commit)) => {
                         this.info = Some(format!("Committed {commit}"));
                         this.message.update(cx, |message, cx| message.clear(cx));
+                        // The template again, as git's editor would.
+                        this.templated.clear();
                     }
                     Ok(Outcome::Amended(commit)) => {
                         this.info = Some(format!("Amended {commit}"));
@@ -950,6 +993,12 @@ impl Changes {
             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.ask_stash(window, cx)))
             .debug_selector(|| "stash".into())
             .tooltip(parts::tip(cannot_stash.unwrap_or_else(|| keys::tip("Put the uncommitted changes aside", Action::Stash, cx))));
+        let coauthor = parts::button("coauthor", "Co-author…", !self.busy, theme)
+            .on_click(cx.listener(|this, event: &ClickEvent, window, cx| this.ask_coauthor(event.position(), window, cx)))
+            .debug_selector(|| "coauthor".into())
+            .tooltip(parts::tip("Name someone who made this commit with you (Co-authored-by)"))
+            .py_0()
+            .text_size(pt(12.0));
         let pushed = self.amend.is_some() && self.status.as_ref().is_some_and(|status| status.pushed);
         let hint = worktree::summary_hint(self.message.read(cx).text());
         let message = |text: &String, color: Hsla| div().id("message").max_h(pt(90.0)).overflow_y_scroll().text_color(color).child(text.clone());
@@ -962,7 +1011,7 @@ impl Changes {
             .border_t_1()
             .border_color(color(theme.line))
             .child(div().h(pt(96.0)).child(self.message.clone()))
-            .child(div().flex().child(amend))
+            .child(div().flex().items_center().justify_between().child(amend).child(coauthor))
             .when(pushed, |el| {
                 let text = "This commit is already pushed. The amended one can only be pushed by force, which is offered when Push is refused.";
                 el.child(div().text_color(color(theme.palette.modified)).child(text))

@@ -104,6 +104,8 @@ from egui cheap: no Git or layout code had to change for it.
 | `src/remotes_view.rs` | The Remotes window: the list, and adding, changing the URL of, renaming and removing one | Yes |
 | `src/remote_view.rs` | Fetch, pull and push in the toolbar: progress, Cancel, last result; the question before a force push | Yes |
 | `src/remote_view/choose.rs` | The dialog that asks where to push | Yes |
+| `src/commit_help.rs` | Help with a commit message: git's `commit.template`, whether it is still untouched, the authors of the recent commits and the `Co-authored-by:` line (tested) | No |
+| `src/changes/coauthor.rs` | The Co-author… list in the commit box: the people, searched, and the one picked put in the message | Yes |
 | `src/commit_menu.rs` | The right-click menu of a commit and its dialogs | Yes |
 | `src/file_menu.rs` | The right-click menu of a file or folder: history, blame, the diff tool, copy path or diff as patch, ignore, discard | Yes |
 | `src/settings.rs` | The config: applying it, and the settings menu | Yes |
@@ -2425,6 +2427,32 @@ UI work (steps 23–25) is closed for now.
       a message of several lines); the window shows the box for an
       annotated tag only, not for a branch or a lightweight tag.
     - Binary on Windows 10,451,968 → 10,468,352 bytes (+16,384); tests 388.
+      Tried by hand on Windows.
+69. ✅ **Help with the commit message: the template and co-authors** (a
+    request, with steps 70 and 71; LFS and signatures went to LATER.md).
+    - `commit.template` (a path from git's config, `~` and a path from the
+      working copy's top allowed) is read with the status. An empty commit
+      box gets its text, with the cursor at the top; once cleared it is not
+      put back until the next commit, as git's editor would. Its comment
+      lines go with `--cleanup=strip`, which commits already used, and the
+      template with nothing written in it does not enable Commit.
+    - Co-author…, right of the amend box, opens a list of the people of
+      the newest 3,000 commits on any branch (`git log --all --format=%aN
+      %aE`, so the `.mailmap` names), most commits first, without the user's
+      own email, read in the background. A search field filters it by name
+      or email; ten are shown. Enter or a click adds `Co-authored-by: Name
+      <email>` to the trailers at the end of the message (after a blank
+      line, or under other trailers such as `Signed-off-by:`), before a
+      template's comment lines, and not twice. The cursor goes back to the
+      end of the summary.
+    - `Field::put_cursor` places the cursor without selecting, for both.
+    - Tests: the trailer in each kind of message (plain, with a body, after
+      trailers, empty, with comments, already there); the authors counted
+      by email without the user; the template read from a relative path,
+      and whether it is untouched. The window: the template in the box, not
+      committed untouched, typing above its comments, the list searched and
+      picked, Esc, the commit's message, the template back after it.
+    - Binary on Windows 10,468,352 → 10,505,728 bytes (+37,376); tests 392.
       Tried by hand on Windows.
 
 Check timings on any repo with (`DOGIT_TEST_FILE` adds one file's

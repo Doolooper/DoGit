@@ -34,6 +34,8 @@ pub enum Popup {
     Lines(Partial),
     /// What to stash, in `Changes::stash`.
     Stash,
+    /// The people to name as co-authors, while read `None`, and the row the keys are on.
+    CoAuthor { authors: Option<Vec<crate::commit_help::Author>>, at: usize, position: Point<Pixels> },
 }
 
 pub struct Choice {
@@ -111,7 +113,7 @@ impl Changes {
             Some(Popup::Abort(kind) | Popup::Skip(kind)) => self.operation() != Some(*kind),
             Some(Popup::Lines(partial)) => !self.list(Side::Unstaged).entries.iter().any(|e| e.path == partial.entry.path),
             Some(Popup::Stash) => self.status.as_ref().is_some_and(|status| status.cannot_stash().is_some()),
-            Some(Popup::Discard(_)) | None => false,
+            Some(Popup::Discard(_) | Popup::CoAuthor { .. }) | None => false,
         };
         if stale {
             self.popup = None;
@@ -190,7 +192,11 @@ impl Changes {
         cx.notify();
     }
 
-    fn close_popup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn confirm_popup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.confirm(window, cx);
+    }
+
+    pub(super) fn close_popup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.popup = None;
         let back = if std::mem::take(&mut self.back_to_lines) { &self.lines_focus } else { &self.focus };
         back.focus(window, cx);
@@ -199,6 +205,17 @@ impl Changes {
 
     /// Enter: the choice the arrow keys are on, or yes.
     fn confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // The co-author picked goes in the message: no git command.
+        if let Some(Popup::CoAuthor { at, .. }) = self.popup {
+            let author = self.found_authors(cx).into_iter().nth(at);
+            if author.is_some() || !matches!(self.popup, Some(Popup::CoAuthor { authors: None, .. })) {
+                self.close_popup(window, cx);
+            }
+            if let Some(author) = author {
+                self.add_coauthor(author, window, cx);
+            }
+            return;
+        }
         // Another git command may have started since it opened: then it waits.
         if self.busy {
             return;
@@ -227,6 +244,7 @@ impl Changes {
                 self.run(cx, Moves::Nothing, move |repo| discard.run(repo).map(|()| Outcome::Finished(discard.done())));
             }
             Some(Popup::Lines(partial)) => self.run_lines(partial, LinesAct::Discard, from_lines, cx),
+            Some(Popup::CoAuthor { .. }) => {}
             Some(Popup::Stash) => {
                 let push = self.stash.push(cx);
                 self.run(cx, Moves::Stashes, move |repo| push(repo).map(|()| Outcome::Finished("Stashed".into())));
@@ -242,6 +260,12 @@ impl Changes {
         } else if let Some(Popup::Stash) = &self.popup {
             self.stash.step(by);
             cx.notify();
+        } else if let Some(Popup::CoAuthor { .. }) = &self.popup {
+            let count = self.found_authors(cx).len();
+            if let Some(Popup::CoAuthor { at, .. }) = &mut self.popup {
+                *at = at.saturating_add_signed(by).min(count.saturating_sub(1));
+                cx.notify();
+            }
         }
     }
 
@@ -470,6 +494,7 @@ impl Changes {
                 question(asked.title.into(), asked.text.into_any_element(), asked.confirm, cx)
             }
             Popup::Lines(partial) => question("Discard changes".into(), partial.question().into_any_element(), "Discard", cx),
+            Popup::CoAuthor { at, position, .. } => self.coauthor_panel(with_keys(parts::menu_panel(theme), cx), *at, *position, theme, window, cx),
             Popup::Stash => {
                 let this = cx.weak_entity();
                 let pick = move |option, _: &mut Window, cx: &mut App| {

@@ -91,7 +91,11 @@ as they do on the command line.
   a file, a folder or everything, or single hunks and lines of the diff;
   commit with a summary and details (a summary over 50 characters, or a
   second line that is not empty, is pointed out beside the Commit button),
-  or amend the last commit. Discard the
+  or amend the last commit. With a `commit.template` in your git config, an
+  empty commit box starts with it, the cursor at the top (its `#` lines are
+  left out of the commit, and the template alone is not a message).
+  Co-author… lists the people of the recent commits, searched by name or
+  email, and adds a `Co-authored-by:` line for the one picked. Discard the
   changes of a file, a folder, a hunk, some lines or everything that is not
   staged, after a question.
 - **Conflicts**: when a merge, pull, cherry-pick, revert or rebase stops on

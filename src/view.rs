@@ -3456,6 +3456,59 @@ mod tests {
         assert_eq!(rows(view, cx), 2);
     }
 
+    #[gpui::test]
+    fn the_commit_box_has_the_template_and_names_coauthors(cx: &mut TestAppContext) {
+        let (_tmp, repo) = temp_repo();
+        std::fs::write(repo.join("a.txt"), "a\n").unwrap();
+        git(&repo, &["add", "a.txt"]);
+        git(&repo, &["-c", "user.name=Ann Lee", "-c", "user.email=ann@example.com", "commit", "-q", "-m", "one"]);
+        git(&repo, &["-c", "user.name=Bo Berg", "-c", "user.email=bo@example.com", "commit", "-q", "--allow-empty", "-m", "two"]);
+        let template = "\n\n# Why was it needed?\n";
+        std::fs::write(repo.join(".git").join("message.txt"), template).unwrap();
+        git(&repo, &["config", "commit.template", ".git/message.txt"]);
+        std::fs::write(repo.join("a.txt"), "b\n").unwrap();
+        git(&repo, &["add", "a.txt"]);
+
+        let (_view, changes, cx) = &mut open_changes(&repo, cx);
+        assert_eq!(message(changes, cx), template);
+        // Untouched, it is not a message.
+        keys(cx, &cmd("enter"));
+        assert_eq!(git(&repo, &["rev-list", "--count", "HEAD"]).trim(), "2");
+        // Typed at the top, above the template's lines.
+        let message_field = changes.read_with(cx, |c, _| c.message().clone());
+        cx.update(|window, cx| message_field.update(cx, |field, cx| field.focus_handle(cx).focus(window, cx)));
+        cx.simulate_input("Fix the crash");
+        cx.run_until_parked();
+        assert_eq!(message(changes, cx), "Fix the crash\n\n# Why was it needed?\n");
+
+        // Co-author…: the people of the recent commits, searched.
+        press_on("coauthor", MouseButton::Left, cx);
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("coauthor-menu").is_some());
+        assert!(cx.debug_bounds("coauthor-1").is_some(), "Ann and Bo");
+        cx.simulate_input("bo");
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("coauthor-1").is_none());
+        keys(cx, "enter");
+        assert!(cx.debug_bounds("coauthor-menu").is_none());
+        assert_eq!(message(changes, cx), "Fix the crash\n\nCo-authored-by: Bo Berg <bo@example.com>\n\n# Why was it needed?");
+        // Writing goes on at the end of the summary.
+        cx.simulate_input(" on start");
+        cx.run_until_parked();
+        assert!(message(changes, cx).starts_with("Fix the crash on start\n\nCo-authored-by"));
+        // Esc leaves it as it was.
+        press_on("coauthor", MouseButton::Left, cx);
+        cx.run_until_parked();
+        keys(cx, "escape");
+        assert!(cx.debug_bounds("coauthor-menu").is_none());
+
+        keys(cx, &cmd("enter"));
+        cx.run_until_parked();
+        assert_eq!(git(&repo, &["log", "-1", "--format=%B"]).trim(), "Fix the crash on start\n\nCo-authored-by: Bo Berg <bo@example.com>");
+        // The template again for the next one.
+        assert_eq!(message(changes, cx), template);
+    }
+
     /// The text in the message field.
     fn message(changes: &Entity<Changes>, cx: &mut VisualTestContext) -> String {
         changes.read_with(cx, |c, cx| c.message().read(cx).text().to_string())

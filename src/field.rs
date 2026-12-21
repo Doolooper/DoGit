@@ -177,6 +177,13 @@ impl Field {
         self.act(window, cx, |edit| edit.replace(range, text));
     }
 
+    /// Put the cursor at `offset` (in bytes), without a selection.
+    pub fn put_cursor(&mut self, offset: usize, cx: &mut Context<Self>) {
+        self.edit.move_to(offset, false);
+        self.reveal = true;
+        cx.notify();
+    }
+
     /// Take the keyboard, with the text selected.
     pub fn take_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.edit.select_all();

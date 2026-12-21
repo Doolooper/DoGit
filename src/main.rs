@@ -15,6 +15,7 @@ mod caption;
 mod changes;
 mod cloning;
 mod closing;
+mod commit_help;
 mod commit_menu;
 mod commit_ops;
 mod compare;
