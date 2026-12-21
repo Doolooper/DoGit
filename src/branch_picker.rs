@@ -15,7 +15,7 @@ use gpui::{ClickEvent, Context, Entity, EventEmitter, Focusable, MouseDownEvent,
 use crate::branches::{self, Catalog, Checkout, Row};
 use crate::changes::Changes;
 use crate::field::{Changed, Field};
-use crate::git::RepoData;
+use crate::git::{RefKind, RepoData};
 use crate::keys::{Cancel, Collapse, Confirm, DeleteBranch, Down, Expand, First, Last, NewBranch, PageDown, PageUp, RenameBranch, ShowInHistory, Up};
 use crate::look::pt;
 use crate::nav;
@@ -84,6 +84,9 @@ struct Opened {
     reading: gpui::Task<()>,
     /// Reads how far the branches are from their upstreams.
     tracking: gpui::Task<()>,
+    /// What the annotated tags say, by name; read as the window opens.
+    notes: HashMap<String, crate::branch_ops::TagNote>,
+    noting: gpui::Task<()>,
     now: i64,
 }
 
@@ -149,6 +152,8 @@ impl BranchPicker {
             over: None,
             reading: gpui::Task::ready(()),
             tracking: gpui::Task::ready(()),
+            notes: HashMap::new(),
+            noting: gpui::Task::ready(()),
             now: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64),
         });
         self.search.update(cx, |search, cx| {
@@ -158,6 +163,7 @@ impl BranchPicker {
         self.arrange(cx);
         self.reveal(ScrollStrategy::Center);
         self.read_tracking(cx);
+        self.read_notes(cx);
         cx.notify();
     }
 
@@ -177,6 +183,50 @@ impl BranchPicker {
             })
             .ok();
         });
+    }
+
+    fn read_notes(&mut self, cx: &mut Context<Self>) {
+        let Some(open) = &mut self.open else { return };
+        let repo = open.repo.clone();
+        let job = cx.background_spawn(async move { crate::branch_ops::tag_notes(&repo) });
+        open.noting = cx.spawn(async move |this, cx| {
+            let Ok(notes) = job.await else { return };
+            this.update(cx, |this, cx| {
+                if let Some(open) = &mut this.open {
+                    open.notes = notes;
+                    cx.notify();
+                }
+            })
+            .ok();
+        });
+    }
+
+    /// The note of the selected tag, when it is an annotated one.
+    fn selected_note<'a>(&self, open: &'a Opened) -> Option<(&'a str, &'a crate::branch_ops::TagNote)> {
+        let Some(Pick::Ref(section, index)) = &open.pick else { return None };
+        let tag = open.catalog.get(*section, *index);
+        (tag.kind == RefKind::Tag).then(|| open.notes.get_key_value(&tag.full)).flatten().map(|(name, note)| (name.as_str(), note))
+    }
+
+    /// Under the list: who made the selected annotated tag, when, and its message.
+    fn note_box(&self, open: &Opened, theme: &'static Theme) -> Option<impl IntoElement + use<>> {
+        let (name, note) = self.selected_note(open)?;
+        let by = [note.tagger.as_str(), note.when.as_str()].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" · ");
+        Some(
+            div()
+                .id("tag-note")
+                .debug_selector(|| "tag-note".into())
+                .flex()
+                .flex_col()
+                .gap_1()
+                .p(pt(8.0))
+                .rounded(pt(4.0))
+                .bg(color(theme.field))
+                .max_h(pt(130.0))
+                .overflow_y_scroll()
+                .child(div().flex().gap_2().text_size(pt(12.0)).child(div().font_weight(gpui::FontWeight::SEMIBOLD).child(name.to_string())).child(div().text_color(color(theme.weak)).child(by)))
+                .child(div().text_size(pt(12.0)).child(note.message.clone())),
+        )
     }
 
     pub fn close(&mut self, cx: &mut Context<Self>) {
@@ -409,7 +459,9 @@ impl BranchPicker {
                 } else if branch.is_head {
                     base.child(small("current".into()))
                 } else {
-                    base.child(small(branch.time.map(|time| branches::relative_age(open.now, time)).unwrap_or_default()))
+                    let age = branch.time.map(|time| branches::relative_age(open.now, time)).unwrap_or_default();
+                    let annotated = branch.kind == RefKind::Tag && open.notes.contains_key(&branch.full);
+                    base.child(small(if annotated { format!("annotated · {age}").trim_end_matches(" · ").to_string() } else { age }))
                 }
             }
         };
@@ -515,6 +567,7 @@ impl Render for BranchPicker {
                     ),
             )
             .child(list)
+            .children(self.note_box(open, theme))
             .child(self.footer(open, theme));
         let outside = cx.listener(|this, _: &MouseDownEvent, _, cx| {
             if this.open.as_ref().is_some_and(|open| open.busy.is_none()) {
@@ -563,6 +616,12 @@ pub mod tests {
         /// What was done, as the footer says it.
         pub fn note(&self) -> Option<&str> {
             self.open.as_ref()?.note.as_deref()
+        }
+
+        /// The selected tag's name and message, when it is annotated.
+        pub fn tag_message(&self) -> Option<(String, String)> {
+            let open = self.open.as_ref()?;
+            self.selected_note(open).map(|(name, note)| (name.to_string(), note.message.clone()))
         }
 
         /// The menu's choice or the dialog over the window.

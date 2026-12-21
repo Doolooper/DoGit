@@ -4657,6 +4657,28 @@ mod tests {
     }
 
     #[gpui::test]
+    fn shows_what_an_annotated_tag_says(cx: &mut TestAppContext) {
+        let (_tmp, repo) = temp_repo();
+        commit_file(&repo, "file.txt", "one\n");
+        git(&repo, &["tag", "light"]);
+        git(&repo, &["tag", "-a", "v1", "-m", "First release\n\nWith notes."]);
+        let (_view, picker, cx) = &mut open_picker(&repo, cx);
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("tag-note").is_none(), "on a branch");
+        cx.simulate_input("light");
+        cx.run_until_parked();
+        assert_eq!(picked(picker, cx), "[light]");
+        assert!(cx.debug_bounds("tag-note").is_none(), "a lightweight tag has none");
+        keys(cx, &cmd("a"));
+        cx.simulate_input("v1");
+        cx.run_until_parked();
+        assert_eq!(picked(picker, cx), "[v1]");
+        assert!(cx.debug_bounds("tag-note").is_some());
+        let note = picker.read_with(cx, |p, _| p.tag_message());
+        assert_eq!(note, Some(("v1".into(), "First release\n\nWith notes.".into())));
+    }
+
+    #[gpui::test]
     fn shows_a_branch_behind_and_fast_forwards_it(cx: &mut TestAppContext) {
         let (_tmp, a, _b) = cloned();
         git(&a, &["branch", "-q", "--track", "side", "origin/main"]);

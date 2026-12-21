@@ -57,6 +57,39 @@ pub fn can_rename(branch: &BranchRef) -> bool {
     branch.kind == RefKind::Local
 }
 
+/// What an annotated tag says: who made it, when, and its message.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TagNote {
+    pub tagger: String,
+    /// `YYYY-MM-DD HH:MM` in the tagger's time zone; empty without a tagger.
+    pub when: String,
+    pub message: String,
+}
+
+/// The annotated tags of `repo`, by name. Lightweight tags, which have no
+/// message, are left out. Read with gix: one small object a tag.
+pub fn tag_notes(repo: &Path) -> Result<HashMap<String, TagNote>> {
+    let repo = gix::open(repo)?;
+    let refs = repo.references()?;
+    let mut notes = HashMap::new();
+    for reference in refs.tags()?.filter_map(Result::ok) {
+        let Some(id) = reference.target().try_id().map(|id| id.to_owned()) else { continue };
+        let Ok(object) = repo.find_object(id) else { continue };
+        let Ok(tag) = object.try_into_tag() else { continue };
+        let Ok(decoded) = tag.decode() else { continue };
+        let message = decoded.message.to_string().trim_end().to_string();
+        let (tagger, when) = match tag.tagger().ok().flatten() {
+            Some(sig) => {
+                let time = sig.time().unwrap_or_default();
+                (sig.name.to_string().trim().to_string(), crate::git::format_time(time.seconds, time.offset))
+            }
+            None => (String::new(), String::new()),
+        };
+        notes.insert(reference.name().shorten().to_string(), TagNote { tagger, when, message });
+    }
+    Ok(notes)
+}
+
 /// How far each local branch that follows a remote branch is from it, as
 /// last fetched: name to (ahead, behind). One `git for-each-ref`, 0.15 s
 /// on Katimavik.
@@ -490,6 +523,22 @@ mod tests {
         git(&repo, &["switch", "-q", "far"]);
         git(&repo, &["reset", "-q", "--hard", "topic~1"]);
         assert!(fast_forward(&repo, &far).is_err(), "checked out");
+    }
+
+    #[test]
+    fn reads_what_annotated_tags_say() {
+        let (_tmp, repo) = temp_repo();
+        std::fs::write(repo.join("a.txt"), "a\n").unwrap();
+        git(&repo, &["add", "a.txt"]);
+        git(&repo, &["commit", "-q", "-m", "first"]);
+        git(&repo, &["tag", "light"]);
+        git(&repo, &["tag", "-a", "release/v1", "-m", "Version one\n\nWith notes."]);
+        let notes = tag_notes(&repo).unwrap();
+        assert_eq!(notes.keys().collect::<Vec<_>>(), ["release/v1"]);
+        let note = &notes["release/v1"];
+        assert_eq!(note.message, "Version one\n\nWith notes.");
+        assert!(!note.tagger.is_empty());
+        assert_eq!(note.when.len(), "2026-01-01 10:00".len());
     }
 
     #[test]

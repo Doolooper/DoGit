@@ -47,7 +47,7 @@ from egui cheap: no Git or layout code had to change for it.
 | `src/push_to.rs` | Pushing to a chosen remote and branch: what there is to choose, where it starts, the git arguments (tested) | No |
 | `src/fuzzy.rs` | Fuzzy matcher (best alignment, segment and run bonuses, highlight positions), and the stricter one of the history search | No |
 | `src/branches.rs` | Branch/tag tree by `/` and the folder a row is in, flat search, checkout plans and `git switch` | No |
-| `src/branch_ops.rs` | Deleting a branch (also on its remote) or tag, renaming a branch, making one, pushing a branch or tag, how far each branch is from its upstream, and a fast-forward without checkout: what is asked first, the checks of a new name, the git commands (tested) | No |
+| `src/branch_ops.rs` | Deleting a branch (also on its remote) or tag, renaming a branch, making one, pushing a branch or tag, what annotated tags say, how far each branch is from its upstream, and a fast-forward without checkout: what is asked first, the checks of a new name, the git commands (tested) | No |
 | `src/repos.rs` | Pinned / recent / last repository list in `repos.txt`, settings folder, current branch from `HEAD` | No |
 | `src/badges.rs` | Which badges a history row shows: upstream merging, important remotes, order, 3-badge limit, `+N` | No |
 | `src/file_tree.rs` | Folder-tree rows for the changed-file lists: merged single-folder chains, collapsing, files per folder | No |
@@ -2410,6 +2410,21 @@ UI work (steps 23–25) is closed for now.
       commits. The window: not offered for a new file, opened from the menu
       in Changes, and with Cmd+Shift+D on a commit and on a first commit.
     - Binary on Windows 10,439,168 → 10,451,968 bytes (+12,800); tests 386.
+      Tried by hand on Windows.
+68. ✅ **What an annotated tag says** (from the list after step 64).
+    - Checked first: deleting and pushing one tag on its own were already in
+      the branch window's menu (steps 33 and 51), so this step is the
+      message.
+    - `branch_ops::tag_notes` reads every annotated tag with gix as the
+      window opens, in the background: tagger, date (in the tagger's zone)
+      and message, by name. A lightweight tag, with none, is left out.
+    - In the list an annotated tag says "annotated" before its age. The one
+      selected shows a box under the list: its name, tagger · date, and the
+      message, which scrolls past about eight lines.
+    - Tests: the notes read (a lightweight tag left out, a tag in a folder,
+      a message of several lines); the window shows the box for an
+      annotated tag only, not for a branch or a lightweight tag.
+    - Binary on Windows 10,451,968 → 10,468,352 bytes (+16,384); tests 388.
       Tried by hand on Windows.
 
 Check timings on any repo with (`DOGIT_TEST_FILE` adds one file's

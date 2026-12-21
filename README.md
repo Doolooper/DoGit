@@ -112,7 +112,8 @@ as they do on the command line.
   delete one on a remote; before deleting it says how many commits are on no
   other branch or tag. Push sends a branch, checked out or not, to the
   branch it follows (or makes it on `origin` and follows it), and a tag to
-  `origin`, after a question. A local branch behind or ahead of the branch it
+  `origin`, after a question. An annotated tag says "annotated" in the list;
+  selected, its tagger, date and message show under it. A local branch behind or ahead of the branch it
   follows shows how far (↓3 ↑1, as last fetched); one that is only behind,
   and not checked out, has "Fast-forward to upstream" in its menu, which
   moves it without checking it out.
