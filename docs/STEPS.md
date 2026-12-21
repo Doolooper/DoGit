@@ -43,7 +43,7 @@ from egui cheap: no Git or layout code had to change for it.
 | `src/difftool.rs` | The diff tool from git's config and what `git difftool` is asked for a file: unstaged, staged, or between two commits (tested) | No |
 | `src/patches.rs` | Patches: commits saved with `git format-patch`, a patch file applied (`git apply`, or `git am --3way` for one from format-patch), and a file's changes, or picked lines of them, as patch text (tested) | No |
 | `src/partial.rs` | Staging, unstaging and discarding some lines: which are picked in a diff, and the file with only those changed (tested) | No |
-| `src/remote.rs` | Fetch/pull/push/publish via the `git` CLI with streamed progress lines and cancellation; force push with lease and what is asked before it (tested) | No |
+| `src/remote.rs` | Fetch/pull/push/publish via the `git` CLI with streamed progress lines and cancellation; force push with lease and what is asked before it; auto-fetch and the remote refs it changed (tested) | No |
 | `src/push_to.rs` | Pushing to a chosen remote and branch: what there is to choose, where it starts, the git arguments (tested) | No |
 | `src/fuzzy.rs` | Fuzzy matcher (best alignment, segment and run bonuses, highlight positions), and the stricter one of the history search | No |
 | `src/branches.rs` | Branch/tag tree by `/` and the folder a row is in, flat search, checkout plans and `git switch` | No |
@@ -100,11 +100,11 @@ from egui cheap: no Git or layout code had to change for it.
 | `src/branch_picker/change.rs` | Its right-click menu, and the dialogs to make, rename and delete a branch | Yes |
 | `src/repo_picker.rs` | The repository window (Ctrl+O), folder picker, the open repository's worktrees, the forms to clone, to make a repository and to add a worktree | Yes |
 | `src/picker.rs` | What those two share: rows, list height, footer | Yes |
-| `src/fetching.rs` | The ways to fetch (`FetchKind`, a single remote), their git commands and names in the config, and the menu's list (tested) | No |
+| `src/fetching.rs` | The ways to fetch (`FetchKind`, a single remote), their git commands and names in the config, and the menu's list; auto-fetch (`AutoFetch`): its never-pruning commands, minutes and when it is due (tested) | No |
 | `src/remote_view/fetch_menu.rs` | The menu under the arrow beside Fetch: run a way once, or make it the default | Yes |
 | `src/remotes.rs` | The remotes and their URLs (gix), the checks of a name and a URL, and `git remote add/rename/remove/set-url` (tested) | No |
 | `src/remotes_view.rs` | The Remotes window: the list, and adding, changing the URL of, renaming and removing one | Yes |
-| `src/remote_view.rs` | Fetch, pull and push in the toolbar: progress, Cancel, last result; the question before a force push | Yes |
+| `src/remote_view.rs` | Fetch, pull and push in the toolbar: progress, Cancel, last result; the question before a force push; the auto-fetch timer | Yes |
 | `src/remote_view/choose.rs` | The dialog that asks where to push | Yes |
 | `src/commit_help.rs` | Help with a commit message: git's `commit.template`, whether it is still untouched, the authors of the recent commits and the `Co-authored-by:` line (tested) | No |
 | `src/changes/coauthor.rs` | The Co-author… list in the commit box: the people, searched, and the one picked put in the message | Yes |
@@ -215,8 +215,8 @@ UI work (steps 23–25) is closed for now.
    one: none of 360 rounds hung. CI jobs end after 45 minutes.
    Force push with lease came in step 31, choosing the remote and the branch
    in step 38.
-   Still to do: fetch a single remote,
-   auto-fetch on a timer, SSH passphrase prompts (needs an askpass helper).
+   Still to do: SSH passphrase prompts (needs an askpass helper).
+   A single remote came in step 64, auto-fetch on a timer in step 72.
    Pull conflicts show in the Changes mode since step 19.
 6. 🔄 **Declutter and polish (partly done).** Design in [UI.md](UI.md).
    Done:
@@ -529,8 +529,8 @@ UI work (steps 23–25) is closed for now.
     Show DoGit bringing the window and the Dock icon back, Open recent and
     Quit.
     Left for later: check on Windows (tray icon, left click, menu); memory
-    while hidden (drop large caches after a while); auto-fetch on a timer
-    with "N new commits" in the tooltip; a notice the first time the
+    while hidden (drop large caches after a while); "N new commits" in the
+    tray tooltip after an auto-fetch (step 72); a notice the first time the
     window hides, if the question turns out not to be enough.
 
 13. ✅ **Single instance** (from LATER.md).
@@ -2530,6 +2530,44 @@ UI work (steps 23–25) is closed for now.
     - Binary on Windows 10,531,840 → 10,578,432 bytes (+46,592) for the
       window, → 10,595,328 (+16,896) for docking, → 10,596,864 (+1,536) for
       its icons; tests 401.
+      Tried by hand on Windows.
+
+72. ✅ **Auto-fetch** (a request: "only git fetch or git fetch --all, no
+    pruning, and configurable time").
+    - `auto_fetch = "off" | "current" | "all"` (off at first) and
+      `auto_fetch_minutes` (1 to 120, 10 at first) in the config; the
+      settings menu has Auto-fetch (Off, Current remote, All remotes, each
+      with its command in a tooltip) and, while it is on, Auto-fetch every
+      (1, 5, 10, 15, 30, 60 and the config's own number, then "min" once:
+      with the unit on each the row ran out of the menu).
+    - It runs `git -c credential.interactive=never fetch --progress
+      --no-prune [--all]`: `--no-prune` wins over `fetch.prune` in the
+      user's config, and Git Credential Manager fails instead of opening a
+      window nobody asked for (`GIT_TERMINAL_PROMPT=0` was already set).
+      With no remote it runs nothing.
+    - The toolbar's Remote looks every 30 s; the minutes count from the last
+      fetch, auto-fetch or pull ended (or the repository opened), and only
+      while none runs; nor while the fetch menu, push choice or force
+      question is open. Counted in ticks of the timer, not by the clock, so
+      the tests drive it with the test clock.
+    - It goes through the same path as Fetch (progress and Cancel in the
+      toolbar), but leaves an open question alone and says nothing when it
+      works. It compares the remote branches and tags before and after:
+      when nothing came, the status and the history are not read again (no
+      reload of a 252k-commit history every few minutes for nothing). A
+      failure shows once, as any failed fetch does; the same one again is
+      not shown until it worked in between. Each run is in the Git commands
+      (step 71); `-c key=value` before a command no longer hides whether it
+      reads.
+    - The Fetch button's tooltip says when auto-fetch is on.
+    - Tests: the commands never prune and wait their minutes; config reads,
+      refuses and writes both keys; with `fetch.prune` set, a branch deleted
+      on the remote stays and the new commit comes, a second run reports
+      nothing new, no remote is not a failure. The window: nothing before
+      the minutes, then the commit in the history and no word in the
+      toolbar, a Fetch starts the minutes again, a failure once and not
+      again; the settings menu sets both, saves them, and its choices fit.
+    - Binary on Windows 10,596,864 → 10,609,664 bytes (+12,800); tests 406.
       Tried by hand on Windows.
 
 Check timings on any repo with (`DOGIT_TEST_FILE` adds one file's

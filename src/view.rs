@@ -6019,6 +6019,62 @@ mod tests {
     }
 
     #[gpui::test]
+    fn auto_fetch_runs_every_few_minutes_quietly(cx: &mut TestAppContext) {
+        let (_tmp, a, b) = cloned();
+        let dir = temp_dir();
+        let file = dir.0.join("config.toml");
+        std::fs::write(&file, "[general]\nauto_fetch = \"all\"\nauto_fetch_minutes = 2\n").unwrap();
+        let (view, cx) = &mut open_with(Some(&a), Box::new(RepoList::default), Config::load_file(file), cx);
+        let remote = view.read_with(cx, |view, _| view.remote.clone().unwrap());
+        let wait = |seconds: u64, cx: &mut VisualTestContext| {
+            cx.executor().advance_clock(Duration::from_secs(seconds));
+            cx.run_until_parked();
+        };
+        commit_file(&b, "file.txt", "two\n");
+        git(&b, &["push", "-q"]);
+        // Not before its two minutes.
+        wait(90, cx);
+        assert_eq!((rows(view, cx), apart(view, cx)), (1, (0, 0)));
+        // Then the commit is in the history, without a word in the toolbar.
+        wait(31, cx);
+        assert_eq!((rows(view, cx), apart(view, cx)), (2, (0, 1)));
+        assert_eq!(ended(&remote, cx), "");
+        // A fetch asked for starts the minutes again.
+        keys(cx, &cmd("shift-f"));
+        wait(90, cx);
+        let fetches = || crate::gitlog::commands().iter().filter(|command| command.line.contains("fetch --progress --no-prune --all") && command.repo == "a").count();
+        let before = fetches();
+        wait(31, cx);
+        assert_eq!(fetches(), before + 1);
+        // A failure is shown once, not again every two minutes.
+        git(&a, &["remote", "set-url", "origin", "nowhere.git"]);
+        wait(121, cx);
+        assert!(ended(&remote, cx).starts_with("Auto-fetch: "), "{}", ended(&remote, cx));
+        remote.update(cx, |remote, cx| remote.dismiss(cx));
+        wait(121, cx);
+        assert_eq!(ended(&remote, cx), "");
+    }
+
+    #[gpui::test]
+    fn auto_fetch_is_set_in_the_settings_menu(cx: &mut TestAppContext) {
+        let (_tmp, repo) = sixty();
+        let dir = temp_dir();
+        let file = dir.0.join("config.toml");
+        let (_view, cx) = &mut open_with(Some(&repo), Box::new(RepoList::default), Config::load_file(file.clone()), cx);
+        keys(cx, &cmd(","));
+        // How often shows once it is on.
+        assert!(cx.debug_bounds("auto-fetch-off").is_some() && cx.debug_bounds("auto-fetch-every-10").is_none());
+        press_on("auto-fetch-all", MouseButton::Left, cx);
+        press_on("auto-fetch-every-5", MouseButton::Left, cx);
+        // Every choice fits in the menu.
+        let menu = cx.debug_bounds("settings-menu").unwrap();
+        assert!(cx.debug_bounds("auto-fetch-every-60").unwrap().right() < menu.right());
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(text.contains("auto_fetch = \"all\"") && text.contains("auto_fetch_minutes = 5"), "{text}");
+        assert_eq!(cx.update(|_, cx| look::auto_fetch(cx)), (crate::fetching::AutoFetch::All, 5));
+    }
+
+    #[gpui::test]
     fn publishes_a_branch_without_an_upstream(cx: &mut TestAppContext) {
         let (tmp, a, _) = cloned();
         git(&a, &["checkout", "-q", "-b", "topic"]);
@@ -6997,8 +7053,8 @@ mod tests {
         // The keyboard is back.
         keys(cx, "down");
         assert_eq!(selected(view, cx), Some(1));
-        // From the settings menu, where it comes after the six choices.
-        keys(cx, &format!("{} down down down down down down enter", cmd(",")));
+        // From the settings menu, where it comes after the seven choices (auto-fetch off).
+        keys(cx, &format!("{} down down down down down down down enter", cmd(",")));
         assert!(open(cx) && !settings.read_with(cx, |settings, _| settings.is_open()));
         keys(cx, "enter down");
         assert!(!open(cx));

@@ -14,7 +14,7 @@ use std::time::Duration;
 use gpui::{ClickEvent, Context, Entity, EventEmitter, FocusHandle, MouseDownEvent, Stateful, Task, Window, div, prelude::*, relative};
 
 use crate::changes::Changes;
-use crate::fetching::{Fetch, FetchKind};
+use crate::fetching::{self, AutoFetch, Fetch, FetchKind};
 use crate::field::{Changed, Field};
 use crate::icons::{self, Icon};
 use crate::keys::{self, Cancel, Confirm};
@@ -39,6 +39,9 @@ pub enum FetchEvent {
 
 /// How often git's progress is read, and the window drawn with it.
 const PROGRESS: Duration = Duration::from_millis(100);
+
+/// How often auto-fetch looks whether it is due.
+const AUTO_TICK: Duration = Duration::from_secs(30);
 
 struct Running {
     op: RemoteOp,
@@ -84,6 +87,13 @@ pub struct Remote {
     /// The ways to fetch, under the arrow beside Fetch.
     fetch_menu: Option<FetchMenu>,
     focus: FocusHandle,
+    /// Since the last fetch or pull ended, or the repository was opened:
+    /// auto-fetch runs when it reaches `auto_fetch_minutes`.
+    waited: Duration,
+    /// Looks every `AUTO_TICK` whether an auto-fetch is due.
+    _ticking: Task<()>,
+    /// Why the last auto-fetch failed: the same again is not shown again.
+    auto_failed: Option<String>,
 }
 
 impl EventEmitter<Synced> for Remote {}
@@ -120,6 +130,29 @@ impl Remote {
             there,
             fetch_menu: None,
             focus: cx.focus_handle(),
+            waited: Duration::ZERO,
+            _ticking: cx.spawn(async move |this, cx| {
+                loop {
+                    cx.background_executor().timer(AUTO_TICK).await;
+                    if this.update(cx, |this, cx| this.tick(cx)).is_err() {
+                        break;
+                    }
+                }
+            }),
+            auto_failed: None,
+        }
+    }
+
+    /// Fetch by itself when that is on and due, unless git or a question is busy.
+    fn tick(&mut self, cx: &mut Context<Self>) {
+        if self.running.is_some() {
+            return;
+        }
+        self.waited += AUTO_TICK;
+        let (auto, minutes) = look::auto_fetch(cx);
+        let asking = self.asking.is_some() || self.choosing.is_some() || self.fetch_menu.is_some();
+        if fetching::due(auto, self.waited, minutes) && !asking {
+            self.start(RemoteOp::AutoFetch(auto), cx);
         }
     }
 
@@ -241,9 +274,12 @@ impl Remote {
             let (path, op, cancel) = (self.path.clone(), op.clone(), Arc::clone(&cancel));
             cx.background_spawn(async move { remote::run(&path, &op, &sender, &cancel) })
         };
-        // What was asked about may not be so after it.
-        self.close_open(cx);
-        (self.last, self.refused) = (None, None);
+        let auto = matches!(op, RemoteOp::AutoFetch(_));
+        // What was asked about may not be so after it. Nobody asked for an auto-fetch: it leaves all as it is.
+        if !auto {
+            self.close_open(cx);
+            (self.last, self.refused) = (None, None);
+        }
         let branch = self.changes.read(cx).status().and_then(|status| status.branch.clone());
         self.running = Some(Running { op, progress, cancel, line: String::new(), percent: None, branch });
         self.watching = cx.spawn(async move |this, cx| {
@@ -255,9 +291,14 @@ impl Remote {
             }
         });
         let changes = self.changes.clone();
+        let op_kind = self.running.as_ref().map(|running| running.op.clone()).unwrap_or(RemoteOp::Pull);
         cx.spawn(async move |this, cx| {
             let result = job.await;
-            changes.update(cx, |changes, cx| if holds { changes.release(cx) } else { changes.refresh(cx) });
+            // An auto-fetch that brought nothing changed nothing.
+            let nothing = auto && result.as_ref().is_ok_and(String::is_empty);
+            if !nothing {
+                changes.update(cx, |changes, cx| if holds { changes.release(cx) } else { changes.refresh(cx) });
+            }
             this.update(cx, |this, cx| {
                 this.watching = Task::ready(());
                 let running = this.running.take();
@@ -268,13 +309,27 @@ impl Remote {
                 {
                     this.refused = branch;
                 }
+                if matches!(op_kind, RemoteOp::Fetch(_) | RemoteOp::AutoFetch(_) | RemoteOp::Pull) {
+                    this.waited = Duration::ZERO;
+                }
                 let ended = match result {
                     Ok(summary) => Ended::Done(summary),
                     Err(_) if cancelled => Ended::Cancelled,
                     Err(error) => Ended::Failed(parts::git_said(&format!("{error:#}"))),
                 };
-                this.last = Some((name, ended));
-                cx.emit(Synced);
+                match (auto, ended) {
+                    // Quiet when it works; a failure once, until it works again or fails otherwise.
+                    (true, Ended::Failed(error)) if this.auto_failed.as_ref() != Some(&error) => {
+                        this.auto_failed = Some(error.clone());
+                        this.last = Some((name, Ended::Failed(error)));
+                    }
+                    (true, Ended::Done(_)) => this.auto_failed = None,
+                    (true, _) => {}
+                    (false, ended) => this.last = Some((name, ended)),
+                }
+                if !nothing {
+                    cx.emit(Synced);
+                }
                 cx.notify();
             })
             .ok();
@@ -360,7 +415,10 @@ impl Remote {
             .tooltip(parts::tip(choose_tip))
             .debug_selector(|| "push-to".into());
         let kind = look::fetch(cx);
-        let fetch_tip = keys::tip(&format!("Fetch: {} {}", Fetch::Kind(kind).command(), kind.about()), Action::Fetch, cx);
+        let mut fetch_tip = keys::tip(&format!("Fetch: {} {}", Fetch::Kind(kind).command(), kind.about()), Action::Fetch, cx);
+        if let (auto @ (AutoFetch::Current | AutoFetch::All), minutes) = look::auto_fetch(cx) {
+            fetch_tip.push_str(&format!("\nAuto-fetch every {minutes} min, {}, never pruning", auto.label().to_lowercase()));
+        }
         let ways = parts::button("fetch-ways", "▾", true, theme)
             .on_click(cx.listener(|this, event: &ClickEvent, window, cx| this.open_fetch_menu(event.position(), window, cx)))
             .occlude()

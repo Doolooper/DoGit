@@ -12,7 +12,7 @@
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use crate::fetching::FetchKind;
+use crate::fetching::{AUTO_DEFAULT_MINUTES, AUTO_MINUTES, AutoFetch, FetchKind};
 
 use crate::actions::Action;
 use crate::presets::Preset;
@@ -108,6 +108,9 @@ pub struct Config {
     pub dock_git_commands: bool,
     /// What the Fetch button runs.
     pub fetch: FetchKind,
+    /// What fetches by itself, and every how many minutes.
+    pub auto_fetch: AutoFetch,
+    pub auto_fetch_minutes: u32,
     pub close_to_tray: CloseToTray,
     /// `[keys]` entries as written: action name and its keys.
     pub keys: Vec<(String, Vec<String>)>,
@@ -137,6 +140,8 @@ impl Default for Config {
             side_by_side: false,
             dock_git_commands: false,
             fetch: FetchKind::AllPrune,
+            auto_fetch: AutoFetch::Off,
+            auto_fetch_minutes: AUTO_DEFAULT_MINUTES,
             close_to_tray: CloseToTray::Ask, keys: Vec::new(),
             problems: Vec::new(),
             text: String::new(),
@@ -257,6 +262,10 @@ impl Config {
                 ("general", "side_by_side", Value::Bool(on)) => config.side_by_side = on,
                 ("general", "dock_git_commands", Value::Bool(on)) => config.dock_git_commands = on,
                 ("general", "fetch", Value::Text(t)) if FetchKind::from_key(&t).is_some() => config.fetch = FetchKind::from_key(&t).unwrap_or_default(),
+                ("general", "auto_fetch", Value::Text(t)) if AutoFetch::from_key(&t).is_some() => config.auto_fetch = AutoFetch::from_key(&t).unwrap_or_default(),
+                ("general", "auto_fetch", _) => config.problems.push(problem("auto_fetch: \"off\", \"current\" or \"all\"".to_string())),
+                ("general", "auto_fetch_minutes", Value::Number(n)) if n.fract() == 0.0 && AUTO_MINUTES.contains(&(n as u32)) => config.auto_fetch_minutes = n as u32,
+                ("general", "auto_fetch_minutes", _) => config.problems.push(problem(format!("auto_fetch_minutes: a whole number from {} to {}", AUTO_MINUTES.start(), AUTO_MINUTES.end()))),
                 ("general", "fetch", _) => config.problems.push(problem("fetch: \"current\", \"all\", \"all-prune\" or \"all-prune-tags\"".to_string())),
                 ("general", key @ ("show_whitespace" | "ignore_whitespace" | "whole_file" | "side_by_side" | "dock_git_commands"), _) => config.problems.push(problem(format!("{key}: true or false"))),
                 ("general", "zoom", Value::Number(z)) if ZOOM_RANGE.contains(&(z as f32)) => config.zoom = z as f32,
@@ -343,6 +352,21 @@ impl Config {
         if self.side_by_side != on {
             self.side_by_side = on;
             self.set_value("general", "side_by_side", if on { "true" } else { "false" });
+        }
+    }
+
+    pub fn set_auto_fetch(&mut self, auto: AutoFetch) {
+        if self.auto_fetch != auto {
+            self.auto_fetch = auto;
+            self.set_value("general", "auto_fetch", &format!("\"{}\"", auto.key()));
+        }
+    }
+
+    pub fn set_auto_fetch_minutes(&mut self, minutes: u32) {
+        let minutes = minutes.clamp(*AUTO_MINUTES.start(), *AUTO_MINUTES.end());
+        if self.auto_fetch_minutes != minutes {
+            self.auto_fetch_minutes = minutes;
+            self.set_value("general", "auto_fetch_minutes", &minutes.to_string());
         }
     }
 
@@ -554,6 +578,9 @@ pub fn default_text(theme: Theme, mac: bool) -> String {
             # of the window instead of a window of their own.\ndock_git_commands = false\n";
     out += "# What Fetch runs: \"current\" (git fetch), \"all\" (--all), \"all-prune\"\n\
             # (--all --prune) or \"all-prune-tags\" (--all --prune --tags).\nfetch = \"all-prune\"\n";
+    out += "# Fetch by itself, never pruning: \"off\", \"current\" (git fetch --no-prune)\n\
+            # or \"all\" (git fetch --all --no-prune), every auto_fetch_minutes (1 to 120).\n\
+            auto_fetch = \"off\"\nauto_fetch_minutes = 10\n";
     out += "# Closing the window keeps DoGit running in the tray (Windows) or menu bar\n\
             # (macOS): \"ask\" the first time, then true or false. Linux always quits.\n\
             close_to_tray = \"ask\"\n\n[keys]\n";
@@ -723,6 +750,23 @@ mod tests {
         config.set_close_to_tray(CloseToTray::Yes);
         assert!(config.text.contains("\nclose_to_tray = true\n"), "{}", config.text);
         assert_eq!(Config::from_text(&config.text).close_to_tray, CloseToTray::Yes);
+    }
+
+    #[test]
+    fn auto_fetch_reads_and_writes() {
+        let read = |text: &str| Config::from_text(&format!("[general]\n{text}\n"));
+        assert_eq!(read("auto_fetch = \"all\"").auto_fetch, AutoFetch::All);
+        assert_eq!(read("auto_fetch_minutes = 3").auto_fetch_minutes, 3);
+        for wrong in ["auto_fetch = \"all-prune\"", "auto_fetch = true", "auto_fetch_minutes = 0", "auto_fetch_minutes = 121", "auto_fetch_minutes = 2.5"] {
+            assert_eq!(read(wrong).problems.len(), 1, "{wrong}");
+        }
+        let mut config = Config::from_text(&default_text(Theme::System, true));
+        assert_eq!((config.auto_fetch, config.auto_fetch_minutes), (AutoFetch::Off, 10));
+        config.set_auto_fetch(AutoFetch::Current);
+        config.set_auto_fetch_minutes(500);
+        assert!(config.text.contains("\nauto_fetch = \"current\"\nauto_fetch_minutes = 120\n"), "{}", config.text);
+        let again = Config::from_text(&config.text);
+        assert_eq!((again.auto_fetch, again.auto_fetch_minutes), (AutoFetch::Current, 120));
     }
 
     #[test]

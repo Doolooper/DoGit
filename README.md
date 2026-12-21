@@ -168,6 +168,15 @@ as they do on the command line.
   command (`git fetch`, `--all`, `--all --prune`, `--all --prune --tags`, and
   each remote when there are several): Enter runs one once, its pin or
   Ctrl+Enter makes it what Fetch runs (`fetch` in the config). The arrow beside Push asks for the remote and the branch there.
+- **Auto-fetch**: off at first; in the settings menu (or `auto_fetch` in the
+  config) it fetches the current remote (`git fetch --no-prune`) or all of
+  them (`git fetch --all --no-prune`) every 1, 5, 10, 15, 30 or 60 minutes
+  (`auto_fetch_minutes`, any from 1 to 120). It never prunes, even with
+  `fetch.prune` set; it counts from the last fetch or pull, waits while
+  another runs, and asks for no password (a credential manager is told not
+  to). It is quiet: the history only changes when something came, and a
+  failure is shown once, until it works again; each run is in the Git
+  commands.
   When a push is refused because commits were amended, rebased or
   reset, force push with lease, after a question that says how many commits
   it drops.
@@ -303,6 +312,8 @@ whole_file = false         # show every line of the file in diffs
 side_by_side = false       # show diffs as two columns, old and new
 dock_git_commands = false  # the Git commands as a panel along the bottom
 fetch = "all-prune"        # what Fetch runs: "current", "all", "all-prune", "all-prune-tags"
+auto_fetch = "off"         # fetch by itself, never pruning: "off", "current" or "all"
+auto_fetch_minutes = 10    # every how many minutes (1 to 120)
 close_to_tray = "ask"   # "ask", true or false (Windows, macOS)
 
 [keys]

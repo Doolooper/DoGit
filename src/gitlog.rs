@@ -119,7 +119,12 @@ fn reads(line: &str) -> bool {
         "check-ignore", "shortlog", "describe", "format-patch", "grep", "symbolic-ref", "show-ref", "name-rev", "var", "version", "difftool",
     ];
     let mut words = line.split(' ');
-    let first = words.next().unwrap_or_default();
+    let mut first = words.next().unwrap_or_default();
+    // `-c key=value` before the command (auto-fetch's) says nothing of it.
+    while first == "-c" {
+        words.next();
+        first = words.next().unwrap_or_default();
+    }
     let rest: Vec<&str> = words.collect();
     match first {
         _ if READS.contains(&first) => true,
@@ -157,10 +162,10 @@ mod tests {
 
     #[test]
     fn tells_reads_from_changes() {
-        for line in ["status --porcelain=v2", "config user.email", "config --get-regexp x", "worktree list --porcelain", "stash list", "branch --show-current", "remote -v"] {
+        for line in ["status --porcelain=v2", "config user.email", "config --get-regexp x", "worktree list --porcelain", "stash list", "branch --show-current", "remote -v", "-c a=b status"] {
             assert!(reads(line), "{line}");
         }
-        for line in ["commit -q -F -", "config commit.template x", "fetch --all", "worktree add -- f b", "stash push", "branch -d x", "tag v1", "remote add o u", "bisect good"] {
+        for line in ["commit -q -F -", "config commit.template x", "fetch --all", "worktree add -- f b", "stash push", "branch -d x", "tag v1", "remote add o u", "bisect good", "-c credential.interactive=never fetch --no-prune"] {
             assert!(!reads(line), "{line}");
         }
     }

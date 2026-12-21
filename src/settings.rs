@@ -5,10 +5,11 @@
 
 use std::path::Path;
 
-use gpui::{ClickEvent, Context, Div, EventEmitter, FocusHandle, MouseDownEvent, Task, Window, div, point, prelude::*};
+use gpui::{ClickEvent, Context, Div, EventEmitter, FocusHandle, MouseDownEvent, SharedString, Task, Window, div, point, prelude::*};
 
 use crate::autostart;
 use crate::config::{self, CloseToTray, Config};
+use crate::fetching::{self, AutoFetch};
 use crate::errlog;
 use crate::fonts;
 use crate::keys::{self, Cancel, Collapse, Confirm, Down, Expand, Up};
@@ -42,6 +43,9 @@ enum Row {
     Highlight,
     /// Whether spaces and tabs are drawn as marks.
     Whitespace,
+    /// What fetches by itself, and every how many minutes (while it is on).
+    AutoFetch,
+    AutoFetchEvery,
     /// What closing the window does, where there is a tray.
     Closing,
     /// Whether DoGit starts at sign-in.
@@ -61,6 +65,8 @@ impl Row {
             Row::Accent => "Accent",
             Row::Highlight => "Code colours",
             Row::Whitespace => "Show whitespace",
+            Row::AutoFetch => "Auto-fetch",
+            Row::AutoFetchEvery => "Auto-fetch every",
             Row::Closing => "When closed",
             Row::SignIn => autostart::label(),
             Row::Shortcuts => "Keyboard shortcuts",
@@ -327,6 +333,8 @@ impl Settings {
         let mut rows = vec![Row::Theme, Row::Colours { dark: false }, Row::Colours { dark: true }, Row::Accent, Row::Highlight, Row::Whitespace];
         rows.extend(self.has_tray.then_some(Row::Closing));
         rows.extend(self.sign_in.is_some().then_some(Row::SignIn));
+        rows.push(Row::AutoFetch);
+        rows.extend((self.config.auto_fetch != AutoFetch::Off).then_some(Row::AutoFetchEvery));
         rows
     }
 
@@ -378,6 +386,16 @@ impl Settings {
             Some(Row::SignIn) => self.set_sign_in(by > 0, cx),
             Some(Row::Highlight) => self.change(|config| config.set_highlight(by > 0), cx),
             Some(Row::Whitespace) => self.change(|config| config.set_show_whitespace(by > 0), cx),
+            Some(Row::AutoFetch) => {
+                if let Some(auto) = next(&AutoFetch::ALL, &self.config.auto_fetch, by) {
+                    self.change(|config| config.set_auto_fetch(auto), cx);
+                }
+            }
+            Some(Row::AutoFetchEvery) => {
+                if let Some(minutes) = next(&fetching::minute_choices(self.config.auto_fetch_minutes), &self.config.auto_fetch_minutes, by) {
+                    self.change(|config| config.set_auto_fetch_minutes(minutes), cx);
+                }
+            }
             Some(Row::Shortcuts | Row::ConfigFile | Row::GitCommands | Row::Log) | None => {}
         }
     }
@@ -409,7 +427,7 @@ impl Settings {
 
     fn choices(&self, row: Row, theme: &'static Theme, cx: &mut Context<Self>) -> Div {
         let list = div().flex().items_center();
-        let option = |name: &'static str, on: bool| {
+        let option = |name: SharedString, on: bool| {
             let hover = color(theme.hover);
             div()
                 // Rows have the same names, as Off and On: the row tells them apart.
@@ -424,7 +442,7 @@ impl Settings {
         };
         match row {
             Row::Theme => list.gap_1().children(config::Theme::ALL.map(|choice| {
-                option(choice.name(), self.config.theme == choice)
+                option(choice.name().into(), self.config.theme == choice)
                     .debug_selector(|| format!("theme-{}", choice.name()))
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.set_theme(choice, cx)))
             })),
@@ -452,25 +470,40 @@ impl Settings {
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.set_accent(accent, cx)))
             })),
             Row::Closing => list.gap_1().children(CLOSING.map(|(choice, name, about)| {
-                option(name, self.config.close_to_tray == choice)
+                option(name.into(), self.config.close_to_tray == choice)
                     .debug_selector(|| format!("closing-{name}"))
                     .tooltip(parts::tip(about.replace("{place}", tray::place())))
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.set_close_to_tray(choice, cx)))
             })),
             Row::Highlight => list.gap_1().children([(false, "Off"), (true, "On")].map(|(choice, name)| {
-                option(name, self.config.highlight == choice)
+                option(name.into(), self.config.highlight == choice)
                     .debug_selector(|| format!("highlight-{name}"))
                     .when(choice, |el| el.tooltip(parts::tip("Colour keywords, strings and comments in diffs and blame")))
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.change(|config| config.set_highlight(choice), cx)))
             })),
             Row::Whitespace => list.gap_1().children([(false, "Off"), (true, "On")].map(|(choice, name)| {
-                option(name, self.config.show_whitespace == choice)
+                option(name.into(), self.config.show_whitespace == choice)
                     .debug_selector(|| format!("whitespace-{name}"))
                     .when(choice, |el| el.tooltip(parts::tip("Draw spaces as · and tabs as → in diffs and blame")))
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.change(|config| config.set_show_whitespace(choice), cx)))
             })),
+            Row::AutoFetch => list.gap_1().children(AutoFetch::ALL.map(|choice| {
+                option(choice.label().into(), self.config.auto_fetch == choice)
+                    .debug_selector(|| format!("auto-fetch-{}", choice.key()))
+                    .tooltip(parts::tip(choice.about()))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.change(|config| config.set_auto_fetch(choice), cx)))
+            })),
+            // The numbers alone, and the unit once: the menu is narrow.
+            Row::AutoFetchEvery => list
+                .gap_1()
+                .children(fetching::minute_choices(self.config.auto_fetch_minutes).into_iter().map(|minutes| {
+                    option(minutes.to_string().into(), self.config.auto_fetch_minutes == minutes)
+                        .debug_selector(move || format!("auto-fetch-every-{minutes}"))
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.change(|config| config.set_auto_fetch_minutes(minutes), cx)))
+                }))
+                .child(div().pl_1().text_color(color(theme.weak)).child("min")),
             Row::SignIn => list.gap_1().children([(false, "Off"), (true, "On")].map(|(choice, name)| {
-                option(name, self.sign_in.as_ref().is_some_and(|sign_in| sign_in.enabled == choice))
+                option(name.into(), self.sign_in.as_ref().is_some_and(|sign_in| sign_in.enabled == choice))
                     .debug_selector(|| format!("sign-in-{name}"))
                     .when(choice, |el| el.tooltip(parts::tip(format!("Start DoGit in the {} when you sign in, without opening a window", tray::place()))))
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.set_sign_in(choice, cx)))
@@ -537,6 +570,7 @@ impl Render for Settings {
         let message = |text: String, hue: u32| div().px_2().py(pt(2.0)).text_size(pt(12.0)).text_color(color(hue)).child(text);
         let problems = self.problem_lines();
         let panel = parts::menu_panel(theme)
+            .debug_selector(|| "settings-menu".into())
             .w(pt(382.0))
             .children(choices)
             .child(parts::menu_line(theme))

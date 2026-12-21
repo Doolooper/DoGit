@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail};
 
-use crate::fetching::Fetch;
+use crate::fetching::{AutoFetch, Fetch};
 use crate::push_to::PushTo;
 use crate::worktree::{git_command, run_git};
 
@@ -19,6 +19,8 @@ use crate::worktree::{git_command, run_git};
 pub enum RemoteOp {
     /// Fetch as chosen: by default every remote, pruning deleted remote branches.
     Fetch(Fetch),
+    /// The fetch that runs by itself, every few minutes; it never prunes.
+    AutoFetch(AutoFetch),
     /// Pull the current branch from its upstream, as configured (merge or rebase).
     Pull,
     /// Push the current branch to its upstream.
@@ -35,6 +37,7 @@ impl RemoteOp {
     pub fn name(&self) -> &'static str {
         match self {
             RemoteOp::Fetch(_) => "Fetch",
+            RemoteOp::AutoFetch(_) => "Auto-fetch",
             RemoteOp::Pull => "Pull",
             RemoteOp::Push | RemoteOp::PushTo(_) => "Push",
             RemoteOp::Publish => "Publish",
@@ -129,6 +132,7 @@ pub fn needs_force(error: &str) -> bool {
 pub fn run(repo: &Path, op: &RemoteOp, progress: &Sender<String>, cancel: &Arc<AtomicBool>) -> Result<String> {
     let args: Vec<String> = match op {
         RemoteOp::Fetch(fetch) => fetch.args(),
+        RemoteOp::AutoFetch(auto) => return auto_fetch(repo, *auto, progress, cancel),
         RemoteOp::Pull => vec!["pull".into(), "--progress".into()],
         RemoteOp::Push => vec!["push".into(), "--progress".into()],
         RemoteOp::Publish => {
@@ -145,6 +149,26 @@ pub fn run(repo: &Path, op: &RemoteOp, progress: &Sender<String>, cancel: &Arc<A
         }
         _ => error,
     })
+}
+
+/// The remote branches and tags, to tell whether a fetch brought anything.
+fn remote_refs(repo: &Path) -> Result<String> {
+    run_git(repo, &["for-each-ref", "--format=%(objectname) %(refname)", "refs/remotes", "refs/tags"], None)
+}
+
+/// Fetch as `auto` says; the refs it changed, one a line, or nothing when
+/// nothing came: the history is not read again for nothing every few minutes.
+fn auto_fetch(repo: &Path, auto: AutoFetch, progress: &Sender<String>, cancel: &Arc<AtomicBool>) -> Result<String> {
+    // Nothing to fetch from: not a failure every few minutes.
+    if run_git(repo, &["remote"], None)?.trim().is_empty() {
+        return Ok(String::new());
+    }
+    let args = auto.args().ok_or_else(|| anyhow!("auto-fetch is off"))?;
+    let before = remote_refs(repo)?;
+    run_streaming(repo, &args.iter().map(String::as_str).collect::<Vec<_>>(), progress, cancel)?;
+    let after = remote_refs(repo)?;
+    let old: std::collections::HashSet<&str> = before.lines().collect();
+    Ok(after.lines().filter(|line| !old.contains(line)).filter_map(|line| line.split_once(' ').map(|(_, name)| name)).collect::<Vec<_>>().join("\n"))
 }
 
 /// `origin` if it exists, otherwise the only remote.
@@ -493,6 +517,28 @@ mod tests {
 
     fn push(repo: &Path, op: &RemoteOp) -> Result<String> {
         run(repo, op, &channel().0, &Arc::new(AtomicBool::new(false)))
+    }
+
+    #[test]
+    fn auto_fetch_brings_commits_and_never_prunes() {
+        let (_tmp, a, b) = clones();
+        git(&a, &["push", "-q", "origin", "main:gone"]);
+        git(&b, &["fetch", "-q"]);
+        // Deleted there, and pruning asked for in the config: auto-fetch keeps it.
+        git(&a, &["push", "-q", "origin", "--delete", "gone"]);
+        git(&b, &["config", "fetch.prune", "true"]);
+        commit(&a, "second");
+        git(&a, &["push", "-q", "origin", "main"]);
+        // What it brought, then nothing new.
+        let brought = push(&b, &RemoteOp::AutoFetch(AutoFetch::Current)).unwrap();
+        assert!(brought.lines().any(|name| name == "refs/remotes/origin/main"), "{brought}");
+        assert_eq!(push(&b, &RemoteOp::AutoFetch(AutoFetch::All)).unwrap(), "");
+        let remote_branches = git(&b, &["branch", "-r", "--format=%(refname:short)"]);
+        assert!(remote_branches.lines().any(|name| name == "origin/gone"), "{remote_branches}");
+        assert_eq!(git(&b, &["log", "-1", "--format=%s", "origin/main"]).trim(), "second");
+        // Without a remote there is nothing to do, and nothing fails.
+        let (_tmp, alone) = temp_repo();
+        assert_eq!(push(&alone, &RemoteOp::AutoFetch(AutoFetch::All)).unwrap(), "");
     }
 
     #[test]
