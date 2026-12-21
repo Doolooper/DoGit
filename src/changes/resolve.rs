@@ -260,11 +260,12 @@ impl Changes {
         {
             self.leave(Side::Conflicts, row);
         }
+        let tool = self.status.as_ref().and_then(|status| status.merge_tool.clone()).unwrap_or_default();
         self.run(cx, Moves::Nothing, move |repo| {
             match act {
                 Act::Resolved => conflicts::mark_resolved(repo, &path)?,
                 Act::TakeSide(conflict, theirs) => conflicts::take_side(repo, &path, conflict, theirs)?,
-                Act::MergeTool => conflicts::run_merge_tool(repo, &path)?,
+                Act::MergeTool => conflicts::run_merge_tool(repo, &tool, &path)?,
                 Act::Editor => {}
             }
             Ok(Outcome::Changed)

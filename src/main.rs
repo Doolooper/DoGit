@@ -22,6 +22,7 @@ mod config;
 mod conflicts;
 mod diff;
 mod diff_view;
+mod difftool;
 mod discard;
 mod edit;
 mod errlog;

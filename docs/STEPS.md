@@ -40,6 +40,7 @@ from egui cheap: no Git or layout code had to change for it.
 | `src/worktree.rs` | Working-copy status (porcelain v2 parser), stage/unstage/commit/amend via the `git` CLI, local-change diffs | No |
 | `src/ignore.rs` | The `.gitignore` line for a path or an extension, escaped, and adding it to the repository's `.gitignore` (tested) | No |
 | `src/discard.rs` | Discarding unstaged changes: what is asked first, and the git commands (tested) | No |
+| `src/difftool.rs` | The diff tool from git's config and what `git difftool` is asked for a file: unstaged, staged, or between two commits (tested) | No |
 | `src/patches.rs` | Patches: commits saved with `git format-patch`, a patch file applied (`git apply`, or `git am --3way` for one from format-patch), and a file's changes, or picked lines of them, as patch text (tested) | No |
 | `src/partial.rs` | Staging, unstaging and discarding some lines: which are picked in a diff, and the file with only those changed (tested) | No |
 | `src/remote.rs` | Fetch/pull/push/publish via the `git` CLI with streamed progress lines and cancellation; force push with lease and what is asked before it (tested) | No |
@@ -104,7 +105,7 @@ from egui cheap: no Git or layout code had to change for it.
 | `src/remote_view.rs` | Fetch, pull and push in the toolbar: progress, Cancel, last result; the question before a force push | Yes |
 | `src/remote_view/choose.rs` | The dialog that asks where to push | Yes |
 | `src/commit_menu.rs` | The right-click menu of a commit and its dialogs | Yes |
-| `src/file_menu.rs` | The right-click menu of a file or folder: history, blame, copy path or diff as patch, ignore, discard | Yes |
+| `src/file_menu.rs` | The right-click menu of a file or folder: history, blame, the diff tool, copy path or diff as patch, ignore, discard | Yes |
 | `src/settings.rs` | The config: applying it, and the settings menu | Yes |
 | `src/shortcut_list.rs` | The Keyboard shortcuts window | Yes |
 | `src/closing.rs` | What closing the window does: the question, hiding and showing; icons as pixels | Yes |
@@ -2380,6 +2381,35 @@ UI work (steps 23–25) is closed for now.
       window: the section only with other worktrees, the form and its
       folder, opening each, the refusals, Del with Esc and twice.
     - Binary on Windows 10,407,424 → 10,439,168 bytes (+31,744); tests 383.
+      Tried by hand on Windows.
+67. ✅ **The external diff tool** (from the list after step 64).
+    - The tool is the one `git difftool` picks: `diff.guitool`,
+      `diff.tool`, then `merge.guitool` and `merge.tool`. Without one,
+      nothing is offered (git would start a terminal tool).
+    - "Open in <tool>" in a file's menu, after Blame, and View → Open in
+      Diff Tool (Cmd+Shift+D, `diff_tool`) for the file shown. In Changes:
+      `git difftool -- <file>` for unstaged changes, `--cached -M` for
+      staged ones (a rename with both paths); not for a new file, a
+      conflict or a submodule. In the history: `difftool -M <parent>
+      <commit> -- <file>` (the empty tree for a first commit), or the two
+      sides of a comparison.
+    - The tool is named with `--tool=<tool>`: `git difftool` alone reads
+      only `diff.tool` and `merge.tool`, and with only `diff.guitool` set
+      (as here, VS Code) it ran vimdiff, which quit at once with no
+      terminal: nothing seemed to happen. `git mergetool` for conflicts had
+      the same fault with `merge.guitool`, and names its tool now too.
+    - `--no-prompt`, and waited for in the background, so git takes its
+      files of the commits' side away after the tool closes; DoGit goes on
+      meanwhile. A failure shows when it closes: in Changes' error line, or
+      the history's error bar.
+    - The tool is read with the status in Changes, and from the config on a
+      right-click in the history. Tests read only the repository's own
+      config, so the machine's (here, VS Code) does not change them.
+    - Tests: the arguments for each side; the tool's order of keys; a tool
+      that writes down its two files, run on an unstaged file and between
+      commits. The window: not offered for a new file, opened from the menu
+      in Changes, and with Cmd+Shift+D on a commit and on a first commit.
+    - Binary on Windows 10,439,168 → 10,451,968 bytes (+12,800); tests 386.
       Tried by hand on Windows.
 
 Check timings on any repo with (`DOGIT_TEST_FILE` adds one file's

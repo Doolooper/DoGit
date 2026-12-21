@@ -13,7 +13,7 @@ actions!(
     [
         Open, Reload, Quit, SwitchBranch, ShowHistory, ShowChanges, ShowStashes, Search, Find, CurrentBranch, CloseSearch, NextMatch, PreviousMatch, Up, Down,
         PageUp, PageDown, First, Last, ExtendUp, ExtendDown, NextList, Expand, Collapse, ToggleStaged, StageAll, UnstageAll, DiscardChanges, Commit, Amend, StashChanges, Confirm, Cancel, ShowInHistory,
-        TogglePin, RemoveRepo, NewBranch, RenameBranch, DeleteBranch, Fetch, Pull, Push, PushTo, OpenSettings, ShowShortcuts, ZoomIn, ZoomOut, ZoomReset, IgnoreWhitespace, WholeFile, SideBySide, UndoHistory, ShowRemotes, ApplyPatch
+        TogglePin, RemoveRepo, NewBranch, RenameBranch, DeleteBranch, Fetch, Pull, Push, PushTo, OpenSettings, ShowShortcuts, ZoomIn, ZoomOut, ZoomReset, IgnoreWhitespace, WholeFile, SideBySide, UndoHistory, ShowRemotes, ApplyPatch, OpenDiffTool
     ]
 );
 
@@ -47,6 +47,7 @@ fn meaning(action: Action) -> (Box<dyn gpui::Action>, &'static str) {
         Action::PushTo => (Box::new(PushTo), MAIN),
         Action::Remotes => (Box::new(ShowRemotes), MAIN),
         Action::ApplyPatch => (Box::new(ApplyPatch), MAIN),
+        Action::DiffTool => (Box::new(OpenDiffTool), MAIN),
         // The lists say which of them the cursor is in. On a conflict it opens the Resolve menu.
         Action::Stage => (Box::new(ToggleStaged), "Unstaged || Conflicts"),
         Action::Unstage => (Box::new(ToggleStaged), "Staged"),
@@ -247,6 +248,7 @@ fn menus() -> [Menu; 3] {
             MenuItem::action("Ignore Whitespace", IgnoreWhitespace),
             MenuItem::action("Whole File", WholeFile),
             MenuItem::action("Side by Side", SideBySide),
+            MenuItem::action("Open in Diff Tool", OpenDiffTool),
             MenuItem::separator(),
             MenuItem::action("Zoom In", ZoomIn),
             MenuItem::action("Zoom Out", ZoomOut),

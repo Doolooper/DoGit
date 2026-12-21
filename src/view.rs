@@ -26,6 +26,7 @@ use crate::compare::{self, Asked, Compared, Side, Way};
 use crate::config::Config;
 use crate::diff::{self, FileChange};
 use crate::diff_view;
+use crate::difftool;
 use crate::field::{Changed, Field};
 use crate::file_history;
 use crate::find;
@@ -400,6 +401,7 @@ impl DoGit {
             MenuEvent::Ignore(pattern) => this.with_changes(cx, |changes, cx| changes.ignore(pattern.clone(), cx)),
             MenuEvent::CopyPatch if this.mode == Mode::Changes => this.with_changes(cx, |changes, cx| changes.copy_patch(cx)),
             MenuEvent::CopyPatch => this.copy_file_patch(cx),
+            MenuEvent::DiffTool => this.open_in_diff_tool(&OpenDiffTool, window, cx),
             MenuEvent::History(path, folder) => {
                 // From the commit it was asked in, or from HEAD in Changes.
                 let from = if this.mode == Mode::History { this.selected_id() } else { None };
@@ -1458,6 +1460,42 @@ impl DoGit {
         }
     }
 
+    /// The diff tool from the repository's git config.
+    fn diff_tool(&self) -> Option<String> {
+        let State::Ready(loaded) = &self.state else { return None };
+        difftool::tool(&loaded.repo.handle.to_thread_local())
+    }
+
+    /// Show the open file's changes in the diff tool: in Changes, the shown
+    /// file; in the history, the selected commit's (or comparison's) file.
+    fn open_in_diff_tool(&mut self, _: &OpenDiffTool, _: &mut Window, cx: &mut Context<Self>) {
+        if self.mode == Mode::Changes {
+            return self.with_changes(cx, |changes, cx| changes.open_in_diff_tool(cx));
+        }
+        let State::Ready(loaded) = &self.state else { return };
+        let Some(selected) = &self.selected else { return };
+        let Some(change) = selected.change().filter(|change| !change.is_submodule) else { return };
+        let Some(tool) = self.diff_tool() else { return };
+        let (from, to) = match &selected.compare {
+            Some(compared) => (if compared.asked.way == Way::Commits { Some(compared.asked.from.id) } else { compared.base }, compared.asked.to.id),
+            None => {
+                let commit = &loaded.repo.commits[selected.commit];
+                (commit.parents.first().copied(), commit.id)
+            }
+        };
+        let ask = difftool::Ask::Commits { from, to, path: change.path.clone(), old_path: change.old_path.clone() };
+        let repo = loaded.repo.path.clone();
+        let menu = self.commit_menu.clone();
+        let name = tool.clone();
+        let job = cx.background_spawn(async move { difftool::run(&repo, &name, &ask) });
+        cx.spawn(async move |_, cx| {
+            if let Err(error) = job.await {
+                menu.update(cx, |menu, cx| menu.report_error(&tool, parts::git_said(&format!("{error:#}")), cx));
+            }
+        })
+        .detach();
+    }
+
     /// Read the diff of `change`, a file of the selected commit.
     fn read_diff(&mut self, change: FileChange, cx: &mut Context<Self>) {
         let State::Ready(loaded) = &self.state else { return };
@@ -2433,9 +2471,9 @@ impl DoGit {
             TreeCursor::File(index) => {
                 let file = &files.all()[*index];
                 let patch = !file.is_submodule;
-                (Some(*index), Target { path: file.path.clone(), folder: false, history: Some(file.path.clone()), blame: can_blame(file), discard: None, ignore: false, patch })
+                (Some(*index), Target { path: file.path.clone(), folder: false, history: Some(file.path.clone()), blame: can_blame(file), discard: None, ignore: false, patch, difftool: None })
             }
-            TreeCursor::Folder(key) => (None, Target { path: key.clone(), folder: true, history: Some(key.clone()), blame: false, discard: None, ignore: false, patch: false }),
+            TreeCursor::Folder(key) => (None, Target { path: key.clone(), folder: true, history: Some(key.clone()), blame: false, discard: None, ignore: false, patch: false, difftool: None }),
         };
         let el = el.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| match &target {
             TreeCursor::Folder(key) => this.move_in_files(cx, |files, _| {
@@ -2454,7 +2492,11 @@ impl DoGit {
                     }
                     // The keyboard comes back here after the menu.
                     this.in_files = true;
-                    this.file_menu.update(cx, |menu, cx| menu.open(target.clone(), event.position, window, cx));
+                    let mut target = target.clone();
+                    if target.patch {
+                        target.difftool = this.diff_tool();
+                    }
+                    this.file_menu.update(cx, |menu, cx| menu.open(target, event.position, window, cx));
                 }),
             )
         })
@@ -2692,6 +2734,7 @@ impl Render for DoGit {
             .on_action(cx.listener(Self::open_reflog))
             .on_action(cx.listener(Self::open_remotes))
             .on_action(cx.listener(Self::apply_patch))
+            .on_action(cx.listener(Self::open_in_diff_tool))
             .on_action(cx.listener(Self::close_search))
             .on_action(cx.listener(|this, _: &SwitchBranch, window, cx| this.open_branches(None, window, cx)))
             .on_action(cx.listener(|this, _: &ShowHistory, window, cx| this.show_mode(Mode::History, window, cx)))
@@ -3586,6 +3629,53 @@ mod tests {
         let picked = changes.read_with(cx, |c, _| c.picked());
         keys(cx, &cmd("c"));
         assert_eq!(stage(cx).split(' ').count(), picked.split(' ').count());
+    }
+
+    #[gpui::test]
+    fn files_open_in_the_diff_tool(cx: &mut TestAppContext) {
+        let (_tmp, repo) = temp_repo();
+        for text in ["one\n", "two\n"] {
+            std::fs::write(repo.join("a.txt"), text).unwrap();
+            git(&repo, &["add", "a.txt"]);
+            git(&repo, &["commit", "-q", "-m", text.trim()]);
+        }
+        std::fs::write(repo.join("a.txt"), "three\n").unwrap();
+        std::fs::write(repo.join("new.txt"), "new\n").unwrap();
+        // A tool that writes down the two files it is given.
+        let seen = repo.join(".git").join("seen.txt");
+        let seen_arg = seen.to_string_lossy().replace('\\', "/");
+        // As a GUI tool, which `git difftool` alone would not run.
+        git(&repo, &["config", "diff.guitool", "probe"]);
+        git(&repo, &["config", "difftool.probe.cmd", &format!("cat \"$LOCAL\" \"$REMOTE\" > '{seen_arg}'")]);
+        let read = || std::fs::read_to_string(&seen).unwrap_or_default();
+
+        let (view, changes, cx) = &mut open_changes(&repo, cx);
+        let menu = view.read_with(cx, |view, _| view.file_menu.clone());
+        // Not for a new file: there is nothing to compare it with.
+        press_on("Unstaged-1", MouseButton::Right, cx);
+        assert!(!menu.read_with(cx, |menu, _| menu.shown()).iter().any(|act| act.starts_with("Open in")));
+        keys(cx, "escape");
+        press_on("Unstaged-0", MouseButton::Right, cx);
+        assert_eq!(menu.read_with(cx, |menu, _| menu.shown())[..3], ["Show file history", "Blame", "Open in probe"]);
+        keys(cx, "down down enter");
+        cx.run_until_parked();
+        assert_eq!(read(), "two\nthree\n");
+        assert_eq!(changes.read_with(cx, |c, _| c.info().map(String::from)).as_deref(), Some("Opened a.txt in probe"));
+
+        // In the history, the selected commit's file against its parent.
+        keys(cx, &cmd("1"));
+        cx.run_until_parked();
+        keys(cx, "tab");
+        cx.run_until_parked();
+        keys(cx, &cmd("shift-d"));
+        cx.run_until_parked();
+        assert_eq!(read(), "one\ntwo\n");
+        // A first commit, against nothing.
+        keys(cx, "tab down tab");
+        cx.run_until_parked();
+        keys(cx, &cmd("shift-d"));
+        cx.run_until_parked();
+        assert_eq!(read(), "one\n");
     }
 
     #[gpui::test]
@@ -7439,7 +7529,7 @@ mod tests {
             shoot(&mut cx, "reset");
             press(&mut cx, "escape");
             let file = cx.update(|cx| view.read(cx).selected.as_ref().and_then(|s| s.change()).unwrap().path.clone());
-            let target = Target { path: file.clone(), folder: false, history: Some(file.clone()), blame: true, discard: None, ignore: false, patch: true };
+            let target = Target { path: file.clone(), folder: false, history: Some(file.clone()), blame: true, discard: None, ignore: false, patch: true, difftool: None };
             cx.update_window(window, |_, window, cx| view.update(cx, |view, cx| view.show_history_of(file, false, None, window, cx))).unwrap();
             cx.run_until_parked();
             cx.update(|cx| view.update(cx, |view, cx| view.show_blame(true, cx)));

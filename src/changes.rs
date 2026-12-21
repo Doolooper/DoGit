@@ -21,6 +21,7 @@ use gpui::{
 
 use crate::diff::{ChangeKind, Lines};
 use crate::diff_view;
+use crate::difftool;
 use crate::discard;
 use crate::field::{Changed, Field};
 use crate::file_menu::{Ask, Target};
@@ -578,6 +579,35 @@ impl Changes {
         });
     }
 
+    /// Show the shown file's changes in the diff tool. DoGit goes on while it
+    /// is open; a failure is said when it closes.
+    pub fn open_in_diff_tool(&mut self, cx: &mut Context<Self>) {
+        let (Some(entry), Some((side, _))) = (self.shown_entry().cloned(), self.shown.clone()) else { return };
+        let Some(tool) = self.status.as_ref().and_then(|status| status.diff_tool.clone()) else { return };
+        if entry.nested || entry.is_conflicted() || (side == Side::Unstaged && entry.untracked) {
+            return;
+        }
+        let ask = match side {
+            Side::Staged => difftool::Ask::Staged { path: entry.path.clone(), old_path: entry.orig_path.clone() },
+            _ => difftool::Ask::Unstaged { path: entry.path.clone() },
+        };
+        (self.info, self.error) = (Some(format!("Opened {} in {tool}", entry.path)), None);
+        let repo = self.path.clone();
+        let name = tool.clone();
+        let job = cx.background_spawn(async move { difftool::run(&repo, &name, &ask) });
+        cx.spawn(async move |this, cx| {
+            if let Err(error) = job.await {
+                this.update(cx, |this, cx| {
+                    this.error = Some(format!("{tool}: {}", parts::git_said(&format!("{error:#}"))));
+                    cx.notify();
+                })
+                .ok();
+            }
+        })
+        .detach();
+        cx.notify();
+    }
+
     /// Apply the patch in `file`: a plain diff to the working copy, one that
     /// `git format-patch` made as commits.
     pub fn apply_patch(&mut self, file: std::path::PathBuf, cx: &mut Context<Self>) {
@@ -854,15 +884,15 @@ impl Changes {
                 this.stage_row(side, row, cx);
             }));
         let menu = match &list.rows[row] {
-            TreeRow::File { index, .. } => Some((menu_target(&list.entries[*index], side), place.clone())),
+            TreeRow::File { index, .. } => Some((menu_target(&list.entries[*index], side, self.status.as_ref().and_then(|status| status.diff_tool.as_deref())), place.clone())),
             TreeRow::Folder { key, files, .. } => {
                 let discard = (side == Side::Unstaged).then_some("Of every file below it that is not staged");
                 // One with only new files below it has no history yet.
-                let tracked = files.iter().any(|&i| menu_target(&list.entries[i], side).history.is_some());
+                let tracked = files.iter().any(|&i| menu_target(&list.entries[i], side, None).history.is_some());
                 let history = tracked.then(|| key.clone());
                 // Only a folder of files that are not tracked: ignoring the others does nothing.
                 let ignore = side == Side::Unstaged && files.iter().all(|&i| list.entries[i].untracked);
-                Some((Target { path: key.clone(), folder: true, history, blame: false, discard, ignore, patch: false }, place.clone()))
+                Some((Target { path: key.clone(), folder: true, history, blame: false, discard, ignore, patch: false, difftool: None }, place.clone()))
             }
         };
         Some(
@@ -961,7 +991,8 @@ fn unstage_paths<'a>(entries: impl Iterator<Item = &'a StatusEntry>) -> Vec<Stri
 }
 
 /// A file that HEAD does not have has no history; a renamed one has its old name's.
-fn menu_target(entry: &StatusEntry, side: Side) -> Target {
+/// `tool`: the diff tool, which shows a file's changes but not one that is new.
+fn menu_target(entry: &StatusEntry, side: Side, tool: Option<&str>) -> Target {
     let tracked = !entry.untracked && entry.staged != Some(ChangeKind::Added);
     let history = tracked.then(|| entry.orig_path.clone().unwrap_or_else(|| entry.path.clone()));
     let discard = (side == Side::Unstaged && !entry.nested).then_some(match (discard::is_new(entry), entry.is_staged()) {
@@ -971,7 +1002,8 @@ fn menu_target(entry: &StatusEntry, side: Side) -> Target {
     });
     let ignore = side == Side::Unstaged && entry.untracked;
     let patch = !entry.nested && !entry.is_conflicted();
-    Target { path: entry.path.clone(), folder: false, history, blame: blame::can_blame(entry), discard, ignore, patch }
+    let difftool = tool.filter(|_| patch && !(side == Side::Unstaged && entry.untracked)).map(String::from);
+    Target { path: entry.path.clone(), folder: false, history, blame: blame::can_blame(entry), discard, ignore, patch, difftool }
 }
 
 fn letter(entry: &StatusEntry, side: Side, theme: &Theme) -> (&'static str, Hsla) {

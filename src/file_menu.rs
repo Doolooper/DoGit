@@ -1,6 +1,7 @@
 //! The right-click menu of a file or folder, in a commit's files and in
-//! Changes: its history, its blame, copying its path or its changes as a
-//! patch, ignoring it when it is not tracked, and discarding its changes.
+//! Changes: its history, its blame, its changes in the diff tool, copying
+//! its path or its changes as a patch, ignoring it when it is not tracked,
+//! and discarding its changes.
 
 use gpui::{ClickEvent, ClipboardItem, Context, EventEmitter, FocusHandle, MouseDownEvent, MouseMoveEvent, Pixels, Point, Window, prelude::*};
 
@@ -23,6 +24,8 @@ pub enum MenuEvent {
     Ignore(String),
     /// Copy the changes of the file it was opened on as a patch.
     CopyPatch,
+    /// Show the changes of the file it was opened on in the diff tool.
+    DiffTool,
 }
 
 /// The file or folder a menu is about.
@@ -39,6 +42,8 @@ pub struct Target {
     pub ignore: bool,
     /// Its changes can be copied as a patch: a file with a diff of text.
     pub patch: bool,
+    /// The diff tool its changes can be shown in.
+    pub difftool: Option<String>,
 }
 
 /// Open the menu at this point: what a list of files asks of the window.
@@ -48,6 +53,7 @@ pub struct Ask(pub Target, pub Point<Pixels>);
 enum Act {
     History,
     Blame,
+    DiffTool,
     Copy,
     CopyPatch,
     Ignore,
@@ -61,6 +67,7 @@ impl Act {
             Act::History if target.folder => "Show folder history".into(),
             Act::History => "Show file history".into(),
             Act::Blame => "Blame".into(),
+            Act::DiffTool => format!("Open in {}", target.difftool.as_deref().unwrap_or("the diff tool")),
             Act::Copy => "Copy path".into(),
             Act::CopyPatch => "Copy diff as patch".into(),
             Act::Ignore if target.folder => "Ignore folder".into(),
@@ -85,6 +92,7 @@ fn acts(target: &Target) -> Vec<Act> {
     let all = [
         (Act::History, target.history.is_some()),
         (Act::Blame, target.blame),
+        (Act::DiffTool, target.difftool.is_some() && !target.folder),
         (Act::Copy, true),
         (Act::CopyPatch, target.patch && !target.folder),
         (Act::Ignore, target.ignore),
@@ -147,6 +155,7 @@ impl FileMenu {
         match acts[at] {
             Act::History => cx.emit(MenuEvent::History(target.history.unwrap_or(target.path), target.folder)),
             Act::Blame => cx.emit(MenuEvent::Blame),
+            Act::DiffTool => cx.emit(MenuEvent::DiffTool),
             Act::Copy => cx.write_to_clipboard(ClipboardItem::new_string(target.path)),
             Act::CopyPatch => cx.emit(MenuEvent::CopyPatch),
             act @ (Act::Ignore | Act::IgnoreExtension) => cx.emit(MenuEvent::Ignore(act.pattern(&target).unwrap_or_default())),
@@ -166,6 +175,7 @@ impl Render for FileMenu {
                 Act::History if open.target.folder => "The commits that changed a file in it",
                 Act::History => "The commits that changed it, across renames",
                 Act::Blame => "Who last changed each line",
+                Act::DiffTool => "Its changes, with git difftool",
                 Act::Copy => &open.target.path,
                 Act::CopyPatch => "Its changes, for git apply",
                 Act::Ignore | Act::IgnoreExtension => added.as_deref().unwrap_or_default(),
@@ -214,7 +224,7 @@ pub mod tests {
 
     #[test]
     fn offers_what_the_file_has() {
-        let target = |history: Option<&str>, blame| Target { path: "a".into(), folder: false, history: history.map(String::from), blame, discard: None, ignore: false, patch: false };
+        let target = |history: Option<&str>, blame| Target { path: "a".into(), folder: false, history: history.map(String::from), blame, discard: None, ignore: false, patch: false, difftool: None };
         assert_eq!(acts(&target(Some("a"), true)), [Act::History, Act::Blame, Act::Copy]);
         assert_eq!(acts(&target(Some("old"), false)), [Act::History, Act::Copy]);
         assert_eq!(acts(&target(None, false)), [Act::Copy]);
@@ -227,6 +237,9 @@ pub mod tests {
         // A file with a diff of text, not a folder.
         assert_eq!(acts(&Target { patch: true, ..target(None, false) }), [Act::Copy, Act::CopyPatch]);
         assert_eq!(acts(&Target { patch: true, folder: true, ..target(None, false) }), [Act::Copy]);
+        // With a diff tool, after the blame.
+        let tool = Target { difftool: Some("meld".into()), ..target(None, true) };
+        assert_eq!((acts(&tool), Act::DiffTool.label(&tool)), (vec![Act::Blame, Act::DiffTool, Act::Copy], "Open in meld".into()));
         let folder = Target { path: "logs".into(), folder: true, ..new };
         assert_eq!((Act::Ignore.label(&folder), Act::Ignore.pattern(&folder)), ("Ignore folder".into(), Some("/logs/".into())));
     }

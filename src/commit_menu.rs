@@ -236,6 +236,12 @@ impl CommitMenu {
         }
     }
 
+    /// Say that something done outside the menu failed, as its own commands do.
+    pub fn report_error(&mut self, name: &str, error: String, cx: &mut Context<Self>) {
+        self.result = Some(Err((name.into(), error)));
+        cx.notify();
+    }
+
     pub fn dismiss(&mut self, cx: &mut Context<Self>) {
         self.result = None;
         cx.notify();

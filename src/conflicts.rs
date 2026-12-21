@@ -315,9 +315,10 @@ pub fn merge_tool(repo: &gix::Repository) -> Option<String> {
     (!tool.is_empty()).then_some(tool)
 }
 
-/// Run the merge tool on `path` and wait for it to close.
-pub fn run_merge_tool(repo: &Path, path: &str) -> Result<()> {
-    run_git(repo, &["mergetool", "--no-prompt", "--", path], None).map(drop)
+/// Run the merge tool `tool` on `path` and wait for it to close. It is
+/// named: `git mergetool` alone does not read `merge.guitool`.
+pub fn run_merge_tool(repo: &Path, tool: &str, path: &str) -> Result<()> {
+    run_git(repo, &["mergetool", "--no-prompt", &format!("--tool={tool}"), "--", path], None).map(drop)
 }
 
 #[cfg(test)]

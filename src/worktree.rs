@@ -32,6 +32,8 @@ pub struct WorkingStatus {
     pub operation: Option<Operation>,
     /// `merge.guitool` or `merge.tool` from git's config, read when there are conflicts.
     pub merge_tool: Option<String>,
+    /// The diff tool from git's config, for "Open in" a file's menu.
+    pub diff_tool: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -188,6 +190,7 @@ pub fn status(repo: &Path) -> Result<WorkingStatus> {
     let mut status = parse_status(&out);
     if let Ok(handle) = gix::open(repo) {
         status.operation = conflicts::in_progress(&handle);
+        status.diff_tool = crate::difftool::tool(&handle);
         if status.conflicted().next().is_some() {
             status.merge_tool = conflicts::merge_tool(&handle);
         }

@@ -70,6 +70,12 @@ as they do on the command line.
 - **Ignore**: right-click a file or folder that is not tracked, in
   Changes, and pick "Ignore" (just that path) or "Ignore all *.log files"
   (by its extension); the line goes into the repository's `.gitignore`.
+- **Diff tool**: with a diff tool in your git config (`diff.guitool`,
+  `diff.tool`, or else the merge tool), a file's menu has "Open in <tool>"
+  (View → Open in Diff Tool, ⇧⌘D / Ctrl+Shift+D): `git difftool` on the
+  file in Changes (unstaged against staged, or staged against the last
+  commit; not a new file), or in a commit's files against its parent (or
+  in a comparison, between the two). DoGit goes on while it is open.
 - **Patches**: right-click a commit and pick "Copy as patch", "Save as
   patch…" (a `.patch` file, as `git format-patch` writes it) or "Save as
   patches up to the current commit…" (a file each, into a folder; merges
@@ -299,6 +305,7 @@ Control key.
 | Choose where to push | ⌥⌘P | Ctrl+Alt+P |
 | Remotes: add, rename, remove, change their URLs | ⇧⌘R | Ctrl+Shift+R |
 | Apply a patch file | ⇧⌘I | Ctrl+Shift+I |
+| Open the selected file's changes in the diff tool | ⇧⌘D | Ctrl+Shift+D |
 | Stage or unstage the selected file, folder or lines | Space | Space |
 | Stage all / Unstage all | ⇧⌘S / ⇧⌘U | Ctrl+Shift+S / U |
 | Discard the changes of the selected file, folder or lines | Delete (⌦), ⌘⌫ | Delete, Ctrl+Backspace |
