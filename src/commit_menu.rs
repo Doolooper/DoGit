@@ -1,12 +1,13 @@
 //! The right-click menu of a commit in the history, the dialogs it opens (a
 //! name for a branch or tag, a yes before a checkout or reset), and the git
-//! command that follows. What each does is in `commit_ops.rs`.
+//! command that follows. What each does is in `commit_ops.rs`; patches are
+//! in `patches.rs`.
 
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use gix::ObjectId;
-use gpui::{ClickEvent, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable, MouseDownEvent, MouseMoveEvent, Pixels, Point, Task, Window, div, prelude::*};
+use gpui::{ClickEvent, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable, MouseDownEvent, MouseMoveEvent, PathPromptOptions, Pixels, Point, Task, Window, div, prelude::*};
 
 use crate::changes::Changes;
 use crate::commit_ops::{self, CommitOp, ResetMode, check_name};
@@ -15,6 +16,7 @@ use crate::field::{Changed, Field};
 use crate::git::{self, RepoData};
 use crate::keys::{Cancel, Confirm, Down, NextList, Up};
 use crate::parts;
+use crate::patches;
 use crate::theme::{Theme, color};
 
 pub enum CommitEvent {
@@ -32,6 +34,9 @@ pub enum CommitEvent {
 enum Act {
     CopyHash,
     CopyMessage,
+    CopyPatch,
+    SavePatch,
+    SavePatches,
     Checkout,
     NewBranch,
     NewTag,
@@ -48,13 +53,17 @@ enum Act {
 
 impl Act {
     /// With `None` where a line goes between.
-    const MENU: [Option<Act>; 20] = [
+    const MENU: [Option<Act>; 24] = [
         Some(Act::CopyHash),
         Some(Act::CopyMessage),
+        Some(Act::CopyPatch),
         None,
         Some(Act::CompareHead),
         Some(Act::Choose),
         Some(Act::CompareChosen),
+        None,
+        Some(Act::SavePatch),
+        Some(Act::SavePatches),
         None,
         Some(Act::Checkout),
         Some(Act::NewBranch),
@@ -75,6 +84,9 @@ impl Act {
         match self {
             Act::CopyHash => "Copy hash",
             Act::CopyMessage => "Copy message",
+            Act::CopyPatch => "Copy as patch",
+            Act::SavePatch => "Save as patch…",
+            Act::SavePatches => "Save as patches up to the current commit…",
             Act::Checkout => "Check out…",
             Act::NewBranch => "New branch here…",
             Act::NewTag => "New tag here…",
@@ -95,6 +107,9 @@ impl Act {
     fn hint(self) -> &'static str {
         match self {
             Act::CopyHash | Act::CopyMessage | Act::NewBranch | Act::NewTag => "",
+            Act::CopyPatch => "Its message and diff, as git format-patch writes them",
+            Act::SavePatch => "A .patch file (git format-patch)",
+            Act::SavePatches => "A .patch file each, into a folder; merges are left out",
             Act::Checkout => "Leaves the branch",
             Act::CherryPick => "Apply it on the current branch",
             Act::Revert => "A new commit that undoes it",
@@ -111,11 +126,15 @@ impl Act {
     }
 
     /// `is_head`: the commit is HEAD, so there is nothing to check out,
-    /// cherry-pick or reset to. `free`: no git command is running.
-    /// `chosen`: another commit was chosen for comparing.
-    fn can(self, is_head: bool, free: bool, chosen: bool) -> bool {
+    /// cherry-pick or reset to. `merge`: it has several parents, and so no
+    /// patch. `free`: no git command is running. `chosen`: another commit
+    /// was chosen for comparing.
+    fn can(self, is_head: bool, merge: bool, free: bool, chosen: bool) -> bool {
         match self {
             Act::CopyHash | Act::CopyMessage | Act::Choose => true,
+            Act::CopyPatch => !merge,
+            Act::SavePatch => free && !merge,
+            Act::SavePatches => free && !merge && !is_head,
             Act::CompareHead => !is_head,
             Act::CompareChosen => chosen,
             Act::NewBranch | Act::NewTag | Act::Revert => free,
@@ -146,6 +165,10 @@ impl Target {
     fn is_head(&self) -> bool {
         self.repo.head_id == Some(self.id())
     }
+
+    fn is_merge(&self) -> bool {
+        self.repo.commits[self.commit].parents.len() > 1
+    }
 }
 
 enum Open {
@@ -173,6 +196,8 @@ pub struct CommitMenu {
     job: Task<()>,
     /// The commit chosen to compare another with.
     chosen: Option<ObjectId>,
+    /// Waits for a file to save a patch in, or for git to make one.
+    patch_job: Task<()>,
 }
 
 impl EventEmitter<CommitEvent> for CommitMenu {}
@@ -183,7 +208,7 @@ impl CommitMenu {
         // Whether the name will do is said as it is typed.
         cx.subscribe(&name, |_, _, _: &Changed, cx| cx.notify()).detach();
         let message = cx.new(|cx| Field::new("Message (optional): makes it an annotated tag", false, cx));
-        Self { focus: cx.focus_handle(), open: None, name, message, running: None, result: None, job: Task::ready(()), chosen: None }
+        Self { focus: cx.focus_handle(), open: None, name, message, running: None, result: None, job: Task::ready(()), chosen: None, patch_job: Task::ready(()) }
     }
 
     pub fn is_open(&self) -> bool {
@@ -252,9 +277,9 @@ impl CommitMenu {
 
     fn step(&mut self, by: isize, cx: &mut Context<Self>) {
         let Some((target, _)) = &self.open else { return };
-        let (is_head, free, chosen) = (target.is_head(), self.is_free(target, cx), self.has_chosen(target));
+        let (is_head, merge, free, chosen) = (target.is_head(), target.is_merge(), self.is_free(target, cx), self.has_chosen(target));
         match &mut self.open {
-            Some((_, Open::Menu { at, .. })) => *at = step_menu(*at, by, is_head, free, chosen),
+            Some((_, Open::Menu { at, .. })) => *at = step_menu(*at, by, is_head, merge, free, chosen),
             Some((_, Open::Name { tag: false, checkout })) => *checkout = by < 0,
             _ => {}
         }
@@ -267,7 +292,7 @@ impl CommitMenu {
         let target = target.clone();
         match open {
             Open::Menu { at, .. } => {
-                if let Some(act) = Act::MENU[*at].filter(|act| act.can(target.is_head(), free, chosen)) {
+                if let Some(act) = Act::MENU[*at].filter(|act| act.can(target.is_head(), target.is_merge(), free, chosen)) {
                     self.pick(act, target, window, cx);
                 }
             }
@@ -305,6 +330,7 @@ impl CommitMenu {
                 }
                 return self.close(cx);
             }
+            Act::CopyPatch | Act::SavePatch | Act::SavePatches => return self.patch(act, target, cx),
             Act::NewBranch | Act::NewTag => {
                 self.open = Some((target, Open::Name { tag: act == Act::NewTag, checkout: true }));
                 self.message.update(cx, |message, cx| message.clear(cx));
@@ -352,6 +378,68 @@ impl CommitMenu {
         }
     }
 
+    /// Copy the commit's patch, or save it, or those of the commits from it
+    /// up to HEAD, in a file or folder asked for.
+    fn patch(&mut self, act: Act, target: Target, cx: &mut Context<Self>) {
+        self.close(cx);
+        let (repo, id, short) = (target.repo.path.clone(), target.id().to_string(), target.short());
+        let root = target.repo.commits[target.commit].parents.is_empty();
+        let summary = target.repo.commits[target.commit].summary.clone();
+        let asked = match act {
+            Act::SavePatch => Some(cx.prompt_for_new_path(&repo, Some(&patches::file_name(1, &summary)))),
+            _ => None,
+        };
+        let folder = (act == Act::SavePatches).then(|| cx.prompt_for_paths(PathPromptOptions { files: false, directories: true, multiple: false, prompt: Some("Save here".into()) }));
+        self.patch_job = cx.spawn(async move |this, cx| {
+            // Where it goes, when asked: nothing is done when the dialog is cancelled.
+            let place = match (asked, folder) {
+                (Some(asked), _) => match asked.await {
+                    Ok(Ok(Some(file))) => Some(file),
+                    _ => return,
+                },
+                (_, Some(folder)) => match folder.await {
+                    Ok(Ok(Some(mut folders))) if !folders.is_empty() => Some(folders.remove(0)),
+                    _ => return,
+                },
+                _ => None,
+            };
+            let started = this.update(cx, |this, cx| {
+                if this.running.is_some() {
+                    return false;
+                }
+                this.running = Some(format!("Making the patch of {short}…"));
+                this.result = None;
+                cx.notify();
+                true
+            });
+            if !started.unwrap_or(false) {
+                return;
+            }
+            let job = cx.background_spawn(async move {
+                match (act, place) {
+                    (Act::SavePatch, Some(file)) => patches::save(&repo, &id, &file).map(|()| (format!("Saved {}", file.display()), None)),
+                    (Act::SavePatches, Some(folder)) => patches::save_up_to_head(&repo, &id, root, &folder).map(|n| (format!("Saved {n} patch{} in {}", if n == 1 { "" } else { "es" }, folder.display()), None)),
+                    _ => patches::commit_text(&repo, &id).map(|text| (format!("Copied the patch of {short}"), Some(text))),
+                }
+            });
+            let result = job.await;
+            this.update(cx, |this, cx| {
+                this.running = None;
+                this.result = Some(match result {
+                    Ok((done, copied)) => {
+                        if let Some(text) = copied {
+                            cx.write_to_clipboard(ClipboardItem::new_string(text));
+                        }
+                        Ok(done)
+                    }
+                    Err(error) => Err((act.label().trim_end_matches('…').into(), parts::git_said(&format!("{error:#}")))),
+                });
+                cx.notify();
+            })
+            .ok();
+        });
+    }
+
     fn run(&mut self, op: CommitOp, target: Target, cx: &mut Context<Self>) {
         self.close(cx);
         let changes = target.changes.clone();
@@ -387,10 +475,10 @@ impl CommitMenu {
     }
 
     fn menu(&self, target: &Target, at: usize, theme: &'static Theme, cx: &mut Context<Self>) -> gpui::Div {
-        let (is_head, free, chosen) = (target.is_head(), self.is_free(target, cx), self.has_chosen(target));
+        let (is_head, merge, free, chosen) = (target.is_head(), target.is_merge(), self.is_free(target, cx), self.has_chosen(target));
         let rows = Act::MENU.iter().enumerate().map(|(i, act)| {
             let Some(act) = act else { return parts::menu_line(theme).into_any_element() };
-            let can = act.can(is_head, free, chosen);
+            let can = act.can(is_head, merge, free, chosen);
             parts::menu_item(i, act.label(), act.hint(), i == at, can, theme)
                 .debug_selector(|| format!("commit-{}", act.label()))
                 .when(can, |row| {
@@ -482,10 +570,10 @@ fn title(op: &CommitOp) -> &'static str {
 }
 
 /// The next place in the menu up or down that can be picked, or `at`.
-fn step_menu(at: usize, by: isize, is_head: bool, free: bool, chosen: bool) -> usize {
+fn step_menu(at: usize, by: isize, is_head: bool, merge: bool, free: bool, chosen: bool) -> usize {
     let mut next = at;
     while let Some(to) = next.checked_add_signed(by.signum()).filter(|&to| by != 0 && to < Act::MENU.len()) {
-        if Act::MENU[to].is_some_and(|act| act.can(is_head, free, chosen)) {
+        if Act::MENU[to].is_some_and(|act| act.can(is_head, merge, free, chosen)) {
             return to;
         }
         next = to;
@@ -538,11 +626,11 @@ mod tests {
             let mut at = 0;
             let mut seen = vec![Act::MENU[0].unwrap()];
             loop {
-                let next = step_menu(at, 1, is_head, free, chosen);
+                let next = step_menu(at, 1, is_head, false, free, chosen);
                 if next == at {
                     // And all the way back up.
                     for _ in 0..seen.len() {
-                        at = step_menu(at, -1, is_head, free, chosen);
+                        at = step_menu(at, -1, is_head, false, free, chosen);
                     }
                     assert_eq!(at, 0);
                     return seen;
@@ -551,8 +639,8 @@ mod tests {
                 at = next;
             }
         };
-        assert_eq!(down(false, true, true).len(), 16);
-        assert_eq!(down(true, true, false), [Act::CopyHash, Act::CopyMessage, Act::Choose, Act::NewBranch, Act::NewTag, Act::Revert]);
-        assert_eq!(down(false, false, false), [Act::CopyHash, Act::CopyMessage, Act::CompareHead, Act::Choose]);
+        assert_eq!(down(false, true, true).len(), 19);
+        assert_eq!(down(true, true, false), [Act::CopyHash, Act::CopyMessage, Act::CopyPatch, Act::Choose, Act::SavePatch, Act::NewBranch, Act::NewTag, Act::Revert]);
+        assert_eq!(down(false, false, false), [Act::CopyHash, Act::CopyMessage, Act::CopyPatch, Act::CompareHead, Act::Choose]);
     }
 }

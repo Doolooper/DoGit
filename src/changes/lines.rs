@@ -1,15 +1,16 @@
 //! Picking lines of the diff in the Changes mode, with the mouse or the keys,
-//! to stage, unstage or discard only those. What is picked and the git work
-//! are in `partial.rs`.
+//! to stage, unstage, discard or copy as a patch only those. What is picked
+//! and the git work are in `partial.rs`, the patch in `patches.rs`.
 
 use std::collections::BTreeSet;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use gpui::{App, Context, Div, Hsla, MouseButton, MouseDownEvent, MouseMoveEvent, ScrollStrategy, Window, div, prelude::*};
+use anyhow::{Result, bail};
+use gpui::{App, ClipboardItem, Context, Div, Hsla, MouseButton, MouseDownEvent, MouseMoveEvent, ScrollStrategy, Window, actions, div, prelude::*};
 
 use super::{Changes, Moves, Outcome, Place, Side, resolve};
-use crate::diff::{FileDiff, LineKind};
+use crate::diff::{self, ChangeKind, FileDiff, LineKind};
 use crate::diff_view::{self, Picking};
 use crate::find_bar;
 use crate::discard::Discard;
@@ -18,9 +19,29 @@ use crate::keys::{self, CloseSearch, Collapse, Confirm, DiscardChanges, Down, Ex
 use crate::look::{self, pt};
 use crate::partial::{self, Act, Partial, Pick};
 use crate::parts;
+use crate::patches::{self, Shape};
 use crate::shortcuts::Action;
 use crate::theme::{Theme, color};
-use crate::worktree::StatusEntry;
+use crate::worktree::{self, StatusEntry};
+
+actions!(lines, [CopyPatch]);
+
+/// Ctrl+C copies the picked lines as a patch.
+pub fn bindings(cx: &App) -> Vec<gpui::KeyBinding> {
+    vec![keys::bind("secondary-c", CopyPatch, "Lines", cx)]
+}
+
+/// How the file is changed on that side, for the lines above its patch.
+fn shape(entry: &StatusEntry, side: Side) -> Shape<'_> {
+    let kind = if side == Side::Staged { entry.staged } else { entry.unstaged };
+    match kind {
+        _ if side == Side::Unstaged && entry.untracked => Shape::Added,
+        Some(ChangeKind::Added) => Shape::Added,
+        Some(ChangeKind::Deleted) => Shape::Deleted,
+        Some(ChangeKind::Renamed) if side == Side::Staged => entry.orig_path.as_deref().map_or(Shape::Modified, Shape::Renamed),
+        _ => Shape::Modified,
+    }
+}
 
 /// Says what `act` does, for buttons: "Stage 2 lines".
 fn verb(act: Act) -> &'static str {
@@ -151,6 +172,46 @@ impl Changes {
         }
     }
 
+    /// Copy the changes of the shown file as a patch.
+    pub fn copy_patch(&mut self, cx: &mut Context<Self>) {
+        let (Some(entry), Some((side, _))) = (self.shown_entry().cloned(), self.shown.clone()) else { return };
+        let repo = self.handle.to_thread_local();
+        let made = worktree::sides(&repo, &entry, side == Side::Staged).map(|sides| {
+            let diff = diff::diff_bytes_with(&sides.old, &sides.new, diff::Options::default());
+            patches::whole(&entry.path, shape(&entry, side), &sides.old, &sides.new, &diff)
+        });
+        self.copied(made, entry.path.clone(), cx);
+    }
+
+    /// Copy the picked lines as a patch: one that makes only their changes.
+    fn copy_picked(&mut self, cx: &mut Context<Self>) {
+        let Some(lines) = self.pick.as_ref().map(|pick| pick.lines().clone()) else { return };
+        let Some((diff, entry, side)) = self.split().map(|(diff, entry, side)| (Arc::clone(diff), entry.clone(), side)) else { return };
+        let repo = self.handle.to_thread_local();
+        let made = worktree::sides(&repo, &entry, side == Side::Staged).and_then(|sides| -> Result<Option<String>> {
+            let now = diff::diff_bytes_with(&sides.old, &sides.new, diff.options);
+            let same = |a: &diff::DiffLine, b: &diff::DiffLine| (a.kind, a.old_no, a.new_no, &a.text) == (b.kind, b.old_no, b.new_no, &b.text);
+            if now.lines.len() != diff.lines.len() || !now.lines.iter().zip(&diff.lines).all(|(a, b)| same(a, b)) {
+                bail!("{} has changed since this was shown", entry.path);
+            }
+            Ok(patches::picked(&entry.path, shape(&entry, side), &sides.old, &sides.new, &diff, &lines))
+        });
+        self.copied(made, partial::count(&lines), cx);
+    }
+
+    /// Put a patch made of `what` on the clipboard, and say so.
+    fn copied(&mut self, made: Result<Option<String>>, what: String, cx: &mut Context<Self>) {
+        (self.info, self.error) = match made {
+            Ok(Some(patch)) => {
+                cx.write_to_clipboard(ClipboardItem::new_string(patch));
+                (Some(format!("Copied {what} as a patch")), None)
+            }
+            Ok(None) => (Some(format!("{what}: no lines of text to copy as a patch")), None),
+            Err(error) => (None, Some(format!("{error:#}"))),
+        };
+        cx.notify();
+    }
+
     /// Do `act` to these lines, after a question if it cannot be undone.
     /// `picked`: they are those picked, and the next ones are picked after it.
     fn take_lines(&mut self, act: Act, lines: BTreeSet<usize>, picked: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -222,6 +283,7 @@ impl Changes {
             .on_action(cx.listener(|this, _: &Expand, _, cx| this.narrow(true, cx)))
             .on_action(cx.listener(|this, _: &Collapse, _, cx| this.narrow(false, cx)))
             .on_action(cx.listener(|this, _: &CloseSearch, window, cx| this.leave_lines(window, cx)))
+            .on_action(cx.listener(|this, _: &CopyPatch, _, cx| this.copy_picked(cx)))
             .on_action(cx.listener(|this, action: &ToggleStaged, window, cx| match this.split().map(|(_, _, side)| side) {
                 Some(side) if this.pick.is_some() => this.take_picked(Self::toggles(side), window, cx),
                 _ => this.toggle_staged(action, window, cx),
@@ -267,6 +329,15 @@ impl Changes {
         };
         let toggle = if side == Side::Staged { (Act::Unstage, Action::Unstage) } else { (Act::Stage, Action::Stage) };
         let mut buttons = Vec::new();
+        let copy = if cfg!(target_os = "macos") { "Cmd+C" } else { "Ctrl+C" };
+        let about = if self.pick.is_some() { format!("Copy the picked lines as a patch ({copy})") } else { "Click or drag over changed lines to pick them, then copy them as a patch".into() };
+        buttons.push(
+            parts::button("copy-lines", "", self.pick.is_some(), theme)
+                .icon(icons::COPY)
+                .on_click(cx.listener(|this, _, _, cx| this.copy_picked(cx)))
+                .debug_selector(|| "copy-lines".into())
+                .tooltip(parts::tip(about)),
+        );
         if side == Side::Unstaged {
             buttons.push(button(Act::Discard, "discard-lines", "…", Action::Discard, cx));
         }

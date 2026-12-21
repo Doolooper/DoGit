@@ -287,15 +287,19 @@ pub fn file_diff(repo: &gix::Repository, change: &FileChange, options: Options) 
             describe(change.new_id)
         )));
     }
+    let (old, new) = sides(repo, change)?;
+    Ok(diff_file(&change.path, &old, &new, options))
+}
+
+/// The file's text before and after the change; empty where it is not.
+pub fn sides(repo: &gix::Repository, change: &FileChange) -> Result<(Vec<u8>, Vec<u8>)> {
     let read = |id: Option<ObjectId>| -> Result<Vec<u8>> {
         match id {
             Some(id) => Ok(repo.find_blob(id)?.detach().data),
             None => Ok(Vec::new()),
         }
     };
-    let old = read(change.old_id)?;
-    let new = read(change.new_id)?;
-    Ok(diff_file(&change.path, &old, &new, options))
+    Ok((read(change.old_id)?, read(change.new_id)?))
 }
 
 /// The lines of each of `items`, in their order, counted on all cores by

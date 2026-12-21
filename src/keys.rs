@@ -13,7 +13,7 @@ actions!(
     [
         Open, Reload, Quit, SwitchBranch, ShowHistory, ShowChanges, ShowStashes, Search, Find, CurrentBranch, CloseSearch, NextMatch, PreviousMatch, Up, Down,
         PageUp, PageDown, First, Last, ExtendUp, ExtendDown, NextList, Expand, Collapse, ToggleStaged, StageAll, UnstageAll, DiscardChanges, Commit, Amend, StashChanges, Confirm, Cancel, ShowInHistory,
-        TogglePin, RemoveRepo, NewBranch, RenameBranch, DeleteBranch, Fetch, Pull, Push, PushTo, OpenSettings, ShowShortcuts, ZoomIn, ZoomOut, ZoomReset, IgnoreWhitespace, WholeFile, SideBySide, UndoHistory, ShowRemotes
+        TogglePin, RemoveRepo, NewBranch, RenameBranch, DeleteBranch, Fetch, Pull, Push, PushTo, OpenSettings, ShowShortcuts, ZoomIn, ZoomOut, ZoomReset, IgnoreWhitespace, WholeFile, SideBySide, UndoHistory, ShowRemotes, ApplyPatch
     ]
 );
 
@@ -46,6 +46,7 @@ fn meaning(action: Action) -> (Box<dyn gpui::Action>, &'static str) {
         Action::Push => (Box::new(Push), MAIN),
         Action::PushTo => (Box::new(PushTo), MAIN),
         Action::Remotes => (Box::new(ShowRemotes), MAIN),
+        Action::ApplyPatch => (Box::new(ApplyPatch), MAIN),
         // The lists say which of them the cursor is in. On a conflict it opens the Resolve menu.
         Action::Stage => (Box::new(ToggleStaged), "Unstaged || Conflicts"),
         Action::Unstage => (Box::new(ToggleStaged), "Staged"),
@@ -193,6 +194,7 @@ pub fn apply(entries: &[(String, Vec<String>)], cx: &mut App) -> Vec<String> {
     keys.extend(crate::reflog_view::bindings(cx));
     keys.extend(crate::remotes_view::bindings(cx));
     keys.extend(crate::remote_view::bindings(cx));
+    keys.extend(crate::changes::lines::bindings(cx));
     // In a picker these move in the list, until there is text for them to
     // move in. After the field's own, for the same reason.
     keys.extend([
@@ -230,6 +232,7 @@ fn menus() -> [Menu; 3] {
             MenuItem::action("Remotes…", ShowRemotes),
             MenuItem::separator(),
             MenuItem::action("Stash Changes…", StashChanges),
+            MenuItem::action("Apply Patch…", ApplyPatch),
             MenuItem::action("Undo History…", UndoHistory),
             MenuItem::separator(),
             MenuItem::action("Reload", Reload),

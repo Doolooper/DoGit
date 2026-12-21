@@ -70,6 +70,16 @@ as they do on the command line.
 - **Ignore**: right-click a file or folder that is not tracked, in
   Changes, and pick "Ignore" (just that path) or "Ignore all *.log files"
   (by its extension); the line goes into the repository's `.gitignore`.
+- **Patches**: right-click a commit and pick "Copy as patch", "Save as
+  patch…" (a `.patch` file, as `git format-patch` writes it) or "Save as
+  patches up to the current commit…" (a file each, into a folder; merges
+  are left out). Repository → Apply Patch… (⇧⌘I / Ctrl+Shift+I) applies a
+  patch file: a plain diff changes the working copy (`git apply`), one from
+  `git format-patch` becomes commits (`git am --3way`; on a conflict,
+  Changes shows it, to resolve and Continue). A file's menu has "Copy diff
+  as patch", in Changes and in a commit's files; with lines of a diff
+  picked in Changes, the copy button above it (⌘C / Ctrl+C) copies only
+  those, as a patch that makes only their changes.
 - **Changes**: unstaged and staged files as folder trees, with a line
   between them that can be dragged; stage or unstage
   a file, a folder or everything, or single hunks and lines of the diff;
@@ -279,6 +289,7 @@ Control key.
 | Fetch / Pull / Push | ⇧⌘F / ⇧⌘L / ⇧⌘P | Ctrl+Shift+F / L / P |
 | Choose where to push | ⌥⌘P | Ctrl+Alt+P |
 | Remotes: add, rename, remove, change their URLs | ⇧⌘R | Ctrl+Shift+R |
+| Apply a patch file | ⇧⌘I | Ctrl+Shift+I |
 | Stage or unstage the selected file, folder or lines | Space | Space |
 | Stage all / Unstage all | ⇧⌘S / ⇧⌘U | Ctrl+Shift+S / U |
 | Discard the changes of the selected file, folder or lines | Delete (⌦), ⌘⌫ | Delete, Ctrl+Backspace |

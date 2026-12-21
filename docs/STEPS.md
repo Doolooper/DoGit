@@ -40,6 +40,7 @@ from egui cheap: no Git or layout code had to change for it.
 | `src/worktree.rs` | Working-copy status (porcelain v2 parser), stage/unstage/commit/amend via the `git` CLI, local-change diffs | No |
 | `src/ignore.rs` | The `.gitignore` line for a path or an extension, escaped, and adding it to the repository's `.gitignore` (tested) | No |
 | `src/discard.rs` | Discarding unstaged changes: what is asked first, and the git commands (tested) | No |
+| `src/patches.rs` | Patches: commits saved with `git format-patch`, a patch file applied (`git apply`, or `git am --3way` for one from format-patch), and a file's changes, or picked lines of them, as patch text (tested) | No |
 | `src/partial.rs` | Staging, unstaging and discarding some lines: which are picked in a diff, and the file with only those changed (tested) | No |
 | `src/remote.rs` | Fetch/pull/push/publish via the `git` CLI with streamed progress lines and cancellation; force push with lease and what is asked before it (tested) | No |
 | `src/push_to.rs` | Pushing to a chosen remote and branch: what there is to choose, where it starts, the git arguments (tested) | No |
@@ -79,7 +80,7 @@ from egui cheap: no Git or layout code had to change for it.
 | `src/main.rs` | The repository argument and `--hidden`; handing off to a running copy; the window, its icon and the tray | Yes |
 | `src/view.rs` | The window: toolbar, History mode, search, background jobs; the tests of the window | Yes |
 | `src/changes.rs` | The Changes mode: file lists, commit box, local diff | Yes |
-| `src/changes/lines.rs` | Picking hunks and lines of its diff, with the mouse or the keys | Yes |
+| `src/changes/lines.rs` | Picking hunks and lines of its diff, with the mouse or the keys, and copying them as a patch | Yes |
 | `src/changes/blame.rs` | The blame of the working copy in place of the diff, and the Diff \| Blame switch | Yes |
 | `src/changes/resolve.rs` | Its conflicts box, Resolve menu, and the questions before aborting, discarding and stashing | Yes |
 | `src/stashes.rs` | The Stashes mode and its dialogs | Yes |
@@ -102,7 +103,7 @@ from egui cheap: no Git or layout code had to change for it.
 | `src/remote_view.rs` | Fetch, pull and push in the toolbar: progress, Cancel, last result; the question before a force push | Yes |
 | `src/remote_view/choose.rs` | The dialog that asks where to push | Yes |
 | `src/commit_menu.rs` | The right-click menu of a commit and its dialogs | Yes |
-| `src/file_menu.rs` | The right-click menu of a file or folder: history, blame, copy path, ignore, discard | Yes |
+| `src/file_menu.rs` | The right-click menu of a file or folder: history, blame, copy path or diff as patch, ignore, discard | Yes |
 | `src/settings.rs` | The config: applying it, and the settings menu | Yes |
 | `src/shortcut_list.rs` | The Keyboard shortcuts window | Yes |
 | `src/closing.rs` | What closing the window does: the question, hiding and showing; icons as pixels | Yes |
@@ -2320,6 +2321,38 @@ UI work (steps 23–25) is closed for now.
       default kept, a default made with the button and with Ctrl+Enter,
       and Fetch running it.
     - Binary on Windows 10,347,008 → 10,371,584 bytes (+24,576); tests 373.
+      Tried by hand on Windows.
+65. ✅ **Patches: save, apply and copy** (from the list after step 64).
+    - A commit's menu: "Copy as patch" (`git format-patch -1 --stdout`),
+      "Save as patch…" (the system's save dialog, named as git names it,
+      `0001-<subject>.patch`) and "Save as patches up to the current
+      commit…" (a folder; `format-patch <commit>^..HEAD`, or `--root`; a
+      commit not in HEAD's history is refused). Not on a merge, which has
+      no patch; the range not on the current commit, where it is the same
+      as one. What was done shows in the toolbar's status, as for the
+      menu's other commands.
+    - Repository → Apply Patch… (Cmd+Shift+I, `apply_patch`): a file from
+      `format-patch` (a mail with a commit id and a subject) goes through
+      `git am --3way` and becomes commits; anything else through `git
+      apply`, to the working copy, all or nothing. A conflict in `git am`
+      leaves it in progress, which Changes already showed (Applying
+      patches: Continue, Skip, Abort). The result shows in Changes.
+    - "Copy diff as patch" in a file's menu, in Changes (that side's
+      changes) and in a commit's files; not for folders, submodules or
+      conflicts. With lines picked in Changes, a copy button (a new icon,
+      `copy.svg`) and Ctrl+C copy only those: the patch keeps the lines not
+      picked as they were (a removed line becomes context, an added one is
+      left out) and counts each hunk again. It is made from the text the
+      diff was made from, so line endings and a missing last line break
+      stay; a file changed since it was shown is refused.
+    - Tests: names as git gives them; picked lines and whole files make
+      patches that `git apply` takes (a missing last line break, a new
+      file); commits saved one, by range and from the root, and applied
+      again as a commit or as a plain diff. In the window: copy, save
+      (cancelled and not), save the range, apply with Cmd+Shift+I; a file's
+      diff and picked lines copied, with the button and with Ctrl+C, then
+      staged with `git apply --cached`.
+    - Binary on Windows 10,371,584 → 10,407,424 bytes (+35,840); tests 379.
       Tried by hand on Windows.
 
 Check timings on any repo with (`DOGIT_TEST_FILE` adds one file's

@@ -50,6 +50,7 @@ mod look;
 mod nav;
 mod palette;
 mod partial;
+mod patches;
 mod pickaxe;
 mod parts;
 mod picker;

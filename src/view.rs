@@ -12,8 +12,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use gix::ObjectId;
 use gpui::{
-    AnyWindowHandle, App, ClickEvent, Context, DragMoveEvent, Entity, FocusHandle, Focusable, MouseButton, MouseDownEvent, Pixels, Point, ScrollHandle, ScrollStrategy,
-    SharedString, Task, UniformListScrollHandle, Window, anchored, deferred, div, prelude::*, px, relative, uniform_list,
+    AnyWindowHandle, App, ClickEvent, ClipboardItem, Context, DragMoveEvent, Entity, FocusHandle, Focusable, MouseButton, MouseDownEvent, Pixels, Point, ScrollHandle, ScrollStrategy,
+    PathPromptOptions, SharedString, Task, UniformListScrollHandle, Window, anchored, deferred, div, prelude::*, px, relative, uniform_list,
 };
 
 use crate::badges::{BadgeRules, RowBadges};
@@ -40,6 +40,7 @@ use crate::keys::{self, *};
 use crate::look::{self, pt};
 use crate::nav::{self, TreeCursor};
 use crate::parts::{self, EdgeAt};
+use crate::patches;
 use crate::remote_view::{FetchEvent, Remote, Synced};
 use crate::repos;
 use crate::repo_picker::{RepoEvent, RepoPicker, Source};
@@ -397,6 +398,8 @@ impl DoGit {
             MenuEvent::Blame => this.show_blame(true, cx),
             MenuEvent::Discard => this.with_changes(cx, |changes, cx| changes.discard(window, cx)),
             MenuEvent::Ignore(pattern) => this.with_changes(cx, |changes, cx| changes.ignore(pattern.clone(), cx)),
+            MenuEvent::CopyPatch if this.mode == Mode::Changes => this.with_changes(cx, |changes, cx| changes.copy_patch(cx)),
+            MenuEvent::CopyPatch => this.copy_file_patch(cx),
             MenuEvent::History(path, folder) => {
                 // From the commit it was asked in, or from HEAD in Changes.
                 let from = if this.mode == Mode::History { this.selected_id() } else { None };
@@ -1216,6 +1219,26 @@ impl DoGit {
         self.remotes.update(cx, |remotes, cx| remotes.open(path, window, cx));
     }
 
+    /// Ask for a patch file, then apply it in the working copy.
+    fn apply_patch(&mut self, _: &ApplyPatch, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(changes) = self.changes.clone() else { return };
+        self.close_open(cx);
+        self.close_pickers(cx);
+        let options = PathPromptOptions { files: true, directories: false, multiple: false, prompt: Some("Apply".into()) };
+        let paths = cx.prompt_for_paths(options);
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(paths))) = paths.await else { return };
+            let Some(file) = paths.into_iter().next() else { return };
+            this.update_in(cx, |this, window, cx| {
+                // Its result shows in Changes.
+                this.show_mode(Mode::Changes, window, cx);
+                changes.update(cx, |changes, cx| changes.apply_patch(file, cx));
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     fn open_reflog(&mut self, _: &UndoHistory, window: &mut Window, cx: &mut Context<Self>) {
         let State::Ready(loaded) = &self.state else { return };
         let repo = Arc::clone(&loaded.repo);
@@ -1423,6 +1446,16 @@ impl DoGit {
             self.read_blame(BLAME_DELAY, cx);
         }
         cx.notify();
+    }
+
+    /// Copy the changes of the selected commit's open file as a patch.
+    fn copy_file_patch(&mut self, cx: &mut Context<Self>) {
+        let State::Ready(loaded) = &self.state else { return };
+        let Some(change) = self.selected.as_ref().and_then(Selected::change) else { return };
+        let repo = loaded.repo.handle.to_thread_local();
+        if let Ok(Some(patch)) = diff::sides(&repo, change).map(|(old, new)| patches::of_change(change, &old, &new)) {
+            cx.write_to_clipboard(ClipboardItem::new_string(patch));
+        }
     }
 
     /// Read the diff of `change`, a file of the selected commit.
@@ -2399,9 +2432,10 @@ impl DoGit {
         let menu = match &target {
             TreeCursor::File(index) => {
                 let file = &files.all()[*index];
-                (Some(*index), Target { path: file.path.clone(), folder: false, history: Some(file.path.clone()), blame: can_blame(file), discard: None, ignore: false })
+                let patch = !file.is_submodule;
+                (Some(*index), Target { path: file.path.clone(), folder: false, history: Some(file.path.clone()), blame: can_blame(file), discard: None, ignore: false, patch })
             }
-            TreeCursor::Folder(key) => (None, Target { path: key.clone(), folder: true, history: Some(key.clone()), blame: false, discard: None, ignore: false }),
+            TreeCursor::Folder(key) => (None, Target { path: key.clone(), folder: true, history: Some(key.clone()), blame: false, discard: None, ignore: false, patch: false }),
         };
         let el = el.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| match &target {
             TreeCursor::Folder(key) => this.move_in_files(cx, |files, _| {
@@ -2657,6 +2691,7 @@ impl Render for DoGit {
             .on_action(cx.listener(|this, _: &SideBySide, _, cx| this.toggle_side_by_side(cx)))
             .on_action(cx.listener(Self::open_reflog))
             .on_action(cx.listener(Self::open_remotes))
+            .on_action(cx.listener(Self::apply_patch))
             .on_action(cx.listener(Self::close_search))
             .on_action(cx.listener(|this, _: &SwitchBranch, window, cx| this.open_branches(None, window, cx)))
             .on_action(cx.listener(|this, _: &ShowHistory, window, cx| this.show_mode(Mode::History, window, cx)))
@@ -3254,7 +3289,7 @@ mod tests {
         changes.update(cx, |changes, cx| changes.step(-1, cx));
         press_on("Unstaged-0", MouseButton::Right, cx);
         let menu = view.read_with(cx, |view, _| view.file_menu.clone());
-        assert_eq!(menu.read_with(cx, |menu, _| menu.shown()), ["Show file history", "Blame", "Copy path", "Discard changes…"]);
+        assert_eq!(menu.read_with(cx, |menu, _| menu.shown()), ["Show file history", "Blame", "Copy path", "Copy diff as patch", "Discard changes…"]);
         keys(cx, "down enter");
         cx.run_until_parked();
         assert_eq!(blamed(cx), "first:one -:TWO -:three");
@@ -3517,6 +3552,40 @@ mod tests {
         keys(cx, "end");
         assert_eq!(changes.read_with(cx, |c, _| c.cursor_name()), "two.txt");
         assert_eq!(changes.read_with(cx, |c, _| c.error().map(String::from)), None);
+    }
+
+    #[gpui::test]
+    fn changes_are_copied_as_patches_whole_or_by_lines(cx: &mut TestAppContext) {
+        let (_tmp, repo) = two_hunks();
+        let (view, changes, cx) = &mut open_changes(&repo, cx);
+        let info = |cx: &mut VisualTestContext| changes.read_with(cx, |c, _| c.info().map(String::from));
+        // Applied to what is staged, a copied patch stages what it has.
+        let stage = |cx: &mut VisualTestContext| {
+            std::fs::write(repo.join(".git/copied.diff"), clipboard(cx)).unwrap();
+            git(&repo, &["apply", "--cached", ".git/copied.diff"]);
+            let staged = staged_lines(&repo);
+            git(&repo, &["reset", "-q"]);
+            staged
+        };
+        // The whole file, from its menu.
+        press_on("Unstaged-0", MouseButton::Right, cx);
+        let menu = view.read_with(cx, |view, _| view.file_menu.clone());
+        assert_eq!(menu.read_with(cx, |menu, _| menu.shown())[3], "Copy diff as patch");
+        keys(cx, "down down down enter");
+        assert_eq!(info(cx).as_deref(), Some("Copied one.txt as a patch"));
+        assert_eq!(stage(cx), "-a -b +A +B -y -z +Y +Z");
+        changed(view, HISTORY, cx);
+        // Picked lines, with the button and with the keys.
+        press_on("copy-lines", MouseButton::Left, cx);
+        assert_eq!(info(cx).as_deref(), Some("Copied one.txt as a patch"), "nothing is picked yet");
+        press_on("line-1", MouseButton::Left, cx);
+        press_on("copy-lines", MouseButton::Left, cx);
+        assert_eq!(info(cx).as_deref(), Some("Copied 1 line as a patch"));
+        assert_eq!(stage(cx), "-a");
+        keys(cx, "down");
+        let picked = changes.read_with(cx, |c, _| c.picked());
+        keys(cx, &cmd("c"));
+        assert_eq!(stage(cx).split(' ').count(), picked.split(' ').count());
     }
 
     #[gpui::test]
@@ -4013,8 +4082,8 @@ mod tests {
         assert_eq!(info(cx).as_deref(), Some("Added /logs/ to .gitignore"));
         // A file, by its extension.
         press_on("Unstaged-2", MouseButton::Right, cx);
-        assert_eq!(menu.read_with(cx, |menu, _| menu.shown()), ["Blame", "Copy path", "Ignore", "Ignore all *.log files", "Discard changes…"]);
-        keys(cx, "down down down enter");
+        assert_eq!(menu.read_with(cx, |menu, _| menu.shown()), ["Blame", "Copy path", "Copy diff as patch", "Ignore", "Ignore all *.log files", "Discard changes…"]);
+        keys(cx, "down down down down enter");
         cx.run_until_parked();
         assert_eq!(lists(changes, cx)[1], ".gitignore keep.txt");
         assert_eq!(std::fs::read_to_string(repo.join(".gitignore")).unwrap(), "/logs/\n*.log\n");
@@ -5389,7 +5458,7 @@ mod tests {
         assert_eq!((selected_message(view, cx), shown_file(view, cx)), ("edit".into(), "a-other.txt".into()));
         press_on("file-1", MouseButton::Right, cx);
         let menu = view.read_with(cx, |view, _| view.file_menu.clone());
-        assert_eq!(menu.read_with(cx, |menu, _| menu.shown()), ["Show file history", "Blame", "Copy path"]);
+        assert_eq!(menu.read_with(cx, |menu, _| menu.shown()), ["Show file history", "Blame", "Copy path", "Copy diff as patch"]);
         keys(cx, "enter");
         assert!(!menu.read_with(cx, |menu, _| menu.is_open()));
         assert_eq!(rows(view, cx), 3);
@@ -5423,11 +5492,11 @@ mod tests {
         // A file that was never committed has no history to show, only a blame.
         let menu = view.read_with(cx, |view, _| view.file_menu.clone());
         press_on("Unstaged-1", MouseButton::Right, cx);
-        assert_eq!(menu.read_with(cx, |menu, _| menu.shown()), ["Blame", "Copy path", "Ignore", "Ignore all *.txt files", "Discard changes…"]);
+        assert_eq!(menu.read_with(cx, |menu, _| menu.shown()), ["Blame", "Copy path", "Copy diff as patch", "Ignore", "Ignore all *.txt files", "Discard changes…"]);
         keys(cx, "down enter");
         assert_eq!(cx.read_from_clipboard().and_then(|item| item.text()).as_deref(), Some("untracked.txt"));
         press_on("Unstaged-0", MouseButton::Right, cx);
-        assert_eq!(menu.read_with(cx, |menu, _| menu.shown()), ["Show file history", "Blame", "Copy path", "Discard changes…"]);
+        assert_eq!(menu.read_with(cx, |menu, _| menu.shown()), ["Show file history", "Blame", "Copy path", "Copy diff as patch", "Discard changes…"]);
         keys(cx, "enter");
         assert_eq!(view.read_with(cx, |view, _| view.mode), Mode::History);
         assert_eq!((rows(view, cx), selected_message(view, cx)), (3, "edit".into()));
@@ -5522,7 +5591,7 @@ mod tests {
         keys(cx, "home");
         let menu = view.read_with(cx, |view, _| view.file_menu.clone());
         press_on("file-0", MouseButton::Right, cx);
-        assert_eq!(menu.read_with(cx, |menu, _| menu.shown()), ["Show file history", "Copy path"]);
+        assert_eq!(menu.read_with(cx, |menu, _| menu.shown()), ["Show file history", "Copy path", "Copy diff as patch"]);
         keys(cx, "enter");
         assert_eq!(rows(view, cx), 4);
         view.update(cx, |view, cx| view.show_blame(true, cx));
@@ -5918,7 +5987,7 @@ mod tests {
         choose(view, "fourth", "Copy message", cx);
         press_on("commit-Check out…", MouseButton::Left, cx);
         assert_eq!(menu_at(view, cx), Some("Copy message"));
-        keys(cx, "down");
+        keys(cx, "down down");
         assert_eq!(menu_at(view, cx), Some("Choose for comparing"));
         // The window's shortcuts wait, and the list has the keyboard again after Esc.
         keys(cx, &cmd("2"));
@@ -5926,6 +5995,62 @@ mod tests {
         keys(cx, "escape down");
         assert_eq!(menu_at(view, cx), None);
         assert_ne!(selected_message(view, cx), "fourth");
+    }
+
+    #[gpui::test]
+    fn commits_are_copied_and_saved_as_patches_and_applied_again(cx: &mut TestAppContext) {
+        let (_tmp, repo) = temp_repo();
+        for (message, text) in [("first", "1\n"), ("second", "1\n2\n"), ("third", "1\n2\n3\n")] {
+            std::fs::write(repo.join("a.txt"), text).unwrap();
+            git(&repo, &["add", "a.txt"]);
+            git(&repo, &["commit", "-q", "-m", message]);
+        }
+        let out = crate::worktree::tests_support::temp_dir();
+        let out = out.0.clone();
+        let (view, cx) = &mut open(&repo, cx);
+        let short = git(&repo, &["rev-parse", "--short=8", "HEAD~1"]).trim().to_string();
+
+        choose(view, "second", "Copy as patch", cx);
+        keys(cx, "enter");
+        cx.run_until_parked();
+        assert!(clipboard(cx).contains("Subject: [PATCH] second"));
+        assert_eq!(commit_status(view, cx), Some(format!("✓ Copied the patch of {short}")));
+
+        // One file, named as the dialog says; cancelling it does nothing.
+        choose(view, "second", "Save as patch…", cx);
+        keys(cx, "enter");
+        cx.simulate_new_path_selection(|_| None);
+        cx.run_until_parked();
+        assert_eq!(commit_status(view, cx), Some(format!("✓ Copied the patch of {short}")));
+        let one = out.join("one.patch");
+        choose(view, "second", "Save as patch…", cx);
+        keys(cx, "enter");
+        cx.simulate_new_path_selection(|_| Some(one.clone()));
+        cx.run_until_parked();
+        assert_eq!(patches::commits_in(&std::fs::read(&one).unwrap()), 1);
+        // From it up to the current commit, into a folder; not offered at the current one.
+        choose(view, "second", "Save as patches up to the current commit…", cx);
+        keys(cx, "enter");
+        cx.simulate_path_prompt_response(|_| Some(vec![out.join("all")]));
+        cx.run_until_parked();
+        assert_eq!(commit_status(view, cx), Some(format!("✓ Saved 2 patches in {}", out.join("all").display())));
+        assert_eq!(std::fs::read_dir(out.join("all")).unwrap().count(), 2);
+        choose(view, "third", "Save as patch…", cx);
+        keys(cx, "down");
+        assert_ne!(menu_at(view, cx), Some("Save as patches up to the current commit…"));
+        keys(cx, "escape");
+
+        // Applied again: it becomes the commit it was.
+        git(&repo, &["reset", "-q", "--hard", "HEAD~2"]);
+        changed(view, HISTORY, cx);
+        keys(cx, &cmd("shift-i"));
+        cx.simulate_path_prompt_response(|_| Some(vec![one.clone()]));
+        cx.run_until_parked();
+        changed(view, HISTORY, cx);
+        assert_eq!(git(&repo, &["log", "-1", "--format=%s"]).trim(), "second");
+        assert_eq!(view.read_with(cx, |view, _| view.mode), Mode::Changes);
+        let changes = view.read_with(cx, |view, _| view.changes.clone().unwrap());
+        assert_eq!(changes.read_with(cx, |c, _| c.info().map(String::from)).as_deref(), Some("Applied one.patch: 1 commit"));
     }
 
     #[gpui::test]
@@ -7268,7 +7393,7 @@ mod tests {
             shoot(&mut cx, "reset");
             press(&mut cx, "escape");
             let file = cx.update(|cx| view.read(cx).selected.as_ref().and_then(|s| s.change()).unwrap().path.clone());
-            let target = Target { path: file.clone(), folder: false, history: Some(file.clone()), blame: true, discard: None, ignore: false };
+            let target = Target { path: file.clone(), folder: false, history: Some(file.clone()), blame: true, discard: None, ignore: false, patch: true };
             cx.update_window(window, |_, window, cx| view.update(cx, |view, cx| view.show_history_of(file, false, None, window, cx))).unwrap();
             cx.run_until_parked();
             cx.update(|cx| view.update(cx, |view, cx| view.show_blame(true, cx)));

@@ -1,6 +1,6 @@
 //! The right-click menu of a file or folder, in a commit's files and in
-//! Changes: its history, its blame, copying its path, ignoring it when it
-//! is not tracked, and discarding its changes.
+//! Changes: its history, its blame, copying its path or its changes as a
+//! patch, ignoring it when it is not tracked, and discarding its changes.
 
 use gpui::{ClickEvent, ClipboardItem, Context, EventEmitter, FocusHandle, MouseDownEvent, MouseMoveEvent, Pixels, Point, Window, prelude::*};
 
@@ -21,6 +21,8 @@ pub enum MenuEvent {
     Discard,
     /// Add this line to the repository's `.gitignore`.
     Ignore(String),
+    /// Copy the changes of the file it was opened on as a patch.
+    CopyPatch,
 }
 
 /// The file or folder a menu is about.
@@ -35,6 +37,8 @@ pub struct Target {
     pub discard: Option<&'static str>,
     /// It is not tracked, so it can be ignored.
     pub ignore: bool,
+    /// Its changes can be copied as a patch: a file with a diff of text.
+    pub patch: bool,
 }
 
 /// Open the menu at this point: what a list of files asks of the window.
@@ -45,6 +49,7 @@ enum Act {
     History,
     Blame,
     Copy,
+    CopyPatch,
     Ignore,
     IgnoreExtension,
     Discard,
@@ -57,6 +62,7 @@ impl Act {
             Act::History => "Show file history".into(),
             Act::Blame => "Blame".into(),
             Act::Copy => "Copy path".into(),
+            Act::CopyPatch => "Copy diff as patch".into(),
             Act::Ignore if target.folder => "Ignore folder".into(),
             Act::Ignore => "Ignore".into(),
             Act::IgnoreExtension => format!("Ignore all {} files", ignore::extension_pattern(&target.path).unwrap_or_default()),
@@ -80,6 +86,7 @@ fn acts(target: &Target) -> Vec<Act> {
         (Act::History, target.history.is_some()),
         (Act::Blame, target.blame),
         (Act::Copy, true),
+        (Act::CopyPatch, target.patch && !target.folder),
         (Act::Ignore, target.ignore),
         (Act::IgnoreExtension, by_extension),
         (Act::Discard, target.discard.is_some()),
@@ -141,6 +148,7 @@ impl FileMenu {
             Act::History => cx.emit(MenuEvent::History(target.history.unwrap_or(target.path), target.folder)),
             Act::Blame => cx.emit(MenuEvent::Blame),
             Act::Copy => cx.write_to_clipboard(ClipboardItem::new_string(target.path)),
+            Act::CopyPatch => cx.emit(MenuEvent::CopyPatch),
             act @ (Act::Ignore | Act::IgnoreExtension) => cx.emit(MenuEvent::Ignore(act.pattern(&target).unwrap_or_default())),
             Act::Discard => cx.emit(MenuEvent::Discard),
         }
@@ -159,6 +167,7 @@ impl Render for FileMenu {
                 Act::History => "The commits that changed it, across renames",
                 Act::Blame => "Who last changed each line",
                 Act::Copy => &open.target.path,
+                Act::CopyPatch => "Its changes, for git apply",
                 Act::Ignore | Act::IgnoreExtension => added.as_deref().unwrap_or_default(),
                 Act::Discard => open.target.discard.unwrap_or_default(),
             };
@@ -205,7 +214,7 @@ pub mod tests {
 
     #[test]
     fn offers_what_the_file_has() {
-        let target = |history: Option<&str>, blame| Target { path: "a".into(), folder: false, history: history.map(String::from), blame, discard: None, ignore: false };
+        let target = |history: Option<&str>, blame| Target { path: "a".into(), folder: false, history: history.map(String::from), blame, discard: None, ignore: false, patch: false };
         assert_eq!(acts(&target(Some("a"), true)), [Act::History, Act::Blame, Act::Copy]);
         assert_eq!(acts(&target(Some("old"), false)), [Act::History, Act::Copy]);
         assert_eq!(acts(&target(None, false)), [Act::Copy]);
@@ -215,6 +224,9 @@ pub mod tests {
         assert_eq!(acts(&new), [Act::Blame, Act::Copy, Act::Ignore, Act::IgnoreExtension, Act::Discard]);
         assert_eq!((Act::Ignore.pattern(&new), Act::IgnoreExtension.label(&new)), (Some("/logs/out.log".into()), "Ignore all *.log files".into()));
         assert_eq!(acts(&Target { path: "Makefile".into(), ..new.clone() }), [Act::Blame, Act::Copy, Act::Ignore, Act::Discard]);
+        // A file with a diff of text, not a folder.
+        assert_eq!(acts(&Target { patch: true, ..target(None, false) }), [Act::Copy, Act::CopyPatch]);
+        assert_eq!(acts(&Target { patch: true, folder: true, ..target(None, false) }), [Act::Copy]);
         let folder = Target { path: "logs".into(), folder: true, ..new };
         assert_eq!((Act::Ignore.label(&folder), Act::Ignore.pattern(&folder)), ("Ignore folder".into(), Some("/logs/".into())));
     }

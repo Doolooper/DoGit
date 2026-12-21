@@ -5,7 +5,7 @@
 //! background threads, one action at a time.
 
 mod blame;
-mod lines;
+pub mod lines;
 mod resolve;
 
 use std::collections::{HashMap, HashSet};
@@ -34,6 +34,7 @@ use crate::look::{self, pt};
 use crate::nav::{self, TreeMove};
 use crate::partial::Pick;
 use crate::parts;
+use crate::patches;
 use crate::shortcuts::Action;
 use crate::stash_form::StashForm;
 use crate::stop::Stop;
@@ -577,6 +578,12 @@ impl Changes {
         });
     }
 
+    /// Apply the patch in `file`: a plain diff to the working copy, one that
+    /// `git format-patch` made as commits.
+    pub fn apply_patch(&mut self, file: std::path::PathBuf, cx: &mut Context<Self>) {
+        self.run(cx, Moves::Head, move |path| patches::apply(path, &file).map(Outcome::Finished));
+    }
+
     pub fn discard_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.ask_discard(self.list(Side::Unstaged).entries.clone(), window, cx);
     }
@@ -855,7 +862,7 @@ impl Changes {
                 let history = tracked.then(|| key.clone());
                 // Only a folder of files that are not tracked: ignoring the others does nothing.
                 let ignore = side == Side::Unstaged && files.iter().all(|&i| list.entries[i].untracked);
-                Some((Target { path: key.clone(), folder: true, history, blame: false, discard, ignore }, place.clone()))
+                Some((Target { path: key.clone(), folder: true, history, blame: false, discard, ignore, patch: false }, place.clone()))
             }
         };
         Some(
@@ -963,7 +970,8 @@ fn menu_target(entry: &StatusEntry, side: Side) -> Target {
         (false, false) => "Back to the last commit",
     });
     let ignore = side == Side::Unstaged && entry.untracked;
-    Target { path: entry.path.clone(), folder: false, history, blame: blame::can_blame(entry), discard, ignore }
+    let patch = !entry.nested && !entry.is_conflicted();
+    Target { path: entry.path.clone(), folder: false, history, blame: blame::can_blame(entry), discard, ignore, patch }
 }
 
 fn letter(entry: &StatusEntry, side: Side, theme: &Theme) -> (&'static str, Hsla) {
