@@ -54,7 +54,8 @@ Both must be clean. The tests of the window need a debug build: with
 Linux and macOS for every push, with warnings as errors, and reports the
 release binary size; code for another system is only compiled there. Git
 tests build throwaway repositories with
-`worktree::tests_support::{temp_repo, git}`.
+`worktree::tests_support::{temp_repo, git}`; all tests read `tests/gitconfig`
+in place of your global git config.
 
 Timings and a memory breakdown on a large repository (the numbers in
 `docs/STEPS.md` come from a 252k-commit one; step 26's from

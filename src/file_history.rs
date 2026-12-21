@@ -400,9 +400,17 @@ mod tests {
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(path, text).unwrap();
         };
+        // A second apart: git's walk by date has no order to keep between
+        // commits of the same second, and `--follow` then loses names.
+        let time = std::cell::Cell::new(1_700_000_000);
+        let dated = |args: &[&str]| {
+            time.set(time.get() + 1);
+            let out = git_command(dir, args).env("GIT_COMMITTER_DATE", format!("{} +0000", time.get())).output().unwrap();
+            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        };
         let commit = |message: &str| {
             git(dir, &["add", "-A"]);
-            git(dir, &["commit", "-q", "-m", message]);
+            dated(&["commit", "-q", "-m", message]);
             id(git(dir, &["rev-parse", "HEAD"]).trim())
         };
         // Each change adds a line, so that git takes a move for a rename.
@@ -435,16 +443,15 @@ mod tests {
         git(dir, &["checkout", "-q", "-"]);
         write("other.txt", "x\n");
         commit("unrelated");
-        git(dir, &["merge", "-q", "--no-ff", "-m", "merge side", "side"]);
+        dated(&["merge", "-q", "--no-ff", "-m", "merge side", "side"]);
         std::fs::create_dir_all(dir.join("dir")).unwrap();
         git(dir, &["mv", "b.txt", "dir/c.txt"]);
         let moved = commit("move to dir/c");
         write("dir/c.txt", &lines(23, "b\nc\n"));
         let last = commit("edit c");
 
-        // The same commits under the same names. Not always in the same
-        // order: these commits share a second, and git's walk by date then
-        // has no order to keep (the real repository's test checks it).
+        // The same commits under the same names; the real repository's test
+        // checks their order.
         for (from, path) in [(last, "dir/c.txt"), (moved, "dir/c.txt"), (last, "other.txt")] {
             let sorted = |mut entries: Vec<(ObjectId, String)>| {
                 entries.sort();

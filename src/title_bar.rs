@@ -28,7 +28,7 @@ pub fn buttons_at(height: f32) -> (f32, f32) {
 }
 
 /// The narrowest window: the toolbar fits in this up to zoom 1.5, and the window buttons come on top.
-const TOOLBAR: f32 = 840.0;
+const TOOLBAR: f32 = 860.0;
 
 pub fn min_window_width() -> f32 {
     TOOLBAR + buttons_width()

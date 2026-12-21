@@ -74,9 +74,17 @@ pub fn parse(text: &str) -> Vec<Worktree> {
     all
 }
 
-/// The worktrees of the repository at `repo`.
+/// The worktrees of the repository at `repo`. Git says their paths with links
+/// resolved; the one at `repo` keeps the path it was asked with, so that it
+/// is known as the open one.
 pub fn list(repo: &Path) -> Result<Vec<Worktree>> {
-    Ok(parse(&run_git(repo, &["worktree", "list", "--porcelain"], None)?))
+    let mut all = parse(&run_git(repo, &["worktree", "list", "--porcelain"], None)?);
+    if let Ok(real) = repo.canonicalize()
+        && let Some(here) = all.iter_mut().find(|worktree| worktree.path.canonicalize().is_ok_and(|path| path == real))
+    {
+        here.path = repos::normalize(repo);
+    }
+    Ok(all)
 }
 
 /// Where a worktree for `branch` goes when nothing else is said: beside the
@@ -162,7 +170,12 @@ mod tests {
         // The main one first, then by folder.
         assert_eq!(all.iter().map(|w| w.branch.clone().unwrap()).collect::<Vec<_>>(), ["main", "old", "fresh"]);
         let fresh = all[2].clone();
-        assert!(repos::same_path(&fresh.path, &new));
+        // Git resolves links and short names, which the temporary folder has on
+        // macOS and Windows.
+        assert_eq!(fresh.path.canonicalize().unwrap(), new.canonicalize().unwrap());
+        // The one asked from is spelled as it was asked, to be known as the open one.
+        assert!(repos::same_path(&list(&new).unwrap()[2].path, &new));
+        assert!(repos::same_path(&list(&repo).unwrap()[0].path, &repo));
         // A branch checked out in another worktree cannot be added again.
         assert!(add(&repo, "old", &out.0.join("again")).is_err());
         // Not with changes in it; the branch stays.

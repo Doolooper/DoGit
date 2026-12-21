@@ -1,0 +1,7 @@
+# The global git config of the tests, in place of the developer's own
+# (`tests_support` in src/worktree.rs).
+[user]
+	name = DoGit Test
+	email = test@example.invalid
+[init]
+	defaultBranch = main

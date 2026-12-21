@@ -61,6 +61,8 @@ panic = "abort"
 gpui = { version = "0.3.0", default-features = false, features = ["font-kit", "test-support"] }
 # Draws the windows of tests to images.
 gpui_platform = { version = "0.3.0", default-features = false, features = ["font-kit", "runtime_shaders", "test-support"] }
+# Sets the tests' git config before their threads start. GPUI has it too on macOS.
+ctor = "1.0.14"
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]
 gpui_platform_apple = { version = "0.3.0", default-features = false, features = ["font-kit"] }

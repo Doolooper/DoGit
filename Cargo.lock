@@ -1389,6 +1389,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "async-channel",
+ "ctor",
  "gix",
  "gpui",
  "gpui_platform",

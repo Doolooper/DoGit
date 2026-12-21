@@ -691,6 +691,27 @@ pub mod tests_support {
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
+    /// The tests read `tests/gitconfig` in place of the developer's global
+    /// config, whose template, autostash and so on would change what they
+    /// see. For the whole process, as git and gix both read the variable. Not
+    /// for the timings of a real repository, which are as the user has them.
+    #[ctor::ctor(unsafe)]
+    fn own_git_config() {
+        if std::env::var_os("DOGIT_TEST_REPO").is_none() {
+            // SAFETY: this runs before `main`, so there is no other thread.
+            unsafe { std::env::set_var("GIT_CONFIG_GLOBAL", concat!(env!("CARGO_MANIFEST_DIR"), "/tests/gitconfig")) };
+        }
+    }
+
+    #[test]
+    fn the_developers_git_config_is_not_read() {
+        let (_tmp, repo) = temp_repo();
+        assert_eq!(git(&repo, &["config", "--global", "user.email"]).trim(), "test@example.invalid");
+        let handle = gix::open(&repo).unwrap();
+        assert_eq!(handle.config_snapshot().string("init.defaultBranch").unwrap().to_string(), "main");
+        assert!(handle.config_snapshot().string("commit.template").is_none());
+    }
+
     /// Deletes the folder when dropped.
     pub struct TempDir(pub PathBuf);
 

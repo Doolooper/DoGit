@@ -2322,7 +2322,9 @@ UI work (steps 23–25) is closed for now.
     - The remotes for the menu are read with gix as it opens (in-process,
       quick).
     - The narrowest window is 20 pixels wider again (840 before the window
-      buttons), for the arrow at zoom 1.5.
+      buttons), for the arrow at zoom 1.5. Later 860: the arrows are 3
+      pixels wider each in Linux's font, where the branch's button was cut
+      to 13.5 pixels at that zoom (17.5 on macOS) and CI failed.
     - Tests: the commands, args and config names; remotes offered only when
       there are several; in the window, a remote fetched once with the
       default kept, a default made with the button and with Ctrl+Enter,
@@ -2379,7 +2381,10 @@ UI work (steps 23–25) is closed for now.
       main folder, a locked one or the one open.
     - Read with `git worktree list --porcelain`, not gix: it also says which
       are locked or prunable. Read with the list's other facts as the window
-      opens, and again after a removal.
+      opens, and again after a removal. Git resolves links (and Windows'
+      short names) in its paths; the worktree at the open repository keeps
+      the path it was opened with. Before that, one opened through a link
+      was not marked as open, and could be removed.
     - Tests: git's list read; the suggested folder and the checks; a new
       and an existing branch added, one checked out twice refused, removal
       refused with changes, a deleted folder pruned, the main one kept. The
