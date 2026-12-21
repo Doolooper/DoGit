@@ -83,6 +83,7 @@ mod watch;
 mod whitespace;
 mod words;
 mod worktree;
+mod worktrees;
 
 use std::path::PathBuf;
 use std::time::Instant;

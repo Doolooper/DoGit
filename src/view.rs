@@ -5205,6 +5205,52 @@ mod tests {
     }
 
     #[gpui::test]
+    fn worktrees_are_added_opened_and_removed(cx: &mut TestAppContext) {
+        let (_tmp, dir, file) = known();
+        let (view, picker, cx) = &mut open_repos(Some(&dir.join("one")), &file, cx);
+        let shown = |cx: &mut VisualTestContext| picker.read_with(cx, |p, _| p.shown());
+        let error = |cx: &mut VisualTestContext| picker.read_with(cx, |p, _| p.error().map(str::to_owned));
+        let at = |cx: &mut VisualTestContext| opened_path(view, cx).unwrap();
+        // Its own folder alone is not listed.
+        cx.run_until_parked();
+        assert_eq!(shown(cx)[0], "# Recent");
+        // The folder follows the branch's name, beside the repository.
+        press_on("repo-worktree", MouseButton::Left, cx);
+        cx.simulate_input("topic/x");
+        cx.run_until_parked();
+        assert_eq!(error(cx), None);
+        keys(cx, "enter");
+        cx.run_until_parked();
+        assert!(!picker.read_with(cx, |p, _| p.is_open()));
+        assert!(crate::repos::same_path(&at(cx), &dir.join("one-topic-x")));
+        assert_eq!(git(&dir.join("one-topic-x"), &["branch", "--show-current"]).trim(), "topic/x");
+
+        keys(cx, &cmd("o"));
+        cx.run_until_parked();
+        assert_eq!(shown(cx)[..3], ["# Worktrees", "one · on-one", "[one-topic-x · topic/x]"]);
+        // Not the open one, nor the repository's own folder.
+        keys(cx, "delete");
+        assert_eq!(error(cx).as_deref(), Some("This worktree is open: open another one first."));
+        keys(cx, "up delete");
+        assert_eq!(error(cx).as_deref(), Some("The repository's own folder cannot be removed."));
+        keys(cx, "enter");
+        cx.run_until_parked();
+        assert!(crate::repos::same_path(&at(cx), &dir.join("one")));
+
+        // Del asks, Esc keeps it, Del twice removes it; its branch stays.
+        keys(cx, &cmd("o"));
+        cx.run_until_parked();
+        keys(cx, "down delete escape delete");
+        cx.run_until_parked();
+        assert!(dir.join("one-topic-x").exists());
+        keys(cx, "delete");
+        cx.run_until_parked();
+        assert!(!dir.join("one-topic-x").exists());
+        assert_eq!(shown(cx)[0], "# Recent");
+        assert!(git(&dir.join("one"), &["branch", "--list", "topic/x"]).contains("topic/x"));
+    }
+
+    #[gpui::test]
     fn pins_and_removes_with_the_keyboard(cx: &mut TestAppContext) {
         let (_tmp, dir, file) = known();
         let (_view, picker, cx) = &mut open_repos(Some(&dir.join("one")), &file, cx);

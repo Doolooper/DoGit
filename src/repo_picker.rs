@@ -1,7 +1,8 @@
-//! The repository window (Cmd/Ctrl+O): pinned and recent repositories, search,
-//! the system folder picker, opening a typed path, and the forms to clone a
-//! repository and to make a new one. The list itself is kept by `repos.rs`,
-//! the git work is in `cloning.rs`.
+//! The repository window (Cmd/Ctrl+O): the open repository's worktrees,
+//! pinned and recent repositories, search, the system folder picker, opening
+//! a typed path, and the forms to clone a repository, to make a new one and
+//! to add a worktree. The list itself is kept by `repos.rs`, the git work is
+//! in `cloning.rs` and `worktrees.rs`.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -25,6 +26,7 @@ use crate::repos::{self, RepoList};
 use crate::shortcuts;
 use crate::theme::{Theme, color};
 use crate::tray;
+use crate::worktrees::{self, Worktree};
 
 pub enum RepoEvent {
     /// The window closed; the keyboard is free.
@@ -42,12 +44,15 @@ enum Row {
     /// The search text is a folder: offer to open it.
     Typed(PathBuf),
     Repo { path: PathBuf, pinned: bool, highlight: Vec<usize> },
+    /// A worktree of the open repository.
+    Worktree { worktree: Worktree, highlight: Vec<usize> },
 }
 
 #[derive(Clone, Debug, PartialEq)]
 enum Pick {
     Typed,
     Repo(PathBuf),
+    Worktree(PathBuf),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -55,6 +60,8 @@ enum Making {
     Clone,
     /// A new, empty repository (`git init`).
     New,
+    /// A worktree of the open repository, on a branch.
+    Worktree,
 }
 
 /// The form to clone or to make a repository, in place of the list.
@@ -90,6 +97,7 @@ pub struct RepoPicker {
     search: Entity<Field>,
     /// The form's fields.
     url: Entity<Field>,
+    branch: Entity<Field>,
     folder: Entity<Field>,
     scroll: UniformListScrollHandle,
     /// `None` while the window is closed.
@@ -110,6 +118,10 @@ struct Opened {
     error: Option<String>,
     /// Cloning or making a repository, in place of the list.
     form: Option<Form>,
+    /// The open repository's worktrees, the main one first; read in the background.
+    worktrees: Vec<Worktree>,
+    /// The worktree that Del asked about: Del again removes it.
+    asking: Option<PathBuf>,
 }
 
 impl Opened {
@@ -120,7 +132,7 @@ impl Opened {
     fn step(&self, at: Option<usize>, by: isize) -> Option<usize> {
         nav::step_over(at, self.rows.len(), by, |i| match &self.rows[i] {
             Row::Header(_) => false,
-            Row::Typed(_) => true,
+            Row::Typed(_) | Row::Worktree { .. } => true,
             Row::Repo { path, .. } => self.exists(path),
         })
     }
@@ -130,6 +142,7 @@ impl Opened {
         self.rows.iter().position(|row| match (row, pick) {
             (Row::Typed(_), Pick::Typed) => true,
             (Row::Repo { path, .. }, Pick::Repo(picked)) => repos::same_path(path, picked),
+            (Row::Worktree { worktree, .. }, Pick::Worktree(picked)) => repos::same_path(&worktree.path, picked),
             _ => false,
         })
     }
@@ -139,14 +152,26 @@ impl Opened {
             Row::Header(_) => None,
             Row::Typed(_) => Some(Pick::Typed),
             Row::Repo { path, .. } => self.exists(path).then(|| Pick::Repo(path.clone())),
+            Row::Worktree { worktree, .. } => Some(Pick::Worktree(worktree.path.clone())),
         }
     }
 }
 
 /// The rows for a search text; `typed` when that is a folder. Best match
 /// first, and the list's own order when nothing is typed or on equal matches.
-fn rows(list: &RepoList, query: &str, typed: Option<PathBuf>) -> Vec<Row> {
+/// The worktrees come first, when the repository has others than its own.
+fn rows(list: &RepoList, worktrees: &[Worktree], query: &str, typed: Option<PathBuf>) -> Vec<Row> {
     let mut rows: Vec<Row> = typed.map(Row::Typed).into_iter().collect();
+    if worktrees.len() > 1 {
+        let hits: Vec<Row> = worktrees
+            .iter()
+            .filter_map(|worktree| Some(Row::Worktree { worktree: worktree.clone(), highlight: fuzzy_match(query, &worktree.path.to_string_lossy())?.positions }))
+            .collect();
+        if !hits.is_empty() {
+            rows.push(Row::Header("Worktrees"));
+            rows.extend(hits);
+        }
+    }
     for (title, paths, pinned) in [("Pinned", &list.pinned, true), ("Recent", &list.recent, false)] {
         let mut hits: Vec<_> = paths.iter().filter_map(|path| Some((path, fuzzy_match(query, &path.to_string_lossy())?))).collect();
         hits.sort_by_key(|(_, found)| std::cmp::Reverse(found.score));
@@ -172,6 +197,8 @@ impl RepoPicker {
         cx.subscribe(&search, |this, _, _: &Changed, cx| this.searched(cx)).detach();
         let url = cx.new(|cx| Field::new("https://… or git@…", false, cx));
         cx.subscribe(&url, |this, _, _: &Changed, cx| this.url_changed(cx)).detach();
+        let branch = cx.new(|cx| Field::new("A branch, or the name of a new one", false, cx));
+        cx.subscribe(&branch, |this, _, _: &Changed, cx| this.branch_changed(cx)).detach();
         let folder = cx.new(|cx| Field::new("Folder", false, cx));
         cx.subscribe(&folder, |this, _, _: &Changed, cx| {
             if let Some(open) = &mut this.open {
@@ -180,7 +207,7 @@ impl RepoPicker {
             cx.notify();
         })
         .detach();
-        Self { source, search, url, folder, scroll: UniformListScrollHandle::new(), open: None, watching: Task::ready(()) }
+        Self { source, search, url, branch, folder, scroll: UniformListScrollHandle::new(), open: None, watching: Task::ready(()) }
     }
 
     pub fn is_open(&self) -> bool {
@@ -196,7 +223,8 @@ impl RepoPicker {
         let list = (self.source)();
         let paths: Vec<PathBuf> = list.pinned.iter().chain(&list.recent).cloned().collect();
         let pick = current.as_deref().map(|path| Pick::Repo(repos::normalize(path)));
-        self.open = Some(Opened { list, current, rows: Vec::new(), pick, disk: HashMap::new(), error: None, form: None });
+        let repo = current.clone();
+        self.open = Some(Opened { list, current, rows: Vec::new(), pick, disk: HashMap::new(), error: None, form: None, worktrees: Vec::new(), asking: None });
         self.search.update(cx, |search, cx| {
             search.clear(cx);
             search.take_focus(window, cx);
@@ -208,15 +236,76 @@ impl RepoPicker {
                 let disk = OnDisk { exists: path.is_dir(), branch: repos::current_branch(&path) };
                 (path, disk)
             };
-            paths.into_iter().map(read).collect::<HashMap<_, _>>()
+            let worktrees = repo.and_then(|repo| worktrees::list(&repo).ok()).unwrap_or_default();
+            (paths.into_iter().map(read).collect::<HashMap<_, _>>(), worktrees)
         });
         cx.spawn(async move |this, cx| {
-            let disk = job.await;
+            let (disk, worktrees) = job.await;
             this.update(cx, |this, cx| {
                 if let Some(open) = &mut this.open {
                     open.disk = disk;
+                    // The open repository is picked among its worktrees, when they are listed.
+                    if worktrees.len() > 1
+                        && let (Some(Pick::Repo(picked)), Some(current)) = (&open.pick, &open.current)
+                        && repos::same_path(picked, current)
+                    {
+                        open.pick = Some(Pick::Worktree(repos::normalize(current)));
+                    }
+                    open.worktrees = worktrees;
+                    this.arrange(cx);
+                    this.reveal();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Read the open repository's worktrees again, after one changed.
+    fn read_worktrees(&mut self, cx: &mut Context<Self>) {
+        let Some(repo) = self.open.as_ref().and_then(|open| open.current.clone()) else { return };
+        let job = cx.background_spawn(async move { worktrees::list(&repo) });
+        cx.spawn(async move |this, cx| {
+            let result = job.await;
+            this.update(cx, |this, cx| {
+                if let (Some(open), Ok(worktrees)) = (&mut this.open, result) {
+                    open.worktrees = worktrees;
                     this.arrange(cx);
                 }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Del on a worktree asks first; Del again takes it away, folder and all.
+    fn remove_worktree(&mut self, path: &Path, cx: &mut Context<Self>) {
+        let Some(open) = &mut self.open else { return };
+        let Some(worktree) = open.worktrees.iter().find(|worktree| repos::same_path(&worktree.path, path)).cloned() else { return };
+        if let Some(why) = worktree.cannot_remove() {
+            open.error = Some(format!("{why}."));
+            return cx.notify();
+        }
+        if open.current.as_deref().is_some_and(|current| repos::same_path(current, path)) {
+            open.error = Some("This worktree is open: open another one first.".into());
+            return cx.notify();
+        }
+        if !open.asking.as_deref().is_some_and(|asked| repos::same_path(asked, path)) {
+            open.pick = Some(Pick::Worktree(worktree.path.clone()));
+            open.asking = Some(worktree.path.clone());
+            open.error = None;
+            return cx.notify();
+        }
+        open.asking = None;
+        let Some(repo) = open.current.clone() else { return };
+        let job = cx.background_spawn(async move { worktrees::remove(&repo, &worktree) });
+        cx.spawn(async move |this, cx| {
+            let result = job.await;
+            this.update(cx, |this, cx| {
+                if let (Some(open), Err(error)) = (&mut this.open, &result) {
+                    open.error = Some(parts::git_said(&format!("{error:#}")));
+                }
+                this.read_worktrees(cx);
             })
             .ok();
         })
@@ -239,7 +328,7 @@ impl RepoPicker {
         let Some(open) = &mut self.open else { return };
         let query = self.search.read(cx).text().trim();
         let typed = Some(PathBuf::from(query)).filter(|path| path.is_absolute() && path.is_dir());
-        open.rows = rows(&open.list, query, typed);
+        open.rows = rows(&open.list, &open.worktrees, query, typed);
         if open.selected().and_then(|row| open.pick_of(row)).is_none() {
             open.pick = open.step(None, 0).and_then(|row| open.pick_of(row));
         }
@@ -269,6 +358,7 @@ impl RepoPicker {
         let Some(pick) = open.pick_of(row) else { return };
         open.pick = Some(pick);
         open.error = None;
+        open.asking = None;
         self.reveal();
         cx.notify();
     }
@@ -319,9 +409,22 @@ impl RepoPicker {
 
     fn activate(&mut self, cx: &mut Context<Self>) {
         let Some(open) = &self.open else { return };
-        if let Some(Row::Typed(path) | Row::Repo { path, .. }) = open.selected().map(|row| &open.rows[row]) {
-            let path = path.clone();
-            self.open_folder(&path, cx);
+        match open.selected().map(|row| &open.rows[row]) {
+            Some(Row::Typed(path) | Row::Repo { path, .. }) => {
+                let path = path.clone();
+                self.open_folder(&path, cx);
+            }
+            Some(Row::Worktree { worktree, .. }) if worktree.prunable => {
+                if let Some(open) = &mut self.open {
+                    open.error = Some("Its folder is gone: Del forgets it (git worktree prune).".into());
+                }
+                cx.notify();
+            }
+            Some(Row::Worktree { worktree, .. }) => {
+                let path = worktree.path.clone();
+                self.open_folder(&path, cx);
+            }
+            _ => {}
         }
     }
 
@@ -355,8 +458,13 @@ impl RepoPicker {
     fn open_form(&mut self, making: Making, window: &mut Window, cx: &mut Context<Self>) {
         let Some(open) = &mut self.open else { return };
         let base = cloning::default_parent(open.current.as_deref());
-        let suggested = in_folder(&base);
+        let suggested = match (making, &open.current) {
+            (Making::Worktree, Some(current)) => worktrees::suggested_folder(current, "").to_string_lossy().into_owned(),
+            (Making::Worktree, None) => return,
+            _ => in_folder(&base),
+        };
         open.error = None;
+        open.asking = None;
         open.form = Some(Form { making, base, suggested: suggested.clone(), running: None });
         self.folder.update(cx, |folder, cx| folder.set_text(&suggested, cx));
         match making {
@@ -366,6 +474,28 @@ impl RepoPicker {
             }),
             // The name is typed after the folder.
             Making::New => self.folder.focus_handle(cx).focus(window, cx),
+            Making::Worktree => self.branch.update(cx, |branch, cx| {
+                branch.clear(cx);
+                branch.take_focus(window, cx);
+            }),
+        }
+        cx.notify();
+    }
+
+    /// The folder follows the branch's name, until it is changed by hand.
+    fn branch_changed(&mut self, cx: &mut Context<Self>) {
+        let Some(open) = &mut self.open else { return };
+        let (Some(form), Some(current)) = (&mut open.form, &open.current) else { return };
+        open.error = None;
+        if self.folder.read(cx).text() == form.suggested {
+            let folder = worktrees::suggested_folder(current, self.branch.read(cx).text());
+            let folder = match form.base == cloning::default_parent(Some(current)) {
+                true => folder,
+                false => form.base.join(folder.file_name().unwrap_or_default()),
+            };
+            form.suggested = folder.to_string_lossy().into_owned();
+            let text = form.suggested.clone();
+            self.folder.update(cx, |field, cx| field.set_text(&text, cx));
         }
         cx.notify();
     }
@@ -406,7 +536,14 @@ impl RepoPicker {
             this.update(cx, |this, cx| {
                 let Some(form) = this.open.as_mut().and_then(|open| open.form.as_mut()) else { return };
                 form.base = chosen.clone();
-                let name = cloning::name_from_url(this.url.read(cx).text()).filter(|_| form.making == Making::Clone);
+                let name = match form.making {
+                    Making::Clone => cloning::name_from_url(this.url.read(cx).text()),
+                    Making::Worktree => this.open.as_ref().and_then(|open| open.current.as_deref()).map(|current| {
+                        worktrees::suggested_folder(current, this.branch.read(cx).text()).file_name().unwrap_or_default().to_string_lossy().into_owned()
+                    }),
+                    Making::New => None,
+                };
+                let Some(form) = this.open.as_mut().and_then(|open| open.form.as_mut()) else { return };
                 form.suggested = match name {
                     Some(name) => chosen.join(name).to_string_lossy().into_owned(),
                     None if form.making == Making::Clone => in_folder(&chosen),
@@ -427,6 +564,7 @@ impl RepoPicker {
         match making {
             Making::Clone => cloning::check_clone(self.url.read(cx).text(), folder),
             Making::New => cloning::check_init(folder),
+            Making::Worktree => worktrees::check_add(self.branch.read(cx).text(), folder),
         }
     }
 
@@ -447,12 +585,15 @@ impl RepoPicker {
         let (sender, progress) = channel();
         let cancel = Arc::new(AtomicBool::new(false));
         let url = self.url.read(cx).text().to_string();
+        let (branch, current) = (self.branch.read(cx).text().to_string(), open.current.clone());
         let job = {
             let cancel = Arc::clone(&cancel);
             cx.background_spawn(async move {
-                match making {
-                    Making::Clone => cloning::clone(&url, &folder, &sender, &cancel),
-                    Making::New => cloning::init(&folder),
+                match (making, current) {
+                    (Making::Clone, _) => cloning::clone(&url, &folder, &sender, &cancel),
+                    (Making::New, _) => cloning::init(&folder),
+                    (Making::Worktree, Some(current)) => worktrees::add(&current, &branch, &folder),
+                    (Making::Worktree, None) => anyhow::bail!("No repository is open"),
                 }
             })
         };
@@ -520,7 +661,11 @@ impl RepoPicker {
             .tooltip(parts::tip("Choose the folder with the system's dialog"));
         let problem = self.check(form.making, cx).err();
         // Said only once something is typed: an empty form is not wrong yet.
-        let typed = !self.url.read(cx).text().trim().is_empty() || form.making == Making::New && self.folder.read(cx).text() != form.suggested;
+        let typed = match form.making {
+            Making::Clone => !self.url.read(cx).text().trim().is_empty(),
+            Making::New => self.folder.read(cx).text() != form.suggested,
+            Making::Worktree => !self.branch.read(cx).text().trim().is_empty(),
+        };
         let (status, hue) = match (&form.running, error) {
             (Some(running), _) => {
                 let line = if running.line.is_empty() { "Starting git…".to_string() } else { running.line.clone() };
@@ -535,18 +680,22 @@ impl RepoPicker {
         let (yes, about) = match form.making {
             Making::Clone => ("Clone", "Clones it with git into the folder, then opens it. The folder has to be new or empty."),
             Making::New => ("Create", "Makes the folder if it is not there and a new, empty repository in it (git init), then opens it."),
+            Making::Worktree => ("Add", "Checks out the branch in a new folder (git worktree add), then opens it. A branch that is not there yet is made at the current commit."),
         };
         let percent = form.running.as_ref().and_then(|running| running.percent);
+        let making_worktree = form.making == Making::Worktree;
         div()
             .flex()
             .flex_col()
             .gap_2()
             .key_context("TwoFields")
-            .on_action(cx.listener(|this, _: &NextList, window, cx| {
-                let to = if this.url.focus_handle(cx).is_focused(window) { &this.folder } else { &this.url };
+            .on_action(cx.listener(move |this, _: &NextList, window, cx| {
+                let first = if making_worktree { &this.branch } else { &this.url };
+                let to = if first.focus_handle(cx).is_focused(window) { &this.folder } else { first };
                 to.focus_handle(cx).focus(window, cx);
             }))
             .child(div().text_color(color(theme.weak)).child(about))
+            .when(making_worktree, |el| el.child(div().flex().items_center().gap_2().child(label("Branch")).child(div().flex_1().min_w_0().debug_selector(|| "worktree-branch".into()).child(self.branch.clone()))))
             .when(form.making == Making::Clone, |el| el.child(div().flex().items_center().gap_2().child(label("URL")).child(div().flex_1().min_w_0().debug_selector(|| "clone-url".into()).child(self.url.clone()))))
             .child(div().flex().items_center().gap_2().child(label("Folder")).child(div().flex_1().min_w_0().debug_selector(|| "clone-folder".into()).child(self.folder.clone())).child(choose))
             .child(
@@ -599,6 +748,14 @@ impl RepoPicker {
             let at = Some(row.min(open.rows.len().saturating_sub(1)));
             open.pick = open.step(at, 0).or_else(|| open.step(at, -1)).and_then(|row| open.pick_of(row));
             self.reveal();
+        }
+    }
+
+    fn selected_worktree(&self) -> Option<PathBuf> {
+        let open = self.open.as_ref()?;
+        match &open.rows[open.selected()?] {
+            Row::Worktree { worktree, .. } => Some(worktree.path.clone()),
+            _ => None,
         }
     }
 
@@ -660,6 +817,40 @@ impl RepoPicker {
                 }
                 base
             }
+            Row::Worktree { worktree, highlight } => {
+                let group = format!("worktree-{i}");
+                let hover = color(theme.line);
+                let is_current = open.current.as_ref().is_some_and(|current| repos::same_path(current, &worktree.path));
+                let asked = open.asking.as_ref().is_some_and(|asked| repos::same_path(asked, &worktree.path));
+                let full = worktree.path.to_string_lossy();
+                let removable = worktree.cannot_remove().is_none() && !is_current;
+                let path = worktree.path.clone();
+                let remove = div()
+                    .id("remove-worktree")
+                    .flex_shrink_0()
+                    .w(pt(18.0))
+                    .text_center()
+                    .rounded(pt(3.0))
+                    .text_color(color(if asked { theme.palette.deleted } else { theme.weak }))
+                    .hover(move |el| el.bg(hover))
+                    .tooltip(parts::tip("Remove the worktree: its folder, not its branch (Del)"))
+                    .child("×")
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        cx.stop_propagation();
+                        this.remove_worktree(&path, cx);
+                    }));
+                let remove = if on || asked { remove } else { remove.invisible().group_hover(group.clone(), |el| el.visible()) };
+                let name_hue = if worktree.prunable { theme.weak } else { theme.text };
+                base.group(group.clone())
+                    .pl_2()
+                    .child(div().flex_shrink_0().w(pt(18.0)).text_center().text_color(color(theme.weak)).child(if worktree.main { "◆" } else { "◇" }))
+                    .child(parts::cut("name", repos::display_name(&worktree.path)).flex_shrink_0().max_w(pt(220.0)).text_color(color(name_hue)))
+                    .child(parts::cut_styled("path", full.to_string(), parts::marked(&full, highlight, theme)).flex_1().pl_2().text_size(pt(12.0)).text_color(color(theme.weak)))
+                    .child(parts::cut("state", worktree.state()).flex_shrink_0().max_w(pt(160.0)).text_size(pt(12.0)).text_color(color(theme.weak)))
+                    .when(is_current, |el| el.child(picker::mark().text_color(color(theme.palette.badge_current)).child("●")))
+                    .when(removable, |el| el.child(remove))
+                    .when(!removable, |el| el.child(div().flex_shrink_0().w(pt(18.0))))
+            }
         };
         Some(picker::selectable(base, on, theme).on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
             // The second click of a double click comes after the first one selected the row.
@@ -686,6 +877,7 @@ impl Render for RepoPicker {
             let title = match form.making {
                 Making::Clone => "Clone a repository",
                 Making::New => "New repository",
+                Making::Worktree => "New worktree",
             };
             let body = self.form(form, open.error.as_ref(), theme, cx);
             let panel = parts::dialog_panel(title, theme)
@@ -705,7 +897,7 @@ impl Render for RepoPicker {
             return parts::over_window(panel, outside, window).into_any_element();
         }
         // As high as the whole list needs, whatever the search leaves of it.
-        let all = open.list.pinned.len() + open.list.recent.len() + 3;
+        let all = open.list.pinned.len() + open.list.recent.len() + 3 + if open.worktrees.len() > 1 { open.worktrees.len() + 1 } else { 0 };
         let height = look::scaled(ROW * all.max(5) as f32, cx).min(picker::list_height(window, cx));
         let list = if open.rows.is_empty() {
             let searching = !self.search.read(cx).text().trim().is_empty();
@@ -727,9 +919,10 @@ impl Render for RepoPicker {
             div().relative().h(height).child(rows).child(parts::scrollbar("repositories-bar", &handle, theme))
         };
         let pin = shortcuts::cmd("P");
-        let footer = match &open.error {
-            Some(error) => picker::footer(error.clone(), color(theme.palette.deleted)),
-            None => picker::footer(format!("Enter: open  ·  {pin}: pin  ·  Del: remove from the list  ·  Esc: close"), color(theme.weak)),
+        let footer = match (&open.error, &open.asking) {
+            (Some(error), _) => picker::footer(error.clone(), color(theme.palette.deleted)),
+            (None, Some(asked)) => picker::footer(format!("Remove the worktree {}? Its folder is deleted; its branch stays.  Del: remove  ·  Esc: keep", asked.display()), color(theme.palette.modified)),
+            (None, None) => picker::footer(format!("Enter: open  ·  {pin}: pin  ·  Del: remove from the list  ·  Esc: close"), color(theme.weak)),
         };
         let page = parts::page(&self.scroll, ROW, cx);
         let panel = parts::dialog_panel("Repositories", theme)
@@ -737,8 +930,11 @@ impl Render for RepoPicker {
             .key_context("Dialog Picker Repositories")
             .on_action(cx.listener(|this, _: &Confirm, _, cx| this.activate(cx)))
             .on_action(cx.listener(|this, _: &Cancel, _, cx| {
-                // Esc clears the search, then closes.
-                if this.search.read(cx).text().is_empty() {
+                // Esc keeps a worktree that Del asked about, clears the search, then closes.
+                if let Some(open) = this.open.as_mut().filter(|open| open.asking.is_some()) {
+                    open.asking = None;
+                    cx.notify();
+                } else if this.search.read(cx).text().is_empty() {
                     this.close(cx);
                 } else {
                     this.search.update(cx, |search, cx| search.clear(cx));
@@ -751,7 +947,9 @@ impl Render for RepoPicker {
                 }
             }))
             .on_action(cx.listener(|this, _: &RemoveRepo, _, cx| {
-                if let Some((path, false)) = this.selected_repo() {
+                if let Some(path) = this.selected_worktree() {
+                    this.remove_worktree(&path, cx);
+                } else if let Some((path, false)) = this.selected_repo() {
                     this.remove(&path, cx);
                 }
             }))
@@ -779,6 +977,12 @@ impl Render for RepoPicker {
                             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.open_form(Making::New, window, cx)))
                             .debug_selector(|| "repo-new".into())
                             .tooltip(parts::tip("Make a new, empty repository")),
+                    )
+                    .child(
+                        parts::button("worktree", "Worktree…", open.current.is_some(), theme)
+                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.open_form(Making::Worktree, window, cx)))
+                            .debug_selector(|| "repo-worktree".into())
+                            .tooltip(parts::tip("Check out a branch of this repository in another folder (git worktree)")),
                     ),
             )
             .child(list)
@@ -801,6 +1005,7 @@ pub mod tests {
                 Row::Typed(_) => "Open".into(),
                 Row::Repo { path, .. } if !open.exists(path) => format!("{} (not found)", repos::display_name(path)),
                 Row::Repo { path, .. } => repos::display_name(path),
+                Row::Worktree { worktree, .. } => format!("{} · {}", repos::display_name(&worktree.path), worktree.state()),
             };
             let row = |(i, row)| if selected == Some(i) { format!("[{}]", text(row)) } else { text(row) };
             open.rows.iter().enumerate().map(row).collect()
@@ -824,13 +1029,19 @@ pub mod tests {
             let name = |row| match row {
                 Row::Header(title) => title.to_string(),
                 Row::Typed(path) | Row::Repo { path, .. } => path.display().to_string(),
+                Row::Worktree { worktree, .. } => worktree.path.display().to_string(),
             };
             rows.into_iter().map(name).collect::<Vec<_>>()
         };
-        assert_eq!(names(rows(&list, "", None)), ["Pinned", "/code/zeta", "Recent", "/code/one/app", "/code/app", "/code/lib"]);
+        // A repository's own folder alone is not a list of worktrees.
+        let own = worktrees::parse("worktree /code/app\nbranch refs/heads/main\n");
+        assert_eq!(rows(&list, &own, "", None), rows(&list, &[], "", None));
+        let two = worktrees::parse("worktree /code/app\nbranch refs/heads/main\n\nworktree /code/app-x\nbranch refs/heads/x\n");
+        assert_eq!(names(rows(&list, &two, "app-x", None))[..2], ["Worktrees", &*repos::normalize(Path::new("/code/app-x")).display().to_string()]);
+        assert_eq!(names(rows(&list, &[], "", None)), ["Pinned", "/code/zeta", "Recent", "/code/one/app", "/code/app", "/code/lib"]);
         // Sections without a match are left out; equal matches stay newest first.
-        assert_eq!(names(rows(&list, "lib", None)), ["Recent", "/code/lib"]);
-        assert_eq!(names(rows(&list, "/code/app", Some("/code/app".into())))[..3], ["/code/app", "Recent", "/code/app"]);
-        assert!(rows(&list, "nothing", None).is_empty());
+        assert_eq!(names(rows(&list, &[], "lib", None)), ["Recent", "/code/lib"]);
+        assert_eq!(names(rows(&list, &[], "/code/app", Some("/code/app".into())))[..3], ["/code/app", "Recent", "/code/app"]);
+        assert!(rows(&list, &two, "nothing", None).is_empty());
     }
 }

@@ -71,6 +71,7 @@ from egui cheap: no Git or layout code had to change for it.
 | `src/joining.rs` | Merging a branch or tag into the current branch, or rebasing that onto one: the commits on each side, the question, git's command, whether it stopped on conflicts (tested) | No |
 | `src/reflog.rs` | Where HEAD has been (its reflog, newest first), going back to one of those commits with `reset --keep`, and a branch at one (tested) | No |
 | `src/rebasing.rs` | Interactive rebase: the commits after one, their steps, order and new messages, git's todo list, running `rebase -i` with it and whether it stopped (tested) | No |
+| `src/worktrees.rs` | Linked worktrees: `git worktree list --porcelain` read, a folder suggested for a branch, add (a branch there or a new one), remove or prune (tested) | No |
 | `src/cloning.rs` | Cloning (`git clone --progress`, the folder taken away again if it fails) and `git init`: the folder a URL suggests, the checks before (tested) | No |
 | `src/compare.rs` | Comparing two commits (all that differs, older first) or a branch with the current one (what it has, against where they parted): the files, the commits on each side, the title and the line about it (tested) | No |
 | `src/watch.rs` | Watches `.git` (notify): which changed paths mean history or status, waiting for quiet (tested) | No |
@@ -94,7 +95,7 @@ from egui cheap: no Git or layout code had to change for it.
 | `src/rebase_view.rs` | The interactive rebase window: the commits, their steps and order, the selected one's message | Yes |
 | `src/branch_picker.rs` | The branch window (Ctrl+B) | Yes |
 | `src/branch_picker/change.rs` | Its right-click menu, and the dialogs to make, rename and delete a branch | Yes |
-| `src/repo_picker.rs` | The repository window (Ctrl+O), folder picker, the forms to clone and to make a repository | Yes |
+| `src/repo_picker.rs` | The repository window (Ctrl+O), folder picker, the open repository's worktrees, the forms to clone, to make a repository and to add a worktree | Yes |
 | `src/picker.rs` | What those two share: rows, list height, footer | Yes |
 | `src/fetching.rs` | The ways to fetch (`FetchKind`, a single remote), their git commands and names in the config, and the menu's list (tested) | No |
 | `src/remote_view/fetch_menu.rs` | The menu under the arrow beside Fetch: run a way once, or make it the default | Yes |
@@ -2353,6 +2354,32 @@ UI work (steps 23–25) is closed for now.
       diff and picked lines copied, with the button and with Ctrl+C, then
       staged with `git apply --cached`.
     - Binary on Windows 10,371,584 → 10,407,424 bytes (+35,840); tests 379.
+      Tried by hand on Windows.
+66. ✅ **Worktrees in the repository window** (from the list after step 64).
+    - When the open repository has linked worktrees, a Worktrees section
+      comes first in the window: each folder with its branch (or detached,
+      bare, locked, "folder gone"), the main one marked ◆ and the open one
+      ●, and picked when the window opens. They are searched like the rest.
+      Enter opens one, as any repository (Recent gets it too).
+    - Worktree… (beside New…) opens a form like New…: a branch and a
+      folder. The folder follows the branch, beside the repository as
+      `<repo>-<branch>` with `/` made `-`, until it is typed or chosen.
+      `git worktree add <folder> <branch>` for a branch that is there,
+      `-b <branch>` (at HEAD) for a new one; then it opens. Git's error (a
+      branch checked out elsewhere) shows in the form.
+    - Del, or the row's ×, asks in the footer; Del again removes it (`git
+      worktree remove`, which refuses while it has uncommitted changes;
+      `git worktree prune` when its folder is gone), Esc keeps it. Not the
+      main folder, a locked one or the one open.
+    - Read with `git worktree list --porcelain`, not gix: it also says which
+      are locked or prunable. Read with the list's other facts as the window
+      opens, and again after a removal.
+    - Tests: git's list read; the suggested folder and the checks; a new
+      and an existing branch added, one checked out twice refused, removal
+      refused with changes, a deleted folder pruned, the main one kept. The
+      window: the section only with other worktrees, the form and its
+      folder, opening each, the refusals, Del with Esc and twice.
+    - Binary on Windows 10,407,424 → 10,439,168 bytes (+31,744); tests 383.
       Tried by hand on Windows.
 
 Check timings on any repo with (`DOGIT_TEST_FILE` adds one file's

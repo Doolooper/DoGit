@@ -137,6 +137,15 @@ as they do on the command line.
 - **Repositories**: a repository window with pinned and recent repositories.
   Clone… clones one from a URL into a new folder, with git's progress and
   Stop; New… makes a new, empty repository (`git init`). Either opens it.
+- **Worktrees**: Worktree… in the repository window checks out a branch of
+  the open repository in another folder (`git worktree add`; a branch that
+  is not there yet is made at the current commit), beside the repository
+  and named after the branch unless another folder is chosen, then opens
+  it. When the repository has worktrees, they are listed at the top of the
+  window, with their branches: Enter opens one, Del (asked twice) takes one
+  away with its folder, not its branch; git refuses while it has
+  uncommitted changes. One whose folder was deleted by hand is forgotten
+  the same way (`git worktree prune`).
 - **Remotes**: fetch, pull and push (or publish a new branch) with progress
   and Cancel. The arrow beside Fetch lists the ways to fetch, each with its
   command (`git fetch`, `--all`, `--all --prune`, `--all --prune --tags`, and
