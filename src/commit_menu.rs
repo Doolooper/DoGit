@@ -46,6 +46,7 @@ enum Act {
     Merge,
     Rebase,
     Interactive,
+    Undo,
     Reset(ResetMode),
     CompareHead,
     Choose,
@@ -55,7 +56,7 @@ enum Act {
 
 impl Act {
     /// With `None` where a line goes between.
-    const MENU: [Option<Act>; 28] = [
+    const MENU: [Option<Act>; 29] = [
         Some(Act::CopyHash),
         Some(Act::CopyMessage),
         Some(Act::CopyPatch),
@@ -77,6 +78,7 @@ impl Act {
         Some(Act::Rebase),
         Some(Act::Interactive),
         None,
+        Some(Act::Undo),
         Some(Act::Reset(ResetMode::Soft)),
         Some(Act::Reset(ResetMode::Mixed)),
         Some(Act::Reset(ResetMode::Hard)),
@@ -101,6 +103,7 @@ impl Act {
             Act::Merge => "Merge into the current branch…",
             Act::Rebase => "Rebase the current branch onto here…",
             Act::Interactive => "Interactive rebase from here…",
+            Act::Undo => "Undo commit",
             Act::Reset(ResetMode::Soft) => "Reset to here, soft…",
             Act::Reset(ResetMode::Mixed) => "Reset to here, mixed…",
             Act::Reset(ResetMode::Hard) => "Reset to here, hard…",
@@ -125,6 +128,7 @@ impl Act {
             Act::Merge => "Join it to the current branch",
             Act::Rebase => "Its own commits, made again on this one",
             Act::Interactive => "Reorder, squash, drop or reword the commits after it",
+            Act::Undo => "The last one, if not pushed; its changes stay staged",
             Act::Reset(ResetMode::Soft) => "Keep later changes, staged",
             Act::Reset(ResetMode::Mixed) => "Keep later changes, unstaged",
             Act::Reset(ResetMode::Hard) => "Drop later and uncommitted changes",
@@ -137,11 +141,8 @@ impl Act {
         }
     }
 
-    /// `is_head`: the commit is HEAD, so there is nothing to check out,
-    /// cherry-pick or reset to. `merge`: it has several parents, and so no
-    /// patch. `free`: no git command is running. `chosen`: another commit
-    /// was chosen for comparing.
-    fn can(self, is_head: bool, merge: bool, free: bool, chosen: bool) -> bool {
+    fn can(self, now: Now) -> bool {
+        let Now { is_head, merge, undoable, free, chosen } = now;
         match self {
             Act::CopyHash | Act::CopyMessage | Act::Choose => true,
             Act::CopyPatch => !merge,
@@ -149,10 +150,26 @@ impl Act {
             Act::SavePatches => free && !merge && !is_head,
             Act::CompareHead => !is_head,
             Act::CompareChosen => chosen,
+            Act::Undo => free && undoable,
             Act::NewBranch | Act::NewTag | Act::Revert | Act::Bisect(_) => free,
             Act::Checkout | Act::CherryPick | Act::Merge | Act::Rebase | Act::Interactive | Act::Reset(_) => free && !is_head,
         }
     }
+}
+
+/// What decides which choices of the menu there are.
+#[derive(Clone, Copy, Default)]
+struct Now {
+    /// The commit is HEAD, so there is nothing to check out, cherry-pick or reset to.
+    is_head: bool,
+    /// It has several parents, and so no patch.
+    merge: bool,
+    /// It is the last commit and on no remote branch.
+    undoable: bool,
+    /// No git command is running.
+    free: bool,
+    /// Another commit was chosen for comparing.
+    chosen: bool,
 }
 
 /// The commit a menu or dialog is about.
@@ -181,11 +198,18 @@ impl Target {
     fn is_merge(&self) -> bool {
         self.repo.commits[self.commit].parents.len() > 1
     }
+
+    /// Whether it is the last commit and not pushed. The first commit has
+    /// nothing to go back to, and a merge would come back as a plain commit.
+    fn is_undoable(&self) -> bool {
+        self.is_head() && self.repo.commits[self.commit].parents.len() == 1 && !self.repo.is_pushed(self.commit)
+    }
 }
 
 enum Open {
-    /// `at` is the place in `Act::MENU` the arrow keys are on.
-    Menu { at: usize, position: Point<Pixels> },
+    /// `at` is the place in `Act::MENU` the arrow keys are on. `undoable` is
+    /// found once, as it goes through the history.
+    Menu { at: usize, undoable: bool, position: Point<Pixels> },
     /// The name is in `CommitMenu::name`, a tag's message in `message`.
     /// `checkout` is for a branch.
     Name { tag: bool, checkout: bool },
@@ -269,7 +293,8 @@ impl CommitMenu {
     }
 
     pub fn open(&mut self, target: Target, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        self.open = Some((target, Open::Menu { at: 0, position }));
+        let undoable = target.is_undoable();
+        self.open = Some((target, Open::Menu { at: 0, undoable, position }));
         self.focus.focus(window, cx);
         // Or the press that opens it gives the keyboard to the list below.
         window.prevent_default();
@@ -288,16 +313,18 @@ impl CommitMenu {
         self.running.is_none() && !target.changes.as_ref().is_some_and(|changes| changes.read(cx).is_busy())
     }
 
-    /// Another commit than this one was chosen for comparing.
-    fn has_chosen(&self, target: &Target) -> bool {
-        self.chosen.is_some_and(|id| id != target.id())
+    fn now(&self, target: &Target, undoable: bool, cx: &Context<Self>) -> Now {
+        let chosen = self.chosen.is_some_and(|id| id != target.id());
+        Now { is_head: target.is_head(), merge: target.is_merge(), undoable, free: self.is_free(target, cx), chosen }
     }
 
     fn step(&mut self, by: isize, cx: &mut Context<Self>) {
-        let Some((target, _)) = &self.open else { return };
-        let (is_head, merge, free, chosen) = (target.is_head(), target.is_merge(), self.is_free(target, cx), self.has_chosen(target));
+        let now = match &self.open {
+            Some((target, Open::Menu { undoable, .. })) => self.now(target, *undoable, cx),
+            _ => Now::default(),
+        };
         match &mut self.open {
-            Some((_, Open::Menu { at, .. })) => *at = step_menu(*at, by, is_head, merge, free, chosen),
+            Some((_, Open::Menu { at, .. })) => *at = step_menu(*at, by, now),
             Some((_, Open::Name { tag: false, checkout })) => *checkout = by < 0,
             _ => {}
         }
@@ -306,11 +333,12 @@ impl CommitMenu {
 
     fn confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some((target, open)) = &self.open else { return };
-        let (free, chosen) = (self.is_free(target, cx), self.has_chosen(target));
+        let free = self.is_free(target, cx);
         let target = target.clone();
         match open {
-            Open::Menu { at, .. } => {
-                if let Some(act) = Act::MENU[*at].filter(|act| act.can(target.is_head(), target.is_merge(), free, chosen)) {
+            Open::Menu { at, undoable, .. } => {
+                let now = self.now(&target, *undoable, cx);
+                if let Some(act) = Act::MENU[*at].filter(|act| act.can(now)) {
                     self.pick(act, target, window, cx);
                 }
             }
@@ -384,6 +412,7 @@ impl CommitMenu {
             Act::Revert => CommitOp::Revert,
             Act::Merge => CommitOp::Merge,
             Act::Rebase => CommitOp::Rebase,
+            Act::Undo => CommitOp::Undo,
             Act::Reset(mode) => CommitOp::Reset(mode),
             Act::Bisect(mark) => CommitOp::Bisect(mark),
         };
@@ -475,19 +504,28 @@ impl CommitMenu {
         self.result = None;
         let (path, id, is_merge) = (target.repo.path.clone(), target.id(), target.repo.commits[target.commit].parents.len() > 1);
         let job = {
-            let op = op.clone();
-            cx.background_spawn(async move { commit_ops::run(&path, &op, id, is_merge) })
+            let (op, handle) = (op.clone(), target.repo.handle.clone());
+            cx.background_spawn(async move {
+                commit_ops::run(&path, &op, id, is_merge)?;
+                // Its message is for the commit box.
+                Ok((op == CommitOp::Undo).then(|| git::commit_text(&handle.to_thread_local(), id).ok()).flatten())
+            })
         };
         self.job = cx.spawn(async move |this, cx| {
-            let result = job.await;
+            let result: anyhow::Result<Option<git::CommitText>> = job.await;
             if let Some(changes) = changes {
-                changes.update(cx, |changes, cx| changes.release(cx));
+                changes.update(cx, |changes, cx| {
+                    changes.release(cx);
+                    if let Ok(Some(text)) = &result {
+                        changes.give_back(&text.message, cx);
+                    }
+                });
             }
             this.update(cx, |this, cx| {
                 this.running = None;
                 let moved = result.is_ok() && op.moves_head();
                 this.result = Some(match result {
-                    Ok(()) => Ok(op.done(&short)),
+                    Ok(_) => Ok(op.done(&short)),
                     Err(error) => Err((title(&op).into(), parts::git_said(&format!("{error:#}")))),
                 });
                 cx.emit(CommitEvent::Done { moved });
@@ -498,11 +536,10 @@ impl CommitMenu {
         cx.notify();
     }
 
-    fn menu(&self, target: &Target, at: usize, theme: &'static Theme, cx: &mut Context<Self>) -> gpui::Div {
-        let (is_head, merge, free, chosen) = (target.is_head(), target.is_merge(), self.is_free(target, cx), self.has_chosen(target));
+    fn menu(&self, at: usize, now: Now, theme: &'static Theme, cx: &mut Context<Self>) -> gpui::Div {
         let rows = Act::MENU.iter().enumerate().map(|(i, act)| {
             let Some(act) = act else { return parts::menu_line(theme).into_any_element() };
-            let can = act.can(is_head, merge, free, chosen);
+            let can = act.can(now);
             parts::menu_item(i, act.label(), act.hint(), i == at, can, theme)
                 .debug_selector(|| format!("commit-{}", act.label()))
                 .when(can, |row| {
@@ -587,6 +624,7 @@ fn title(op: &CommitOp) -> &'static str {
         CommitOp::Revert => "Revert",
         CommitOp::Merge => "Merge",
         CommitOp::Rebase => "Rebase",
+        CommitOp::Undo => "Undo commit",
         CommitOp::Reset(ResetMode::Soft) => "Reset (soft)",
         CommitOp::Reset(ResetMode::Mixed) => "Reset (mixed)",
         CommitOp::Reset(ResetMode::Hard) => "Reset (hard)",
@@ -596,10 +634,10 @@ fn title(op: &CommitOp) -> &'static str {
 }
 
 /// The next place in the menu up or down that can be picked, or `at`.
-fn step_menu(at: usize, by: isize, is_head: bool, merge: bool, free: bool, chosen: bool) -> usize {
+fn step_menu(at: usize, by: isize, now: Now) -> usize {
     let mut next = at;
     while let Some(to) = next.checked_add_signed(by.signum()).filter(|&to| by != 0 && to < Act::MENU.len()) {
-        if Act::MENU[to].is_some_and(|act| act.can(is_head, merge, free, chosen)) {
+        if Act::MENU[to].is_some_and(|act| act.can(now)) {
             return to;
         }
         next = to;
@@ -612,7 +650,7 @@ impl Render for CommitMenu {
         let Some((target, open)) = &self.open else { return gpui::Empty.into_any_element() };
         let theme = Theme::of(window, cx);
         let panel = match open {
-            Open::Menu { at, .. } => self.menu(target, *at, theme, cx),
+            Open::Menu { at, undoable, .. } => self.menu(*at, self.now(target, *undoable, cx), theme, cx),
             _ => self.dialog(target, open, theme, cx),
         };
         let panel = panel
@@ -648,15 +686,15 @@ mod tests {
 
     #[test]
     fn steps_over_lines_and_what_cannot_be_done() {
-        let down = |is_head, free, chosen| {
+        let down = |now: Now| {
             let mut at = 0;
             let mut seen = vec![Act::MENU[0].unwrap()];
             loop {
-                let next = step_menu(at, 1, is_head, false, free, chosen);
+                let next = step_menu(at, 1, now);
                 if next == at {
                     // And all the way back up.
                     for _ in 0..seen.len() {
-                        at = step_menu(at, -1, is_head, false, free, chosen);
+                        at = step_menu(at, -1, now);
                     }
                     assert_eq!(at, 0);
                     return seen;
@@ -665,10 +703,12 @@ mod tests {
                 at = next;
             }
         };
-        assert_eq!(down(false, true, true).len(), 22);
+        assert_eq!(down(Now { free: true, chosen: true, ..Now::default() }).len(), 22);
         let bisect = [Act::Bisect(Mark::Bad), Act::Bisect(Mark::Good), Act::Bisect(Mark::Skip)];
         let head = [Act::CopyHash, Act::CopyMessage, Act::CopyPatch, Act::Choose, Act::SavePatch, Act::NewBranch, Act::NewTag, Act::Revert];
-        assert_eq!(down(true, true, false), [&head[..], &bisect[..]].concat());
-        assert_eq!(down(false, false, false), [Act::CopyHash, Act::CopyMessage, Act::CopyPatch, Act::CompareHead, Act::Choose]);
+        let at_head = Now { is_head: true, free: true, ..Now::default() };
+        assert_eq!(down(at_head), [&head[..], &bisect[..]].concat());
+        assert_eq!(down(Now { undoable: true, ..at_head }), [&head[..], &[Act::Undo], &bisect[..]].concat());
+        assert_eq!(down(Now::default()), [Act::CopyHash, Act::CopyMessage, Act::CopyPatch, Act::CompareHead, Act::Choose]);
     }
 }

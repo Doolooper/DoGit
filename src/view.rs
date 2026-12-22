@@ -6838,6 +6838,28 @@ mod tests {
     }
 
     #[gpui::test]
+    fn the_last_commit_is_undone_unless_it_is_pushed(cx: &mut TestAppContext) {
+        let (_tmp, repo) = branched();
+        git(&repo, &["update-ref", "refs/remotes/origin/main", "main~1"]);
+        let last = || git(&repo, &["log", "-1", "--format=%s"]).trim().to_string();
+        let (view, cx) = &mut open(&repo, cx);
+        let changes = view.read_with(cx, |view, _| view.changes.clone().unwrap());
+        let message = |cx: &mut VisualTestContext| changes.read_with(cx, |changes, cx| changes.message().read(cx).text().to_string());
+
+        choose(view, "third", "Undo commit", cx);
+        keys(cx, "enter");
+        assert_eq!((last().as_str(), head(&repo).as_str()), ("second", "main"));
+        assert_eq!(selected_message(view, cx), "second");
+        assert_eq!(git(&repo, &["status", "--porcelain"]).trim(), "M  a.txt");
+        assert_eq!(message(cx), "third", "to commit it again");
+
+        // This one is on the remote: a click on it does nothing.
+        choose(view, "second", "Copy hash", cx);
+        press_on("commit-Undo commit", MouseButton::Left, cx);
+        assert_eq!(last(), "second");
+    }
+
+    #[gpui::test]
     fn cherry_picks_and_reverts(cx: &mut TestAppContext) {
         let (_tmp, repo) = branched();
         git(&repo, &["checkout", "-q", "topic/a"]);

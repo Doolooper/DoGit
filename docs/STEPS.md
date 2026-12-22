@@ -2651,6 +2651,16 @@ UI work (steps 23–25) is closed for now.
       not yet tried on a Mac.
     - Binary on Windows 10,678,272 → 10,715,648 bytes (+37,376); tests 423.
       Tried by hand on Windows.
+77. ✅ **Undo the last commit** (a request).
+    - "Undo commit" in the right-click menu of a commit, for the last one
+      while no remote branch has it (`RepoData::is_pushed`, as last fetched
+      or pushed). `git reset --soft <commit>~1`, without a question: its
+      changes stay staged, and its message goes to the commit box unless
+      something is written there.
+    - Not for the first commit, which has nothing before it, nor a merge,
+      whose changes would come back as those of a plain commit; Reset is
+      there for that. Nothing is done if HEAD moved since the menu opened.
+    - Binary on Windows 10,715,648 → 10,722,816 bytes (+7,168); tests 427.
 
 Check timings on any repo with (`DOGIT_TEST_FILE` adds one file's
 history, blame and highlighting):

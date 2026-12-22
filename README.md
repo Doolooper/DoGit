@@ -23,7 +23,9 @@ as they do on the command line.
   message is an annotated one), cherry-pick or revert it, merge it into the
   current branch or rebase the current branch onto it, rebase the commits
   after it interactively, or reset the
-  current branch to it.
+  current branch to it. "Undo commit" takes back the last commit while no
+  remote branch has it: its changes stay staged, and its message goes back
+  to the commit box.
 - **Search** (⌘F / Ctrl+F): filters the history as you type, by summary,
   author, hash, branch or tag, with the matches highlighted. A word that is
   nowhere is looked for by its letters: "tlbr" finds "toolbar". Enter and

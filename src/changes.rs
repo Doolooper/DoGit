@@ -696,6 +696,14 @@ impl Changes {
         self.info = Some("No longer amending: the last commit changed, or another operation began".into());
     }
 
+    /// Put the message of a commit that was undone in the field, to commit
+    /// it again, unless the user wrote something there.
+    pub fn give_back(&mut self, text: &str, cx: &mut Context<Self>) {
+        if self.amend.is_none() && (self.message.read(cx).text().trim().is_empty() || self.untouched_template(cx)) {
+            self.message.update(cx, |message, cx| message.set_text(text.trim_end(), cx));
+        }
+    }
+
     /// Put git's message for Continue in the field, unless the user wrote
     /// something else there; take it away when the operation is over.
     fn take_prepared(&mut self, cx: &mut Context<Self>) {

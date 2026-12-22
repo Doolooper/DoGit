@@ -1,6 +1,7 @@
 //! What the history's right-click menu does to a commit: check it out,
 //! put a branch or tag on it, cherry-pick or revert it, merge it into the
-//! current branch or rebase that onto it, or reset the current branch to it. Every one runs through the `git` CLI, like the
+//! current branch or rebase that onto it, undo it when it is the last one, or
+//! reset the current branch to it. Every one runs through the `git` CLI, like the
 //! other writes, so the user's hooks and config apply.
 //!
 //! Which operations ask first, what they say, the git arguments and the
@@ -9,7 +10,7 @@
 
 use std::path::Path;
 
-use anyhow::Result;
+use anyhow::{Result, ensure};
 use gix::ObjectId;
 
 use crate::bisecting::{self, Mark};
@@ -69,6 +70,8 @@ pub enum CommitOp {
     Merge,
     /// `git rebase <commit>`: the current branch's own commits made again on it.
     Rebase,
+    /// `git reset --soft <commit>~1`: the last commit goes, its changes stay staged.
+    Undo,
     /// `git reset --soft|--mixed|--hard <commit>`
     Reset(ResetMode),
     /// `git bisect good|bad|skip <commit>`, after `git bisect start` for the first.
@@ -106,6 +109,7 @@ impl CommitOp {
             }
             CommitOp::Merge => vec!["merge".into(), "--no-edit".into(), id],
             CommitOp::Rebase => vec!["rebase".into(), id],
+            CommitOp::Undo => vec!["reset".into(), "--soft".into(), format!("{id}~1")],
             CommitOp::Reset(mode) => vec!["reset".into(), mode.flag().into(), id],
             CommitOp::Bisect(mark) => vec!["bisect".into(), mark.word().into(), id],
             CommitOp::BisectStop => vec!["bisect".into(), "reset".into()],
@@ -147,6 +151,7 @@ impl CommitOp {
             CommitOp::Revert => format!("Reverting {short}…"),
             CommitOp::Merge => format!("Merging {short}…"),
             CommitOp::Rebase => format!("Rebasing onto {short}…"),
+            CommitOp::Undo => format!("Undoing {short}…"),
             CommitOp::Reset(mode) => format!("Resetting ({}) to {short}…", mode.name().to_lowercase()),
             CommitOp::Bisect(mark) => format!("Marking {short} {}…", mark.word()),
             CommitOp::BisectStop => "Ending the bisect…".into(),
@@ -164,6 +169,7 @@ impl CommitOp {
             CommitOp::Revert => format!("Reverted {short}"),
             CommitOp::Merge => format!("Merged {short}"),
             CommitOp::Rebase => format!("Rebased onto {short}"),
+            CommitOp::Undo => format!("Undid {short}; its changes are staged"),
             CommitOp::Reset(mode) => format!("Reset ({}) to {short}", mode.name().to_lowercase()),
             CommitOp::Bisect(Mark::Skip) => format!("Skipped {short}"),
             CommitOp::Bisect(mark) => format!("Marked {short} {}", mark.word()),
@@ -183,6 +189,8 @@ pub fn run(repo: &Path, op: &CommitOp, id: ObjectId, is_merge: bool) -> Result<(
     match op {
         CommitOp::Bisect(mark) => return bisecting::mark(repo, *mark, id),
         CommitOp::BisectStop => return bisecting::stop(repo),
+        // One made meanwhile, in a terminal, would go with it.
+        CommitOp::Undo => ensure!(ObjectId::from_hex(run_git(repo, &["rev-parse", "HEAD"], None)?.trim().as_bytes())? == id, "It is not the last commit any more"),
         _ => {}
     }
     let args = op.args(id, is_merge);
@@ -235,6 +243,7 @@ mod tests {
         assert_eq!(args(CommitOp::CherryPick, true), format!("cherry-pick -m 1 {A}"));
         assert_eq!(args(CommitOp::Revert, true), format!("revert --no-edit -m 1 {A}"));
         assert_eq!(args(CommitOp::Reset(ResetMode::Hard), false), format!("reset --hard {A}"));
+        assert_eq!(args(CommitOp::Undo, false), format!("reset --soft {A}~1"));
         assert_eq!(args(CommitOp::Merge, true), format!("merge --no-edit {A}"));
         assert_eq!(args(CommitOp::Rebase, false), format!("rebase {A}"));
     }
@@ -310,6 +319,15 @@ mod tests {
         run(dir, &CommitOp::Reset(ResetMode::Hard), first, false).unwrap();
         assert_eq!(head(dir), first.to_string());
         assert_eq!(git(dir, &["status", "--porcelain"]).trim(), "");
+
+        // Undo takes the last commit only, and keeps its changes staged.
+        let third = commit(dir, "c.txt", "three\n", "third");
+        assert!(run(dir, &CommitOp::Undo, first, false).is_err());
+        assert_eq!(head(dir), third.to_string());
+        run(dir, &CommitOp::Undo, third, false).unwrap();
+        assert_eq!(head(dir), first.to_string());
+        assert_eq!(git(dir, &["status", "--porcelain"]).trim(), "A  c.txt");
+        git(dir, &["reset", "-q", "--hard"]);
 
         run(dir, &CommitOp::Checkout, second, false).unwrap();
         assert_eq!(git(dir, &["branch", "--show-current"]).trim(), "", "detached");

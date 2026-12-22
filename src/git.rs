@@ -93,6 +93,24 @@ pub fn commit_text(repo: &gix::Repository, id: ObjectId) -> Result<CommitText> {
     Ok(CommitText { message, author_email })
 }
 
+impl RepoData {
+    /// Whether a remote branch, as last fetched or pushed, has commit `at` (a row of `commits`).
+    pub fn is_pushed(&self, at: usize) -> bool {
+        // Children come before their parents, so only the rows above it can lead to it.
+        let mut next: Vec<usize> = self.remote_branches.iter().filter_map(|branch| self.index_of.get(&branch.target?).copied()).filter(|&i| i <= at).collect();
+        let mut seen = vec![false; at + 1];
+        while let Some(i) = next.pop() {
+            if i == at {
+                return true;
+            }
+            if !std::mem::replace(&mut seen[i], true) {
+                next.extend(self.commits[i].parents.iter().filter_map(|id| self.index_of.get(id).copied()).filter(|&i| i <= at));
+            }
+        }
+        false
+    }
+}
+
 /// Reads the messages of many commits, one after the other.
 pub struct Messages {
     repo: gix::Repository,
@@ -739,6 +757,33 @@ mod tests {
         // Without origin/HEAD, main is the default.
         git(&repo, &["update-ref", "-d", "--no-deref", "refs/remotes/origin/HEAD"]);
         assert_eq!(super::load(&repo).unwrap().default_remote_branches, ["origin/main"]);
+    }
+
+    #[test]
+    fn a_commit_is_pushed_when_a_remote_branch_has_it() {
+        use crate::worktree::tests_support::{git, temp_repo};
+        let (_tmp, repo) = temp_repo();
+        let commit = |message: &str| git(&repo, &["commit", "-q", "--allow-empty", "-m", message]);
+        let pushed = || {
+            let data = super::load(&repo).unwrap();
+            let mut names: Vec<_> = (0..data.commits.len()).filter(|&i| data.is_pushed(i)).map(|i| data.commits[i].summary.clone()).collect();
+            names.sort();
+            names.join(" ")
+        };
+        commit("a");
+        commit("b");
+        assert_eq!(pushed(), "", "no remote");
+        git(&repo, &["remote", "add", "origin", "https://example.invalid/r.git"]);
+        git(&repo, &["update-ref", "refs/remotes/origin/main", "HEAD~1"]);
+        assert_eq!(pushed(), "a");
+        // Through a merge on another remote branch.
+        git(&repo, &["switch", "-q", "-c", "topic", "HEAD~1"]);
+        commit("c");
+        git(&repo, &["merge", "-q", "--no-ff", "-m", "d", "main"]);
+        git(&repo, &["update-ref", "refs/remotes/origin/topic", "HEAD"]);
+        git(&repo, &["switch", "-q", "main"]);
+        commit("e");
+        assert_eq!(pushed(), "a b c d");
     }
 
     #[test]
