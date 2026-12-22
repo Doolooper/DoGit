@@ -61,6 +61,7 @@ from egui cheap: no Git or layout code had to change for it.
 | `src/highlight.rs` | Syntax highlighting: languages by file name, a scanner per line with the state carried between lines, block comments nested where the language does (tested) | No |
 | `src/errlog.rs` | The error log: failed git commands, load failures and panics appended to `dogit.log` with the time, moved aside past 1 MB, and read back newest first (tested) | No |
 | `src/file_history.rs` | One file's commits across renames and copies, a name at a time and newer names first, a folder's commits, and a file's blame (`git blame --porcelain`) in a commit or the working copy, parsed (tested) | No |
+| `src/selection.rs` | Text selected in a diff or blame: characters, words or lines, on one side of a diff side by side, and what is copied (tested) | No |
 | `src/find.rs` | Where a text is in the lines of a diff or blame (match case, whole words), and the match after a place (tested) | No |
 | `src/search.rs` | History search: words of a query matched in summary, author, hash start and ref names, ignoring case, and in whole messages if asked, with the offsets to highlight; the filters narrow the commits first (tested) | No |
 | `src/filters.rs` | The search's filters (`author:`, `after:`, `before:`, `path:`, `code:`, `regex:`): the text split into words and filters, quotes kept together, dates, and the commits a path's log lists (tested) | No |
@@ -89,6 +90,7 @@ from egui cheap: no Git or layout code had to change for it.
 | `src/stash_form.rs` | What is asked before stashing, for Changes and Stashes: the message and what to take | Yes |
 | `src/files.rs` | The changed files of a commit or a stash as a folder tree: rows, closed folders, the cursor | Yes |
 | `src/diff_view.rs` | The diff panel, used by all modes, in one column or side by side, and its switches (-w, whole file, side by side) | Yes |
+| `src/code_select.rs` | Selecting the text of a diff or blame with the mouse, scrolling while it is held past the edge, and copying it | Yes |
 | `src/find_bar.rs` | The bar that finds text in a diff or blame, its marks and icon | Yes |
 | `src/blame_view.rs` | The lines of a blame, in the same panel, and the line picked with the keys | Yes |
 | `src/gitlog.rs` | The git commands run and git's answers, the newest 300 in memory; which only read (tested) | No |
@@ -2611,6 +2613,23 @@ UI work (steps 23–25) is closed for now.
       ends; the user's lines, a key of theirs and an unreadable one stay;
       nothing the second time or without the section; the file saved once.
     - Binary on Windows 10,629,120 → 10,632,192 bytes (+3,072); tests 414.
+      Tried by hand on Windows.
+75. ✅ **Select and copy text in diffs and blame** (a request).
+    - Dragging over the code selects it, in History, Changes and Stashes, in
+      one column, side by side (only the side it began on) and in the
+      blame. Two clicks take a word, three a line; Shift+click goes on.
+      Ctrl+C copies, Ctrl+A takes all. Signs, line numbers and hunk headers
+      are not copied (`selection.rs`, `code_select.rs`).
+    - Held above or below the text, a drag scrolls it.
+    - A right-click on the code has Copy, or Copy line when nothing is
+      selected, and Select all.
+    - In Changes a click on a line still picks it to stage; dragging picks
+      lines from the line numbers now, not from the code. Ctrl+C is the
+      selected text, or else the picked lines as a patch.
+    - The blame keeps its tabs, which it made four spaces when it was read.
+    - Left for later: a drag past the left or right edge does not scroll
+      sideways.
+    - Binary on Windows 10,632,192 → 10,678,272 bytes (+46,080); tests 421.
       Tried by hand on Windows.
 
 Check timings on any repo with (`DOGIT_TEST_FILE` adds one file's

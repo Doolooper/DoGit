@@ -7,10 +7,11 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use anyhow::{Result, bail};
-use gpui::{App, ClipboardItem, Context, Div, Hsla, MouseButton, MouseDownEvent, MouseMoveEvent, ScrollStrategy, Window, actions, div, prelude::*};
+use gpui::{App, ClipboardItem, Context, Div, Hsla, MouseButton, MouseDownEvent, MouseMoveEvent, ScrollStrategy, Window, div, prelude::*};
 
 use super::{Changes, Moves, Outcome, Place, Side, resolve};
 use crate::diff::{self, ChangeKind, FileDiff, LineKind};
+use crate::code_select::{self, CodeSelect, CopyCode, SelectCode};
 use crate::diff_view::{self, Picking};
 use crate::find_bar;
 use crate::discard::Discard;
@@ -23,13 +24,6 @@ use crate::patches::{self, Shape};
 use crate::shortcuts::Action;
 use crate::theme::{Theme, color};
 use crate::worktree::{self, StatusEntry};
-
-actions!(lines, [CopyPatch]);
-
-/// Ctrl+C copies the picked lines as a patch.
-pub fn bindings(cx: &App) -> Vec<gpui::KeyBinding> {
-    vec![keys::bind("secondary-c", CopyPatch, "Lines", cx)]
-}
 
 /// How the file is changed on that side, for the lines above its patch.
 fn shape(entry: &StatusEntry, side: Side) -> Shape<'_> {
@@ -116,15 +110,18 @@ impl Changes {
     fn leave_lines(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.pick = None;
         self.blame_at = None;
+        self.select.update(cx, CodeSelect::clear);
         self.focus.focus(window, cx);
         cx.notify();
     }
 
     fn step_lines(&mut self, by: isize, extend: bool, cx: &mut Context<Self>) {
-        let Some((diff, ..)) = self.split() else {
+        if self.split().is_none() {
             // Nothing to pick here: the keys go through the files as before.
             return self.step(by, cx);
-        };
+        }
+        self.select.update(cx, CodeSelect::clear);
+        let Some((diff, ..)) = self.split() else { return };
         let pick = match self.pick.clone() {
             Some(mut pick) => {
                 pick.step(diff, by, extend);
@@ -147,7 +144,13 @@ impl Changes {
         }
     }
 
+    /// The mouse went down on line `i`. Moving on from its numbers picks more
+    /// lines, and from its code selects text.
     fn press_line(&mut self, i: usize, event: &MouseDownEvent, cx: &mut Context<Self>) {
+        let on_code = self.select.read(cx).is_dragging();
+        if !on_code {
+            self.select.update(cx, CodeSelect::clear);
+        }
         let Some((diff, ..)) = self.split() else { return };
         let pick = match self.pick.clone() {
             Some(mut pick) if event.modifiers.shift => {
@@ -158,7 +161,7 @@ impl Changes {
             _ => Pick::press(diff, i),
         };
         self.pick = pick;
-        self.dragging = self.pick.is_some();
+        self.dragging = self.pick.is_some() && !on_code;
         cx.notify();
     }
 
@@ -181,6 +184,13 @@ impl Changes {
             patches::whole(&entry.path, shape(&entry, side), &sides.old, &sides.new, &diff)
         });
         self.copied(made, entry.path.clone(), cx);
+    }
+
+    /// Ctrl+C: the text that is selected, or else the picked lines as a patch.
+    fn copy_code(&mut self, cx: &mut Context<Self>) {
+        if !self.select.update(cx, |select, cx| select.copy(cx)) {
+            self.copy_picked(cx);
+        }
     }
 
     /// Copy the picked lines as a patch: one that makes only their changes.
@@ -249,13 +259,14 @@ impl Changes {
         let split = self.split().map(|(_, _, side)| side);
         // The lists' context says which keys stage, unstage or discard.
         let side = split.filter(|_| self.pick.is_some()).or(self.cursor.as_ref().map(|(side, _)| *side));
-        let context = side.map_or("Lines".into(), |side| format!("Lines {side:?}"));
+        let context = side.map_or("Lines Code".into(), |side| format!("Lines Code {side:?}"));
         let (text, scroll) = if self.blame_on { (self.blame_text(), &self.blame_scroll) } else { (diff_view::text(self.diff.as_ref()), &self.diff_scroll) };
+        let select = self.select.update(cx, |select, cx| select.look_in(text.clone(), scroll, cx));
         let marks = self.find.update(cx, |find, cx| find.look_in(text, scroll, cx));
         // In the blame no lines are picked: the keys go through them, and Enter shows a line's commit.
         let blame = self.blame_on.then(|| {
-            div()
-                .key_context("Blame")
+            code_select::on_keys(div(), &self.select)
+                .key_context("Blame Code")
                 .track_focus(&self.lines_focus)
                 .on_action(cx.listener(|this, _: &Up, _, cx| this.step_blame(-1, cx)))
                 .on_action(cx.listener(|this, _: &Down, _, cx| this.step_blame(1, cx)))
@@ -267,7 +278,7 @@ impl Changes {
                 .on_action(cx.listener(|this, _: &CloseSearch, window, cx| this.leave_lines(window, cx)))
                 .flex_1()
                 .min_h_0()
-                .child(self.blame_body(marks.clone(), theme, cx))
+                .child(self.blame_body(marks.clone(), select.clone(), theme, cx))
         });
         let body = div()
             .key_context(context.as_str())
@@ -283,7 +294,8 @@ impl Changes {
             .on_action(cx.listener(|this, _: &Expand, _, cx| this.narrow(true, cx)))
             .on_action(cx.listener(|this, _: &Collapse, _, cx| this.narrow(false, cx)))
             .on_action(cx.listener(|this, _: &CloseSearch, window, cx| this.leave_lines(window, cx)))
-            .on_action(cx.listener(|this, _: &CopyPatch, _, cx| this.copy_picked(cx)))
+            .on_action(cx.listener(|this, _: &CopyCode, _, cx| this.copy_code(cx)))
+            .on_action(cx.listener(|this, _: &SelectCode, _, cx| this.select.update(cx, CodeSelect::select_all)))
             .on_action(cx.listener(|this, action: &ToggleStaged, window, cx| match this.split().map(|(_, _, side)| side) {
                 Some(side) if this.pick.is_some() => this.take_picked(Self::toggles(side), window, cx),
                 _ => this.toggle_staged(action, window, cx),
@@ -294,7 +306,7 @@ impl Changes {
             }))
             .flex_1()
             .min_h_0()
-            .child(diff_view::body(self.diff.as_ref(), &self.diff_scroll, split.map(|side| self.picking(side, theme, cx)), marks, theme, cx));
+            .child(diff_view::body(self.diff.as_ref(), &self.diff_scroll, split.map(|side| self.picking(side, theme, cx)), marks, select, theme, cx));
         let body = blame.unwrap_or(body);
         div()
             .flex()
@@ -312,6 +324,7 @@ impl Changes {
                     }),
             )
             .child(self.find.clone())
+            .child(self.select.clone())
             .child(body)
     }
 
@@ -321,7 +334,7 @@ impl Changes {
         let count = self.pick.as_ref().map_or("lines".into(), |pick| partial::count(pick.lines()));
         let enabled = self.pick.is_some() && !self.busy;
         let button = |act: Act, id: &'static str, dots: &str, action: Action, cx: &mut Context<Self>| {
-            let about = if self.pick.is_some() { "Only the lines that are picked" } else { "Click or drag over changed lines to pick them" };
+            let about = if self.pick.is_some() { "Only the lines that are picked" } else { "Click a changed line, or drag over the line numbers, to pick lines" };
             parts::button(id, format!("{} {count}{dots}", verb(act)), enabled, theme)
                 .on_click(cx.listener(move |this, _, window, cx| this.take_picked(act, window, cx)))
                 .debug_selector(move || id.into())
@@ -330,7 +343,7 @@ impl Changes {
         let toggle = if side == Side::Staged { (Act::Unstage, Action::Unstage) } else { (Act::Stage, Action::Stage) };
         let mut buttons = Vec::new();
         let copy = if cfg!(target_os = "macos") { "Cmd+C" } else { "Ctrl+C" };
-        let about = if self.pick.is_some() { format!("Copy the picked lines as a patch ({copy})") } else { "Click or drag over changed lines to pick them, then copy them as a patch".into() };
+        let about = if self.pick.is_some() { format!("Copy the picked lines as a patch ({copy})") } else { "Click a changed line, or drag over the line numbers, to pick lines, then copy them as a patch".into() };
         buttons.push(
             parts::button("copy-lines", "", self.pick.is_some(), theme)
                 .icon(icons::COPY)

@@ -31,6 +31,7 @@ use crate::difftool;
 use crate::field::{Changed, Field};
 use crate::file_history;
 use crate::find;
+use crate::code_select::{self, CodeSelect, Selected as TextSelected};
 use crate::find_bar::{self, FindBar};
 use crate::files::{self, Files};
 use crate::file_menu::{Ask, FileMenu, MenuEvent, Target};
@@ -300,6 +301,8 @@ pub struct DoGit {
     /// The diff or blame, once it was clicked.
     diff_focus: FocusHandle,
     find: Entity<FindBar>,
+    /// The text selected in the diff or blame.
+    select: Entity<CodeSelect>,
     following: Option<Following>,
     /// The diff panel shows the file's blame instead.
     blame: bool,
@@ -516,6 +519,10 @@ impl DoGit {
         let (focus, files_focus) = (cx.focus_handle(), cx.focus_handle());
         cx.on_focus(&focus, window, |this, _, _| this.in_files = false).detach();
         cx.on_focus(&files_focus, window, |this, _, _| this.in_files = true).detach();
+        let select = cx.new(|cx| CodeSelect::new(diff_focus.clone(), false, cx));
+        cx.observe(&select, |_, _, cx| cx.notify()).detach();
+        // It would not stand out on the line of the blame, which has the same colour.
+        cx.subscribe(&select, |this, _, _: &TextSelected, _| this.blame_at = None).detach();
         // The line of the blame is shown while the keys are there.
         cx.on_blur(&diff_focus, window, |this, _, cx| {
             this.blame_at = None;
@@ -559,6 +566,7 @@ impl DoGit {
             history: UniformListScrollHandle::new(),
             diff_scroll: UniformListScrollHandle::new(),
             find: cx.new(|cx| FindBar::new(diff_focus.clone(), cx)),
+            select,
             diff_focus,
             following: None,
             blame: false,
@@ -2692,9 +2700,10 @@ impl DoGit {
             (true, Some(Ok(blame))) => (Some(find::Text::Blame(Arc::clone(blame))), &self.blame_scroll),
             (true, _) => (None, &self.blame_scroll),
         };
+        let select = self.select.update(cx, |select, cx| select.look_in(text.clone(), scroll, cx));
         let marks = self.find.update(cx, |find, cx| find.look_in(text, scroll, cx));
         let body = match (self.blame, file, &selected.blame) {
-            (false, ..) => diff_view::body(selected.diff.as_ref(), &self.diff_scroll, None, marks, theme, cx),
+            (false, ..) => diff_view::body(selected.diff.as_ref(), &self.diff_scroll, None, marks, select, theme, cx),
             (true, None, _) => gpui::Empty.into_any_element(),
             (true, Some(file), _) if file.is_submodule => diff_view::note("A submodule has no blame.", weak),
             (true, Some(file), _) if !can_blame(file) => diff_view::note("The file was deleted in this commit.", weak),
@@ -2721,22 +2730,23 @@ impl DoGit {
                     .ok();
                 };
                 let current = loaded.repo.commits[selected.commit].id;
-                blame_view::body(blame, current, &self.blame_scroll, marks, self.blame_at, theme, Rc::new(pick), Rc::new(press))
+                blame_view::body(blame, current, &self.blame_scroll, marks, select, self.blame_at, theme, Rc::new(pick), Rc::new(press))
             }
         };
-        div()
+        code_select::on_keys(div(), &self.select)
+            .key_context(if self.blame { "Blame Code" } else { "Code" })
             .flex()
             .flex_col()
             .child(diff_view::header(label, selected.diff.as_ref(), theme).child(switch).when(!self.blame, |el| el.child(diff_view::switches(theme, cx))).child(find_bar::switch(&self.find, theme, cx)))
             .child(self.find.clone())
+            .child(self.select.clone())
             .child(div().flex_1().min_h_0().child(body))
             // Where the keyboard is, so is what is searched.
             .track_focus(&self.diff_focus)
             .on_action(cx.listener(|this, _: &Search, window, cx| this.find.update(cx, |find, cx| find.open(window, cx))))
             // In the blame the keys go through its lines, and Enter shows a line's commit.
             .when(self.blame, |el| {
-                el.key_context("Blame")
-                    .on_action(cx.listener(|this, _: &Up, _, cx| this.step_blame(-1, cx)))
+                el.on_action(cx.listener(|this, _: &Up, _, cx| this.step_blame(-1, cx)))
                     .on_action(cx.listener(|this, _: &Down, _, cx| this.step_blame(1, cx)))
                     .on_action(cx.listener(|this, _: &PageUp, _, cx| this.step_blame(-parts::page(&this.blame_scroll, diff_view::ROW, cx), cx)))
                     .on_action(cx.listener(|this, _: &PageDown, _, cx| this.step_blame(parts::page(&this.blame_scroll, diff_view::ROW, cx), cx)))
@@ -3950,6 +3960,144 @@ mod tests {
         press_on("stage-hunk-0", MouseButton::Left, cx);
         assert_eq!(staged_lines(&repo), "-a -b +A +B");
         assert_eq!(lists(changes, cx), ["", "two.txt", "one.txt"]);
+    }
+
+    /// Drag from the start of the code of a line to the end of another's, or the other way round.
+    fn drag_code(from: &'static str, to: &'static str, back: bool, cx: &mut VisualTestContext) {
+        let [first, last] = [from, to].map(|row| cx.debug_bounds(row).unwrap_or_else(|| panic!("no {row} on the screen")));
+        let ends = [point(first.left() + px(1.0), first.center().y), point(last.right() - px(20.0), last.center().y)];
+        let [from, to] = if back { [ends[1], ends[0]] } else { ends };
+        cx.simulate_mouse_move(from, None, Modifiers::none());
+        cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+        cx.run_until_parked();
+    }
+
+    fn copied_text(cx: &mut VisualTestContext) -> String {
+        keys(cx, &cmd("c"));
+        cx.read_from_clipboard().and_then(|item| item.text()).unwrap_or_default()
+    }
+
+    fn click_times(at: gpui::Point<gpui::Pixels>, click_count: usize, cx: &mut VisualTestContext) {
+        for click_count in 1..=click_count {
+            cx.simulate_event(gpui::MouseDownEvent { position: at, button: MouseButton::Left, modifiers: Modifiers::none(), click_count, first_mouse: false });
+            cx.simulate_event(gpui::MouseUpEvent { position: at, button: MouseButton::Left, modifiers: Modifiers::none(), click_count });
+        }
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn text_of_a_changed_files_diff_is_selected_and_copied(cx: &mut TestAppContext) {
+        let (_tmp, repo) = two_hunks();
+        let (_view, changes, cx) = &mut open_changes(&repo, cx);
+        let picked = |cx: &mut VisualTestContext| changes.read_with(cx, |c, _| c.picked());
+        // Header, -a -b +A +B, three lines; header, three lines, -y -z +Y +Z.
+        drag_code("code-2", "code-5", false, cx);
+        assert_eq!((copied_text(cx), picked(cx)), ("b\nA\nB\n0".into(), "".into()), "without signs, and no lines picked");
+        drag_code("code-6", "code-9", true, cx);
+        assert_eq!(copied_text(cx), "1\n2\n7", "a hunk's header is not text");
+        // A click still picks the line, and Ctrl+C is then its patch.
+        press_on("line-1", MouseButton::Left, cx);
+        assert_eq!(picked(cx), "-a");
+        assert!(copied_text(cx).contains("@@"));
+        // The keys pick lines again too.
+        drag_code("code-2", "code-3", false, cx);
+        assert_eq!(copied_text(cx), "b\nA");
+        keys(cx, "down");
+        assert_ne!(picked(cx), "");
+        assert!(copied_text(cx).contains("@@"));
+        keys(cx, &cmd("a"));
+        assert_eq!((copied_text(cx), picked(cx)), ("a\nb\nA\nB\n0\n1\n2\n7\n8\n9\ny\nz\nY\nZ".into(), "".into()));
+
+        // Side by side only the side it began on.
+        press_on("side-by-side-switch", MouseButton::Left, cx);
+        drag_code("code-1", "code-2", false, cx);
+        assert_eq!(copied_text(cx), "a\nb");
+        drag_code("code-3", "code-5", false, cx);
+        assert_eq!(copied_text(cx), "A\nB\n0");
+        // Going over the other side goes on in its own.
+        drag_code("code-1", "code-4", false, cx);
+        assert_eq!(copied_text(cx), "a\nb");
+    }
+
+    #[gpui::test]
+    fn text_of_a_commits_diff_and_blame_is_selected_and_copied(cx: &mut TestAppContext) {
+        let (_tmp, repo) = temp_repo();
+        let long: String = (0..200).map(|i| format!("\tlet größe = {i};\n")).collect();
+        std::fs::write(repo.join("one.rs"), long).unwrap();
+        git(&repo, &["add", "."]);
+        git(&repo, &["commit", "-q", "-m", "first"]);
+        let (view, cx) = &mut open(&repo, cx);
+        cx.run_until_parked();
+        drag_code("code-1", "code-2", false, cx);
+        assert_eq!(copied_text(cx), "\tlet größe = 0;\n\tlet größe = 1;");
+        // Two clicks take a word, three a line; Shift goes on from there.
+        let first = cx.debug_bounds("code-1").unwrap();
+        let word = view.update_in(cx, |_, window, cx| {
+            let text = "    let größe";
+            let run = gpui::TextRun { len: text.len(), font: look::code_font(cx), color: gpui::black(), background_color: None, underline: None, strikethrough: None };
+            window.text_system().layout_line(text, look::code_pixels(cx), &[run], None).x_for_index(text.len() - 1)
+        });
+        let word = point(first.left() + word, first.center().y);
+        click_times(word, 2, cx);
+        assert_eq!(copied_text(cx), "größe");
+        click_times(word, 3, cx);
+        assert_eq!(copied_text(cx), "\tlet größe = 0;");
+        let third = cx.debug_bounds("code-3").unwrap().center();
+        cx.simulate_click(third, Modifiers::shift());
+        assert_eq!(copied_text(cx).lines().count(), 3);
+
+        // The right-click menu: what is selected, or else the line, and the keyboard goes back.
+        drag_code("code-1", "code-2", false, cx);
+        let menu = |cx: &mut VisualTestContext| view.read_with(cx, |view, cx| view.select.read(cx).menu());
+        let clipboard = |cx: &mut VisualTestContext| cx.read_from_clipboard().and_then(|item| item.text()).unwrap_or_default();
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string("before".into()));
+        press_on("code-2", MouseButton::Right, cx);
+        assert_eq!(menu(cx), ["Copy", "Select all"]);
+        keys(cx, "enter");
+        assert_eq!((clipboard(cx).lines().count(), menu(cx).len()), (2, 0));
+        press_on("code-3", MouseButton::Right, cx);
+        press_on("code-menu-1", MouseButton::Left, cx);
+        assert_eq!(copied_text(cx).lines().count(), 200);
+        press_on("code-3", MouseButton::Left, cx);
+        press_on("code-3", MouseButton::Right, cx);
+        assert_eq!(menu(cx), ["Copy line", "Select all"]);
+        press_on("code-menu-0", MouseButton::Left, cx);
+        assert_eq!(clipboard(cx), "\tlet größe = 2;");
+        press_on("code-3", MouseButton::Right, cx);
+        keys(cx, "escape");
+        assert!(menu(cx).is_empty());
+
+        // Held below the diff, it scrolls on to the end.
+        let from = point(first.left() + px(1.0), first.center().y);
+        let below = point(from.x, px(5000.0));
+        cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_move(below, MouseButton::Left, Modifiers::none());
+        for _ in 0..200 {
+            cx.executor().advance_clock(Duration::from_millis(50));
+            cx.run_until_parked();
+        }
+        cx.simulate_mouse_up(below, MouseButton::Left, Modifiers::none());
+        assert_eq!(copied_text(cx).lines().count(), 200);
+
+        press_on("show-blame", MouseButton::Left, cx);
+        wait_for_blame(cx);
+        drag_code("code-0", "code-1", false, cx);
+        assert_eq!(copied_text(cx), "\tlet größe = 0;\n\tlet größe = 1;");
+        // Another text: nothing is selected of it.
+        press_on("show-diff", MouseButton::Left, cx);
+        assert_eq!(view.read_with(cx, |view, cx| view.select.read(cx).selected()), "");
+    }
+
+    #[gpui::test]
+    fn text_of_a_stashs_diff_is_selected_and_copied(cx: &mut TestAppContext) {
+        let (_tmp, repo) = stashed(&["work"]);
+        let (_view, _stashes, cx) = &mut open_stashes(&repo, cx);
+        cx.run_until_parked();
+        drag_code("code-1", "code-1", false, cx);
+        let copied = copied_text(cx);
+        assert!(!copied.is_empty() && !copied.contains("@@"), "{copied:?}");
     }
 
     #[gpui::test]

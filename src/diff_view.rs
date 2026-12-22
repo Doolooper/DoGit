@@ -7,9 +7,10 @@ use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use gpui::{AnyElement, App, ClickEvent, Div, Hsla, ListHorizontalSizingBehavior, Pixels, UniformListScrollHandle, div, prelude::*, px, uniform_list};
+use gpui::{AnyElement, App, ClickEvent, Div, Hsla, ListHorizontalSizingBehavior, Pixels, TextLayout, UniformListScrollHandle, div, prelude::*, px, uniform_list};
 
 use crate::actions::Action;
+use crate::code_select::Selecting;
 use crate::diff::{FileDiff, LineKind};
 use crate::find::Text;
 use crate::find_bar::Marks;
@@ -71,14 +72,14 @@ pub fn note(text: &str, color: Hsla) -> AnyElement {
     div().p_3().text_color(color).child(text.to_string()).into_any_element()
 }
 
-pub fn body(diff: Option<&Read>, scroll: &UniformListScrollHandle, picking: Option<Picking>, marks: Option<Marks>, theme: &'static Theme, cx: &App) -> AnyElement {
+pub fn body(diff: Option<&Read>, scroll: &UniformListScrollHandle, picking: Option<Picking>, marks: Option<Marks>, select: Selecting, theme: &'static Theme, cx: &App) -> AnyElement {
     match diff {
         None => gpui::Empty.into_any_element(),
         Some(Err(error)) => note(error, color(theme.palette.deleted)),
         Some(Ok(diff)) => match &diff.note {
             Some(text) => note(text, color(theme.weak)),
-            None if look::side_by_side(cx) => sides(diff, scroll, picking, marks, theme, cx),
-            None => lines(diff, scroll, picking, marks, theme),
+            None if look::side_by_side(cx) => sides(diff, scroll, picking, marks, select, theme, cx),
+            None => lines(diff, scroll, picking, marks, select, theme),
         },
     }
 }
@@ -86,9 +87,10 @@ pub fn body(diff: Option<&Read>, scroll: &UniformListScrollHandle, picking: Opti
 /// The old file's lines on the left and the new file's on the right, each
 /// side as wide as the longest line (or half the view), scrolled together.
 /// A hunk's header goes across both.
-fn sides(diff: &Arc<FileDiff>, scroll: &UniformListScrollHandle, picking: Option<Picking>, marks: Option<Marks>, theme: &'static Theme, cx: &App) -> AnyElement {
+fn sides(diff: &Arc<FileDiff>, scroll: &UniformListScrollHandle, picking: Option<Picking>, marks: Option<Marks>, select: Selecting, theme: &'static Theme, cx: &App) -> AnyElement {
     let width = side_width(diff, cx);
     let shown = Arc::clone(diff);
+    let watch = select.watch();
     let draw = move |row: usize, cx: &App| {
         let pair = shown.pairs()[row];
         let found = |i: usize| marks.as_ref().map_or(Vec::new(), |marks| marks.in_line(i));
@@ -98,23 +100,28 @@ fn sides(diff: &Arc<FileDiff>, scroll: &UniformListScrollHandle, picking: Option
         };
         let picked = |i: usize| picking.as_ref().is_some_and(|picking| picking.picked.contains(&i));
         if let Some(i) = pair.old.filter(|&i| shown.lines[i].kind == LineKind::Hunk) {
-            return dressed(i, row_of(&shown, i, picked(i), &found(i), None, theme, cx));
+            return dressed(i, row_of(&shown, i, picked(i), &found(i), None, &select, theme, cx).0);
         }
-        let side = |at: Option<usize>, new: bool| -> AnyElement {
+        let mut lines = Vec::new();
+        let mut side = |at: Option<usize>, new: bool| -> AnyElement {
             let half = div().flex_1().flex_basis(px(0.0)).min_w(width).overflow_hidden();
             match at {
-                Some(i) => dressed(i, half.child(row_of(&shown, i, picked(i), &found(i), Some(new), theme, cx))),
+                Some(i) => {
+                    let (line, layout) = row_of(&shown, i, picked(i), &found(i), Some(new), &select, theme, cx);
+                    lines.extend(layout.map(|layout| (i, Some(new), layout)));
+                    dressed(i, half.child(line))
+                }
                 // Nothing on this side: the other has more lines here.
                 None => half.h(pt(look::for_code(ROW, cx))).bg(color(theme.line).opacity(0.35)).into_any_element(),
             }
         };
-        div()
+        let row = div()
             .flex()
             .min_w_full()
             .child(side(pair.old, false))
             .child(div().w(px(1.0)).flex_shrink_0().h(pt(look::for_code(ROW, cx))).bg(color(theme.line)))
-            .child(side(pair.new, true))
-            .into_any_element()
+            .child(side(pair.new, true));
+        select.on_row(row, lines).into_any_element()
     };
     let list = uniform_list("diff", diff.pairs().len(), move |range, _, cx| range.map(|row| draw(row, cx)).collect())
         .with_width_from_item(Some(0))
@@ -122,12 +129,31 @@ fn sides(diff: &Arc<FileDiff>, scroll: &UniformListScrollHandle, picking: Option
         .size_full()
         .track_scroll(scroll);
     let handle = scroll.0.borrow().base_handle.clone();
-    div().relative().size_full().debug_selector(|| "side-by-side".into()).child(list).child(parts::scrollbar("diff-bar", &handle, theme)).into_any_element()
+    div().relative().size_full().debug_selector(|| "side-by-side".into()).child(list).child(watch).child(parts::scrollbar("diff-bar", &handle, theme)).into_any_element()
 }
 
 /// The row of the list that line `i` is in, as the diff is drawn.
 pub fn row_for(diff: &FileDiff, i: usize, cx: &App) -> usize {
     if look::side_by_side(cx) { diff.pair_of(i) } else { i }
+}
+
+/// How many rows `text` has, as it is drawn.
+pub fn rows(text: &Text, cx: &App) -> usize {
+    match text {
+        Text::Diff(diff) if look::side_by_side(cx) => diff.pairs().len(),
+        text => text.len(),
+    }
+}
+
+/// The line in `row` of `text` as it is drawn: that on `side`, side by side.
+pub fn line_in_row(text: &Text, row: usize, side: Option<bool>, cx: &App) -> Option<usize> {
+    match text {
+        Text::Diff(diff) if look::side_by_side(cx) => {
+            let pair = diff.pairs().get(row)?;
+            if side == Some(false) { pair.old } else { pair.new }
+        }
+        text => (row < text.len()).then_some(row),
+    }
 }
 
 /// Where the text of line `i` starts in its row, as the diff is drawn.
@@ -149,15 +175,19 @@ fn side_width(diff: &FileDiff, cx: &App) -> Pixels {
     look::scaled(look::for_code(NUMBER + SIGN, cx) + 16.0, cx) + advance * diff.max_chars as f32
 }
 
-fn lines(diff: &Arc<FileDiff>, scroll: &UniformListScrollHandle, picking: Option<Picking>, marks: Option<Marks>, theme: &'static Theme) -> AnyElement {
+fn lines(diff: &Arc<FileDiff>, scroll: &UniformListScrollHandle, picking: Option<Picking>, marks: Option<Marks>, select: Selecting, theme: &'static Theme) -> AnyElement {
     // The list is as wide as its longest line.
     let widest = (0..diff.lines.len()).max_by_key(|&i| diff.lines[i].text.len());
     let shown = Arc::clone(diff);
+    let watch = select.watch();
     let draw = move |i, cx: &App| {
         let found = marks.as_ref().map_or(Vec::new(), |marks| marks.in_line(i));
+        let picked = picking.as_ref().is_some_and(|picking| picking.picked.contains(&i));
+        let (row, layout) = row_of(&shown, i, picked, &found, None, &select, theme, cx);
+        let row = select.on_row(row, layout.map(|layout| (i, None, layout)).into_iter().collect());
         match &picking {
-            None => row_of(&shown, i, false, &found, None, theme, cx).into_any_element(),
-            Some(Picking { picked, dress }) => dress(i, row_of(&shown, i, picked.contains(&i), &found, None, theme, cx), cx),
+            None => row.into_any_element(),
+            Some(Picking { dress, .. }) => dress(i, row, cx),
         }
     };
     let list = uniform_list("diff", diff.lines.len(), move |range, _, cx| range.map(|i| draw(i, cx)).collect())
@@ -166,12 +196,14 @@ fn lines(diff: &Arc<FileDiff>, scroll: &UniformListScrollHandle, picking: Option
         .size_full()
         .track_scroll(scroll);
     let handle = scroll.0.borrow().base_handle.clone();
-    div().relative().size_full().child(list).child(parts::scrollbar("diff-bar", &handle, theme)).into_any_element()
+    div().relative().size_full().child(list).child(watch).child(parts::scrollbar("diff-bar", &handle, theme)).into_any_element()
 }
 
 /// Line `i`, with both line numbers, or on one side (`Some(true)` for the
-/// new file) with that side's.
-fn row_of(diff: &FileDiff, i: usize, picked: bool, found: &[(Range<usize>, bool)], side: Option<bool>, theme: &'static Theme, cx: &App) -> Div {
+/// new file) with that side's; and where its code is, unless it is a hunk's
+/// header, which cannot be selected.
+#[allow(clippy::too_many_arguments)]
+fn row_of(diff: &FileDiff, i: usize, picked: bool, found: &[(Range<usize>, bool)], side: Option<bool>, select: &Selecting, theme: &'static Theme, cx: &App) -> (Div, Option<TextLayout>) {
     let line = &diff.lines[i];
     let (bg, sign) = match line.kind {
         LineKind::Hunk => (Some(theme.palette.diff_hunk_bg), ""),
@@ -182,13 +214,16 @@ fn row_of(diff: &FileDiff, i: usize, picked: bool, found: &[(Range<usize>, bool)
     let weak = color(theme.weak);
     let width = |width: f32| pt(look::for_code(width, cx));
     let number = |no: Option<u32>| div().w(width(NUMBER)).flex_shrink_0().text_right().text_color(weak).child(no.map(|n| n.to_string()).unwrap_or_default());
-    let code = match line.kind {
-        LineKind::Hunk => div().text_color(weak).child(line.text.clone()),
+    let (code, layout) = match line.kind {
+        LineKind::Hunk => (div().text_color(weak).pr_4().child(line.text.clone()), None),
         kind => {
             let hue = if kind == LineKind::Added { theme.palette.diff_added_word } else { theme.palette.diff_removed_word };
             let changed = diff.words.get(&i).map_or(&[][..], Vec::as_slice);
             let lang = diff.lang.filter(|_| look::highlight(cx));
-            div().child(parts::code_line(&line.text, lang, line.state, (changed, alpha(hue)), found, look::show_whitespace(cx), theme))
+            let behind = parts::Behind { changed: (changed, alpha(hue)), found, selected: select.in_line(i) };
+            let code = parts::code_line(&line.text, lang, line.state, behind, look::show_whitespace(cx), theme);
+            let layout = code.layout().clone();
+            (select.on_code(div().pr_4().child(code), i, side, layout.clone()), Some(layout))
         }
     };
     let gutter = div()
@@ -200,7 +235,7 @@ fn row_of(diff: &FileDiff, i: usize, picked: bool, found: &[(Range<usize>, bool)
         .when(side != Some(true), |el| el.child(number(line.old_no)))
         .when(side != Some(false), |el| el.child(number(line.new_no)))
         .child(div().w(width(SIGN)).flex_shrink_0().text_center().child(sign));
-    div()
+    let row = div()
         .flex()
         .items_center()
         .min_w_full()
@@ -210,7 +245,8 @@ fn row_of(diff: &FileDiff, i: usize, picked: bool, found: &[(Range<usize>, bool)
         .text_size(look::code_size(cx))
         .when_some(bg, |el, bg| el.bg(alpha(bg)))
         .child(gutter)
-        .child(code.pr_4())
+        .child(code);
+    (row, layout)
 }
 
 /// The switches of the line above a diff: changes of whitespace left out

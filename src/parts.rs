@@ -112,24 +112,34 @@ fn one_badge(badge: &Badge, marks: &dyn Fn(&str) -> Vec<usize>, theme: &Theme) -
         .when(badge.synced_with.is_some(), |el| el.child(div().ml_1().text_color(prefix).child("✓")))
 }
 
-/// `text` in its highlighting colours, with the places in `changed` on their
-/// colour, and over it those in `found` standing out, one of them (`true`)
-/// more than the others.
+/// Places in a line of code that have a colour behind them.
+pub struct Behind<'a> {
+    /// The words that were changed, and their colour.
+    pub changed: (&'a [Range<usize>], Hsla),
+    /// What was found, one of them (`true`) standing out more than the others.
+    pub found: &'a [(Range<usize>, bool)],
+    /// What is selected.
+    pub selected: Option<Range<usize>>,
+}
+
+/// `text` in its highlighting colours, with the places in `behind` on theirs.
 /// A line of code: tabs are four columns, and spaces and tabs are marks
 /// when `spaces` (`whitespace.rs`); the ranges are of `text` as it is.
-pub fn code_line(text: &str, lang: Option<&Language>, state: State, changed: (&[Range<usize>], Hsla), found: &[(Range<usize>, bool)], spaces: bool, theme: &Theme) -> StyledText {
+pub fn code_line(text: &str, lang: Option<&Language>, state: State, behind: Behind, spaces: bool, theme: &Theme) -> StyledText {
     let spans = lang.map(|lang| highlight::line(lang, text, state).0).unwrap_or_default();
     let shown = whitespace::shown(text, spaces);
     let place = |range: &Range<usize>| shown.as_ref().map_or_else(|| range.clone(), |shown| shown.range(range));
     let styles: Vec<_> = spans.iter().map(|(range, token)| (place(range), HighlightStyle::from(theme.token(*token)))).collect();
     let marks = shown.iter().flat_map(|shown| shown.marks.iter()).map(|range| (range.clone(), HighlightStyle::from(color(theme.weak).opacity(0.6))));
     let on = |range: &Range<usize>, background: Hsla| (place(range), HighlightStyle { background_color: Some(background), ..Default::default() });
-    let (changed, hue) = changed;
+    let Behind { changed: (changed, hue), found, selected } = behind;
     let changed: Vec<_> = changed.iter().map(|range| on(range, hue)).collect();
     let found: Vec<_> = found.iter().map(|(range, at)| on(range, color(theme.palette.modified).opacity(if *at { 0.6 } else { 0.25 }))).collect();
+    let selected = selected.filter(|range| !range.is_empty()).map(|range| on(&range, color(theme.selection)));
     let colours: Vec<_> = gpui::combine_highlights(styles, marks.collect::<Vec<_>>()).collect();
     let text = StyledText::new(SharedString::from(shown.map_or_else(|| text.to_owned(), |shown| shown.text)));
-    text.with_highlights(gpui::combine_highlights(gpui::combine_highlights(colours, changed), found))
+    let marked: Vec<_> = gpui::combine_highlights(gpui::combine_highlights(colours, changed), found).collect();
+    text.with_highlights(gpui::combine_highlights(marked, selected))
 }
 
 /// `text` with the characters at the byte offsets in `marks` standing out.

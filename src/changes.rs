@@ -29,6 +29,7 @@ use crate::field::{Changed, Field};
 use crate::file_menu::{Ask, Target};
 use crate::ignore;
 use crate::file_tree::{self, TreeRow};
+use crate::code_select::{CodeSelect, Selected as TextSelected};
 use crate::find_bar::FindBar;
 use crate::git;
 use crate::icons;
@@ -181,6 +182,8 @@ pub struct Changes {
     /// The line of the blame the keys are on.
     blame_at: Option<usize>,
     find: Entity<FindBar>,
+    /// The text selected in the diff or blame. Then no lines are picked.
+    select: Entity<CodeSelect>,
     message: Entity<Field>,
     /// The message git prepared for Continue, as last put in the field.
     prepared: String,
@@ -248,6 +251,9 @@ impl Changes {
         })
         .detach();
         let lines_focus = cx.focus_handle();
+        let select = cx.new(|cx| CodeSelect::new(lines_focus.clone(), true, cx));
+        cx.observe(&select, |_, _, cx| cx.notify()).detach();
+        cx.subscribe(&select, |this: &mut Self, _, _: &TextSelected, _| (this.pick, this.blame_at, this.dragging) = (None, None, false)).detach();
         let mut this = Self {
             path,
             handle,
@@ -264,6 +270,7 @@ impl Changes {
             resume: None,
             dragging: false,
             find: cx.new(|cx| FindBar::new(lines_focus.clone(), cx)),
+            select,
             lines_focus,
             diff_scroll: UniformListScrollHandle::new(),
             blame_on: false,

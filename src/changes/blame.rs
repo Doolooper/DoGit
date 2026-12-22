@@ -9,6 +9,7 @@ use gix::ObjectId;
 use gpui::{AnyElement, App, ClickEvent, Context, ScrollStrategy, Task, Window, div, prelude::*};
 
 use super::{Changes, ShowCommit};
+use crate::code_select::Selecting;
 use crate::diff::ChangeKind;
 use crate::find::Text;
 use crate::find_bar::Marks;
@@ -124,7 +125,7 @@ impl Changes {
     }
 
     /// The lines of the blame; a click on a committed one shows its commit in the history.
-    pub(super) fn blame_body(&self, marks: Option<Marks>, theme: &'static Theme, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn blame_body(&self, marks: Option<Marks>, select: Selecting, theme: &'static Theme, cx: &mut Context<Self>) -> AnyElement {
         let weak = color(theme.weak);
         match (self.shown_entry(), &self.blame) {
             (None, _) => gpui::Empty.into_any_element(),
@@ -147,7 +148,7 @@ impl Changes {
                     .ok();
                 };
                 let none = ObjectId::null(gix::hash::Kind::Sha1);
-                blame_view::body(blame, none, &self.blame_scroll, marks, self.blame_at, theme, Rc::new(pick), Rc::new(press))
+                blame_view::body(blame, none, &self.blame_scroll, marks, select, self.blame_at, theme, Rc::new(pick), Rc::new(press))
             }
         }
     }

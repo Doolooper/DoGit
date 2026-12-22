@@ -73,6 +73,12 @@ as they do on the command line.
   diffs with the old file on the left and the new one on the right: lines
   removed beside the lines added in their place, blank where one side has
   more. Lines are picked to stage on either side; the setting is kept.
+- **Copy text**: drag over the code of a diff or a blame to select text
+  (double-click for a word, three clicks for a line, Shift+click to go on
+  from there; held above or below the diff, it scrolls), then ⌘C / Ctrl+C. ⌘A /
+  Ctrl+A selects all of it. A right-click has Copy (or Copy line, with
+  nothing selected) and Select all. The `+` and `−` signs, line numbers and hunk headers are
+  left out, and side by side only the side it began on is copied.
 - **Ignore**: right-click a file or folder that is not tracked, in
   Changes, and pick "Ignore" (just that path) or "Ignore all *.log files"
   (by its extension); the line goes into the repository's `.gitignore`.
@@ -90,7 +96,8 @@ as they do on the command line.
   `git format-patch` becomes commits (`git am --3way`; on a conflict,
   Changes shows it, to resolve and Continue). A file's menu has "Copy diff
   as patch", in Changes and in a commit's files; with lines of a diff
-  picked in Changes, the copy button above it (⌘C / Ctrl+C) copies only
+  picked in Changes (click a changed line, or drag over the line numbers),
+  the copy button above it (⌘C / Ctrl+C) copies only
   those, as a patch that makes only their changes.
 - **Changes**: unstaged and staged files as folder trees, with a line
   between them that can be dragged; stage or unstage

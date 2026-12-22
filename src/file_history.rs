@@ -228,6 +228,8 @@ pub struct Blame {
     pub lines: Vec<BlameLine>,
     /// The longest line, in characters, for the horizontal scroll width.
     pub max_chars: usize,
+    /// The first line that is that long.
+    pub widest: usize,
     /// The file's language, when it is highlighted.
     pub lang: Option<&'static Language>,
 }
@@ -251,11 +253,20 @@ pub fn blame_untracked(repo: &Path, path: &str) -> Result<Blame> {
     let commit = BlameCommit { id: ObjectId::null(gix::hash::Kind::Sha1), author: "Not Committed Yet".into(), time: 0, offset: 0, summary: String::new() };
     let mut blame = Blame { commits: vec![commit], ..Default::default() };
     for line in String::from_utf8_lossy(&bytes).lines() {
-        let text = line.replace('\t', "    ");
-        blame.max_chars = blame.max_chars.max(crate::whitespace::columns(&text));
-        blame.lines.push(BlameLine { commit: 0, text, state: State::Code });
+        blame.push(0, line);
     }
     Ok(highlighted(blame, path))
+}
+
+impl Blame {
+    /// Add a line; its tabs stay, `whitespace.rs` draws them.
+    fn push(&mut self, commit: usize, text: &str) {
+        let columns = crate::whitespace::columns(text);
+        if columns > self.max_chars {
+            (self.max_chars, self.widest) = (columns, self.lines.len());
+        }
+        self.lines.push(BlameLine { commit, text: text.to_string(), state: State::Code });
+    }
 }
 
 fn highlighted(mut blame: Blame, path: &str) -> Blame {
@@ -279,9 +290,7 @@ pub fn parse_blame(out: &str) -> Blame {
     for line in out.lines() {
         if let Some(text) = line.strip_prefix('\t') {
             if let Some(commit) = current {
-                let text = text.replace('\t', "    ");
-                blame.max_chars = blame.max_chars.max(crate::whitespace::columns(&text));
-                blame.lines.push(BlameLine { commit, text, state: State::Code });
+                blame.push(commit, text);
             }
             continue;
         }
@@ -544,8 +553,8 @@ mod tests {
         );
         assert_eq!(blame.commits[1].offset, -5 * 3600);
         let lines: Vec<(usize, &str)> = blame.lines.iter().map(|l| (l.commit, l.text.as_str())).collect();
-        assert_eq!(lines, vec![(0, "one"), (0, "two    Tab"), (1, "three")]);
-        assert_eq!(blame.max_chars, 10);
+        assert_eq!(lines, vec![(0, "one"), (0, "two\tTab"), (1, "three")]);
+        assert_eq!((blame.max_chars, blame.widest), (10, 1));
     }
 
     #[test]
@@ -612,7 +621,7 @@ mod tests {
         std::fs::write(dir.join("new.txt"), "x\n\ty\n").unwrap();
         assert!(blame(dir, None, "new.txt").is_err());
         let new = blame_untracked(dir, "new.txt").unwrap();
-        assert_eq!(blamed(&new), vec![(s("-"), "x"), (s("-"), "    y")]);
+        assert_eq!(blamed(&new), vec![(s("-"), "x"), (s("-"), "\ty")]);
         assert_eq!(new.max_chars, 5);
         assert!(blame_untracked(dir, "gone.txt").is_err());
     }

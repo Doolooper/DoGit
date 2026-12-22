@@ -16,6 +16,7 @@ use crate::commit_ops::check_name;
 use crate::diff::{self, FileChange};
 use crate::field::{Changed, Field};
 use crate::files::{self, Files};
+use crate::code_select::{self, CodeSelect};
 use crate::find_bar::{self, FindBar};
 use crate::keys::{Cancel, Collapse, Confirm, Down, DropStash, Expand, First, Last, PageDown, PageUp, Search, Up};
 use crate::icons;
@@ -102,6 +103,8 @@ pub struct Stashes {
     /// The diff, once it was clicked.
     diff_focus: FocusHandle,
     find: Entity<FindBar>,
+    /// The text selected in the diff.
+    select: Entity<CodeSelect>,
     /// In points at zoom 1.0.
     details_width: f32,
     diff_height: f32,
@@ -130,6 +133,8 @@ impl Stashes {
         // The buttons depend on what is changed and on a running command.
         cx.observe(&changes, |_, _, cx| cx.notify()).detach();
         let diff_focus = cx.focus_handle();
+        let select = cx.new(|cx| CodeSelect::new(diff_focus.clone(), false, cx));
+        cx.observe(&select, |_, _, cx| cx.notify()).detach();
         let name = cx.new(|cx| Field::new("Branch name", false, cx));
         // Whether the name will do is said as it is typed.
         cx.subscribe(&name, |_, _, _: &Changed, cx| cx.notify()).detach();
@@ -158,6 +163,7 @@ impl Stashes {
             files_scroll: UniformListScrollHandle::new(),
             diff_scroll: UniformListScrollHandle::new(),
             find: cx.new(|cx| FindBar::new(diff_focus.clone(), cx)),
+            select,
             diff_focus,
             details_width: 380.0,
             diff_height: 300.0,
@@ -739,15 +745,18 @@ impl Stashes {
         });
         let file = file.zip(path.as_ref()).map(|(file, path)| (file.kind.letter(), theme.change(file.kind), path.as_str()));
         let marks = self.find.update(cx, |find, cx| find.look_in(diff_view::text(self.diff.as_ref()), &self.diff_scroll, cx));
+        let select = self.select.update(cx, |select, cx| select.look_in(diff_view::text(self.diff.as_ref()), &self.diff_scroll, cx));
         let switch = file.is_some().then(|| [diff_view::switches(theme, cx).into_any_element(), find_bar::switch(&self.find, theme, cx).into_any_element()]);
-        div()
+        code_select::on_keys(div(), &self.select)
+            .key_context("Code")
             .flex()
             .flex_col()
             .track_focus(&self.diff_focus)
             .on_action(cx.listener(|this, _: &Search, window, cx| this.find.update(cx, |find, cx| find.open(window, cx))))
             .child(diff_view::header(file, self.diff.as_ref(), theme).child(div().flex_1()).children(switch.into_iter().flatten()))
             .child(self.find.clone())
-            .child(div().flex_1().min_h_0().child(diff_view::body(self.diff.as_ref(), &self.diff_scroll, None, marks, theme, cx)))
+            .child(self.select.clone())
+            .child(div().flex_1().min_h_0().child(diff_view::body(self.diff.as_ref(), &self.diff_scroll, None, marks, select, theme, cx)))
             .relative()
             .flex_shrink_0()
             .h(pt(self.diff_height))

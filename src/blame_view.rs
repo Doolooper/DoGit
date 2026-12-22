@@ -9,6 +9,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use gix::ObjectId;
 use gpui::{AnyElement, App, ClickEvent, ListHorizontalSizingBehavior, MouseButton, MouseDownEvent, ScrollStrategy, UniformListScrollHandle, Window, div, prelude::*, uniform_list};
 
+use crate::code_select::Selecting;
 use crate::diff_view::{self, ROW};
 use crate::file_history::Blame;
 use crate::find_bar::Marks;
@@ -51,6 +52,7 @@ pub fn body(
     current: ObjectId,
     scroll: &UniformListScrollHandle,
     marks: Option<Marks>,
+    select: Selecting,
     at: Option<usize>,
     theme: &'static Theme,
     pick: OnPick,
@@ -59,25 +61,25 @@ pub fn body(
     if blame.lines.is_empty() {
         return diff_view::note("The file is empty.", color(theme.weak));
     }
-    let widest = (0..blame.lines.len()).max_by_key(|&i| blame.lines[i].text.len());
     let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
     let shown = Arc::clone(blame);
+    let watch = select.watch();
     let list = uniform_list("blame", blame.lines.len(), move |range, _, cx| {
-        range.map(|i| row(&shown, i, current, now, marks.as_ref(), theme, &pick, cx).when(at == Some(i), |el| el.bg(color(theme.selection))).on_mouse_down(MouseButton::Left, {
+        range.map(|i| row(&shown, i, current, now, marks.as_ref(), &select, theme, &pick, cx).when(at == Some(i), |el| el.bg(color(theme.selection))).on_mouse_down(MouseButton::Left, {
             let press = Rc::clone(&press);
             move |_: &MouseDownEvent, window, cx| press(i, window, cx)
         })).collect()
     })
-        .with_width_from_item(widest)
+        .with_width_from_item(Some(blame.widest))
         .with_horizontal_sizing_behavior(ListHorizontalSizingBehavior::Unconstrained)
         .size_full()
         .track_scroll(scroll);
     let handle = scroll.0.borrow().base_handle.clone();
-    div().relative().size_full().child(list).child(parts::scrollbar("blame-bar", &handle, theme)).into_any_element()
+    div().relative().size_full().child(list).child(watch).child(parts::scrollbar("blame-bar", &handle, theme)).into_any_element()
 }
 
 #[allow(clippy::too_many_arguments)]
-fn row(blame: &Blame, i: usize, current: ObjectId, now: i64, marks: Option<&Marks>, theme: &'static Theme, pick: &OnPick, cx: &App) -> gpui::Div {
+fn row(blame: &Blame, i: usize, current: ObjectId, now: i64, marks: Option<&Marks>, select: &Selecting, theme: &'static Theme, pick: &OnPick, cx: &App) -> gpui::Div {
     let found = marks.map_or(Vec::new(), |marks| marks.in_line(i));
     let width = |width: f32| pt(look::for_code(width, cx));
     let line = &blame.lines[i];
@@ -105,7 +107,10 @@ fn row(blame: &Blame, i: usize, current: ObjectId, now: i64, marks: Option<&Mark
                     .child(div().text_color(weak).child(branches::relative_age(now, commit.time)))
             })
     };
-    div()
+    let behind = parts::Behind { changed: (&[], gpui::transparent_black()), found: &found, selected: select.in_line(i) };
+    let code = parts::code_line(&line.text, blame.lang.filter(|_| look::highlight(cx)), line.state, behind, look::show_whitespace(cx), theme);
+    let layout = code.layout().clone();
+    let row = div()
         .flex()
         .items_center()
         .min_w_full()
@@ -117,5 +122,6 @@ fn row(blame: &Blame, i: usize, current: ObjectId, now: i64, marks: Option<&Mark
         .when(first && i > 0, |el| el.border_t_1().border_color(color(theme.line)))
         .child(gutter)
         .child(div().w(width(NUMBER)).flex_shrink_0().text_right().text_color(weak).child((i + 1).to_string()))
-        .child(div().pl_4().pr_4().child(parts::code_line(&line.text, blame.lang.filter(|_| look::highlight(cx)), line.state, (&[], gpui::transparent_black()), &found, look::show_whitespace(cx), theme)))
+        .child(select.on_code(div().pl_4().pr_4().child(code), i, None, layout.clone()));
+    select.on_row(row, vec![(i, None, layout)])
 }

@@ -30,6 +30,14 @@ impl Text {
             Text::Blame(blame) => &blame.lines[i].text,
         }
     }
+
+    /// How many lines there are.
+    pub fn len(&self) -> usize {
+        match self {
+            Text::Diff(diff) => diff.lines.len(),
+            Text::Blame(blame) => blame.lines.len(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

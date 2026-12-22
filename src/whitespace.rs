@@ -65,6 +65,13 @@ impl Shown {
     pub fn range(&self, range: &Range<usize>) -> Range<usize> {
         self.at(range.start)..self.at(range.end)
     }
+
+    /// The byte of the line that is drawn at `at`: the start of its character.
+    pub fn back(&self, at: usize) -> usize {
+        let after = self.to.partition_point(|&to| to <= at);
+        let drawn = self.to[after.saturating_sub(1)];
+        self.to.partition_point(|&to| to < drawn)
+    }
 }
 
 /// How many columns `line` takes, with its tabs.
@@ -75,6 +82,19 @@ pub fn columns(line: &str) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn finds_the_character_that_is_drawn_somewhere() {
+        for visible in [false, true] {
+            let line = "a\tö b";
+            let shown = shown(line, visible).unwrap_or_else(|| panic!("a tab is not drawn as it is"));
+            for at in line.char_indices().map(|(at, _)| at).chain([line.len()]) {
+                assert_eq!(shown.back(shown.at(at)), at, "{at} {visible}");
+            }
+            // Inside a tab: its start.
+            assert_eq!(shown.back(shown.at(2) - 1), 1);
+        }
+    }
 
     #[test]
     fn plain_lines_are_kept() {
