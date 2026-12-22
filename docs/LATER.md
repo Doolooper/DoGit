@@ -83,9 +83,8 @@ search and find bars; in the Git commands, opening a command, Copy, Clear
 and Dock; Co-author; Swap in a comparison; Restore what was staged in
 Stashes. Discard all is left without one on purpose.
 
-The key that brings DoGit forward from any app (step 76) is for Windows
-only. macOS has `RegisterEventHotKey` (Carbon) for it, X11 `XGrabKey`, and
-Wayland the GlobalShortcuts portal.
+The key that brings DoGit forward from any app (step 76) is not on Linux:
+X11 has `XGrabKey` for it, and Wayland the GlobalShortcuts portal.
 
 ## On hold
 

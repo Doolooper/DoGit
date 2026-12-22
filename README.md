@@ -335,9 +335,10 @@ Modifiers are `Cmd`, `Ctrl`, `Alt` (`Option`) and `Shift`. `Cmd` is the
 Command key on macOS and Ctrl on Windows and Linux; `Ctrl` is always the
 Control key.
 
-`show_window` works in every app, so Windows gives it to one app only: F1
-says so when another has the key. It needs Ctrl or Alt, and a letter, a
-digit, a function key or a key like Space or Home.
+`show_window` works in every app (Windows and macOS). It needs Cmd, Ctrl or
+Alt, and a letter, a digit, a function key or a key like Space or Home; on
+macOS letters are where a US keyboard has them. Windows gives it to one app
+only: F1 says so when another has the key.
 
 ### Default shortcuts
 
@@ -371,7 +372,7 @@ digit, a function key or a key like Space or Home.
 | Show diffs side by side, or not | ⌥⌘B | Ctrl+Alt+B |
 | Zoom in / out / actual size | ⌘= / ⌘- / ⌘0 | Ctrl+= / Ctrl+- / Ctrl+0 |
 | Keyboard shortcuts | F1 | F1 |
-| Bring DoGit forward from any app, also from the tray | | Ctrl+Alt+Shift+G (Windows) |
+| Bring DoGit forward from any app, also from the tray or menu bar | ⌃⌥⇧G | Ctrl+Alt+Shift+G (Windows) |
 | Quit | ⌘Q | Ctrl+Q |
 
 In lists (not configurable): Up/Down, Page Up/Down and Home/End move the

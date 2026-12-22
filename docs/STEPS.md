@@ -77,7 +77,7 @@ from egui cheap: no Git or layout code had to change for it.
 | `src/cloning.rs` | Cloning (`git clone --progress`, the folder taken away again if it fails) and `git init`: the folder a URL suggests, the checks before (tested) | No |
 | `src/compare.rs` | Comparing two commits (all that differs, older first) or a branch with the current one (what it has, against where they parted): the files, the commits on each side, the title and the line about it (tested) | No |
 | `src/watch.rs` | Watches `.git` (notify): which changed paths mean history or status, waiting for quiet (tested) | No |
-| `src/hotkey.rs` | The key that brings DoGit forward from any app: its codes (tested), and a thread that asks Windows for it | No |
+| `src/hotkey.rs` | The key that brings DoGit forward from any app: its codes (tested), and asking Windows or macOS for it | No |
 | `src/instance.rs` | Single instance: hands a later launch's repository to the running copy over a localhost socket (tested) | No |
 | `src/autostart.rs` | Start at sign-in: macOS LaunchAgent, Windows Run value via `reg.exe`; their text formats (tested) | No |
 | `src/tray.rs` | Tray / menu bar icon and menu (Windows, macOS): menu entries and ids (tested), events to the app | No |
@@ -2635,12 +2635,15 @@ UI work (steps 23–25) is closed for now.
 76. ✅ **A key that brings DoGit forward from any app** (a request).
     - Ctrl+Alt+Shift+G, `show_window` in `[keys]`, shows the window from the
       tray, from behind other windows or minimized, as a click on the tray
-      icon does. Windows only (LATER.md has the others).
+      icon does. Windows and macOS (LATER.md has Linux).
     - `hotkey.rs` has a thread of its own that asks Windows for the key
       (`RegisterHotKey`) and wakes the window as the tray does; no new
       dependency. The key changes with the config file. When another app has
       it, or it is one that cannot be used, F1 lists that as a problem.
-    - Binary on Windows 10,678,272 → 10,715,136 bytes (+36,864); tests 423.
+    - macOS: `RegisterEventHotKey` of Carbon, which GPUI links already. It
+      does not say when another app has the key. Written on Windows, and
+      not yet tried on a Mac.
+    - Binary on Windows 10,678,272 → 10,715,648 bytes (+37,376); tests 423.
       Tried by hand on Windows.
 
 Check timings on any repo with (`DOGIT_TEST_FILE` adds one file's

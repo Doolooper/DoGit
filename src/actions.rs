@@ -107,7 +107,7 @@ const TABLE: &[Info] = &[
     Info { action: Action::ZoomOut, name: "zoom_out", description: "Zoom out", scope: Scope::Everywhere, keys: &["Cmd+-"] },
     Info { action: Action::ZoomReset, name: "zoom_reset", description: "Actual size", scope: Scope::Everywhere, keys: &["Cmd+0"] },
     Info { action: Action::Shortcuts, name: "shortcuts", description: "Keyboard shortcuts", scope: Scope::Everywhere, keys: &["F1"] },
-    Info { action: Action::ShowWindow, name: "show_window", description: "Bring DoGit forward from any app, also from the tray (Windows)", scope: Scope::Everywhere, keys: &["Ctrl+Alt+Shift+G"] },
+    Info { action: Action::ShowWindow, name: "show_window", description: "Bring DoGit forward from any app, also from the tray or menu bar (not on Linux)", scope: Scope::Everywhere, keys: &["Ctrl+Alt+Shift+G"] },
     Info { action: Action::Quit, name: "quit", description: "Quit DoGit", scope: Scope::Everywhere, keys: &["Cmd+Q"] },
 ];
 
