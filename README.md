@@ -281,7 +281,9 @@ DoGit creates `~/.config/DoGit/config.toml` (or `$XDG_CONFIG_HOME/DoGit`)
 on first start, with every setting, its default and a comment. It reads the
 file again whenever its window comes to the front, so edits apply without a
 restart. The gear menu in the toolbar has **Edit config file**, and F1 lists
-every shortcut and any problems in the file.
+every shortcut and any problems in the file. Shortcuts that came with a newer
+DoGit are added to `[keys]` as it starts; your own lines stay as they are, and
+a key you gave to another action is not used for a new one.
 
 The settings menu also has **When closed**: ask, keep running in the tray /
 menu bar, or quit (the `close_to_tray` line below), and **Open at login** (macOS) /

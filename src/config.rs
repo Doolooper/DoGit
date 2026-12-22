@@ -7,7 +7,8 @@
 //! as written, for Windows paths), `key = number` and one-line lists
 //! `key = ["a", "b"]`, with `#` comments. Anything else is
 //! reported as a problem and skipped. When the app changes a value (theme,
-//! zoom) it rewrites only that line, so comments and edits stay. UI-free.
+//! zoom) it rewrites only that line, so comments and edits stay. As it starts
+//! it adds the shortcuts that `[keys]` does not have yet. UI-free.
 
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
@@ -16,6 +17,7 @@ use crate::fetching::{AUTO_DEFAULT_MINUTES, AUTO_MINUTES, AutoFetch, FetchKind};
 
 use crate::actions::Action;
 use crate::presets::Preset;
+use crate::shortcuts;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub enum Theme {
@@ -170,7 +172,19 @@ impl Config {
             let theme = crate::repos::settings_dir().map_or(Theme::System, |dir| old_theme(&dir.join("settings.txt")));
             write_file(&file, &default_text(theme, cfg!(target_os = "macos")));
         }
-        Self::load_file(file)
+        let mut config = Self::load_file(file);
+        config.add_missing_keys(cfg!(target_os = "macos"));
+        config
+    }
+
+    /// Write the actions that `[keys]` does not have to the file: those that
+    /// came with a newer DoGit. A default key that the user gave to another
+    /// action is left to that.
+    fn add_missing_keys(&mut self, mac: bool) {
+        if let (Some(file), Some(text)) = (&self.file, with_missing_keys(&self.text, &self.keys, mac)) {
+            write_file(file, &text);
+            *self = Self::load_file(file.clone());
+        }
     }
 
     pub fn load_file(file: PathBuf) -> Self {
@@ -545,6 +559,42 @@ fn replace_value(text: &str, section: &str, key: &str, literal: &str) -> String 
     lines.join("\n") + "\n"
 }
 
+/// The line of `action` in `[keys]`, its `=` after `width` characters.
+fn key_line(action: Action, keys: &[String], width: usize) -> String {
+    let value = match keys {
+        [one] => format!("\"{one}\""),
+        many => format!("[{}]", many.iter().map(|k| format!("\"{k}\"")).collect::<Vec<_>>().join(", ")),
+    };
+    format!("{:<width$} = {:<24} # {}", action.name(), value, action.description())
+}
+
+/// `text` with a line for each action that has none in `[keys]`, after the
+/// one that comes before it; the other lines stay as they are. `None` when
+/// none is missing, or when there is no `[keys]`: that file is kept short.
+/// `entries` are the keys read from `text`.
+fn with_missing_keys(text: &str, entries: &[(String, Vec<String>)], mac: bool) -> Option<String> {
+    let name_of = |line: &str| Some(strip_comment(line).split_once('=')?.0.trim().trim_matches('"').to_string());
+    let is_header = |line: &str| strip_comment(line).trim().starts_with('[') && name_of(line).is_none();
+    let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
+    let header = lines.iter().position(|line| strip_comment(line).trim().strip_prefix('[').and_then(|l| l.strip_suffix(']')).is_some_and(|name| name.trim() == "keys"))?;
+    let mut end = lines[header + 1..].iter().position(|line| is_header(line)).map_or(lines.len(), |i| header + 1 + i);
+    // Under the comments about all of them, and in line with the first.
+    let mut next = (header + 1..end).find(|&i| !lines[i].trim_start().starts_with('#')).unwrap_or(end);
+    let width = (header + 1..end).find(|&i| name_of(&lines[i]).is_some()).and_then(|i| lines[i].find('=')).map_or(0, |at| at.saturating_sub(1));
+    let mut added = false;
+    for action in Action::ALL {
+        // Also one that could not be read: it is there to be put right.
+        if let Some(at) = (header + 1..end).find(|&i| name_of(&lines[i]).as_deref() == Some(action.name())) {
+            next = at + 1;
+            continue;
+        }
+        lines.insert(next, key_line(action, &shortcuts::free_defaults(action, entries, mac), width));
+        (next, end, added) = (next + 1, end + 1, true);
+    }
+    let ending = if text.contains("\r\n") { "\r\n" } else { "\n" };
+    added.then(|| lines.join(ending) + ending)
+}
+
 /// The new config file: every setting with its default and a comment.
 pub fn default_text(theme: Theme, mac: bool) -> String {
     let mut out = String::from(
@@ -590,12 +640,7 @@ pub fn default_text(theme: Theme, mac: bool) -> String {
             # Arrows, Page Up/Down, Home/End and Tab move around lists and are fixed.\n";
     let width = Action::ALL.iter().map(|a| a.name().len()).max().unwrap_or(0);
     for action in Action::ALL {
-        let keys = action.default_keys(mac);
-        let value = match keys.as_slice() {
-            [one] => format!("\"{one}\""),
-            many => format!("[{}]", many.iter().map(|k| format!("\"{k}\"")).collect::<Vec<_>>().join(", ")),
-        };
-        out += &format!("{:<width$} = {:<24} # {}\n", action.name(), value, action.description());
+        out += &(key_line(action, &action.default_keys(mac), width) + "\n");
     }
     out
 }
@@ -612,12 +657,15 @@ fn modified(file: &Path) -> Option<SystemTime> {
 
 /// Write to a temporary file, then rename, so a crash never leaves half a file.
 fn write_file(file: &Path, text: &str) {
+    // One that is a link, to a folder of dotfiles, stays one.
+    let real = file.canonicalize();
+    let file = real.as_deref().unwrap_or(file);
     if let Some(dir) = file.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
     let tmp = file.with_extension("toml.tmp");
-    if std::fs::write(&tmp, text).is_ok() {
-        let _ = std::fs::rename(&tmp, file);
+    if std::fs::write(&tmp, text).is_ok() && std::fs::rename(&tmp, file).is_err() {
+        let _ = std::fs::remove_file(&tmp);
     }
 }
 
@@ -778,6 +826,51 @@ mod tests {
         assert!(added.contains("[general]\nzoom = 1.10\ntheme = \"light\""));
         let new_section = replace_value("[keys]\n", "general", "zoom", "2.00");
         assert_eq!(new_section, "[keys]\n\n[general]\nzoom = 2.00\n");
+    }
+
+    #[test]
+    fn adds_the_shortcuts_an_older_file_does_not_have() {
+        let missing = |text: &str| with_missing_keys(text, &Config::from_text(text).keys, false);
+        let full = default_text(Theme::System, false);
+        assert_eq!(missing(&full), None);
+        // Whichever are gone come back to where they were.
+        let old: Vec<&str> = full.lines().filter(|line| !["open_repo ", "menu ", "blame ", "quit "].iter().any(|name| line.starts_with(name))).collect();
+        let old = old.join("\n") + "\n";
+        assert_eq!(missing(&old).as_deref(), Some(full.as_str()));
+        assert_eq!(missing(&old.replace('\n', "\r\n")), Some(full.replace('\n', "\r\n")));
+
+        // What the user wrote stays, also what cannot be read, and what is after it.
+        let text = "[keys]\n# mine\nfetch = \"Ctrl+M\" # my key\npull = Ctrl+L\ncommit = []\n\n[general]\nblame = 1\nzoom = 1.5\n";
+        let new = missing(text).unwrap();
+        for line in text.lines() {
+            assert!(new.lines().any(|l| l == line), "{line}");
+        }
+        let config = Config::from_text(&new);
+        assert_eq!((config.zoom, config.keys.len()), (1.5, Action::ALL.len() - 1), "pull cannot be read");
+        assert_eq!(new.lines().filter(|l| l.starts_with("pull")).count(), 1);
+        // Its key is the user's for another action: it has none, and nothing clashes.
+        let keys = |name: &str| config.keys.iter().find(|(n, _)| n == name).unwrap().1.clone();
+        assert_eq!((keys("message"), keys("fetch"), keys("blame")), (vec![], vec!["Ctrl+M".to_string()], vec!["Ctrl+Alt+L".to_string()]));
+        let (_, problems) = shortcuts::Keymap::new(&config.keys, false);
+        assert!(problems.is_empty(), "{problems:?}");
+        assert_eq!(missing(&new), None, "only once");
+
+        // Without the section nothing is written.
+        assert_eq!(missing("[general]\nzoom = 1.5\n"), None);
+        assert_eq!(missing(""), None);
+    }
+
+    #[test]
+    fn missing_shortcuts_are_saved_to_the_file() {
+        let tmp = crate::worktree::tests_support::temp_dir();
+        let file = tmp.0.join("config.toml");
+        std::fs::write(&file, "[keys]\nfetch = \"Ctrl+G\"\n").unwrap();
+        let mut config = Config::load_file(file.clone());
+        config.add_missing_keys(false);
+        assert_eq!(config.keys.len(), Action::ALL.len());
+        assert!(config.problems.is_empty(), "{:?}", config.problems);
+        assert!(!config.reload_if_changed(), "own writes are not changes");
+        assert!(std::fs::read_to_string(&file).unwrap().contains("fetch = \"Ctrl+G\"\n"));
     }
 
     #[test]

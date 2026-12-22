@@ -53,7 +53,7 @@ from egui cheap: no Git or layout code had to change for it.
 | `src/file_tree.rs` | Folder-tree rows for the changed-file lists: merged single-folder chains, collapsing, files per folder | No |
 | `src/palette.rs` | The app's own colours per theme preset as plain numbers (graph lanes, change letters, diff rows, badges, code; panels and text of Paper and Dim), and the contrast rules the tests hold them to | No |
 | `src/presets.rs` | Names of the theme presets, the accents offered, and the luminance arithmetic that keeps an accent readable | No |
-| `src/config.rs` | The config file `~/.config/DoGit/config.toml`: created with defaults, a small TOML reader, theme and its presets, accent, zoom, fonts and `[keys]`, rewriting one line on change, reload when it changes | No |
+| `src/config.rs` | The config file `~/.config/DoGit/config.toml`: created with defaults, a small TOML reader, theme and its presets, accent, zoom, fonts and `[keys]`, rewriting one line on change, adding shortcuts it does not have yet, reload when it changes | No |
 | `src/actions.rs` | The configurable actions: names in the config, descriptions, where they listen, default keys | No |
 | `src/key_names.rs` | The names of keys in the config | No |
 | `src/shortcuts.rs` | The keys of the actions: parsing `Cmd+Shift+F`, conflicts, labels (`⇧⌘F` on macOS, `Ctrl+Shift+F` elsewhere) | No |
@@ -2595,6 +2595,23 @@ UI work (steps 23–25) is closed for now.
       gone on with; blame on and off; a stash's files, drop and apply.
     - Binary on Windows 10,609,664 → 10,629,120 bytes (+19,456, with the CI
       fixes after step 72); tests 412. Tried by hand on Windows.
+74. ✅ **New shortcuts come into the config file** (a request, after step 73:
+    a file from an older DoGit had 26 of the 37).
+    - As DoGit starts, each action that `[keys]` does not have gets a line
+      with its default keys and what it does, after the action that comes
+      before it (`with_missing_keys` in `config.rs`). Every other line stays,
+      also one that cannot be read, and so do CRLF line ends.
+    - A default key that the user gave to another action is left out
+      (`shortcuts::free_defaults`; `[]` when none is left). Before, the new
+      action could take it, as the first in the table keeps a key.
+    - A file without a `[keys]` section stays without. A deleted line comes
+      back with the default, which is what applied anyway; `[]` is no key.
+    - A config file that is a link stays one when DoGit writes it.
+    - Tests: lines taken out come back to where they were, with either line
+      ends; the user's lines, a key of theirs and an unreadable one stay;
+      nothing the second time or without the section; the file saved once.
+    - Binary on Windows 10,629,120 → 10,632,192 bytes (+3,072); tests 414.
+      Tried by hand on Windows.
 
 Check timings on any repo with (`DOGIT_TEST_FILE` adds one file's
 history, blame and highlighting):

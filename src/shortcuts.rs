@@ -108,6 +108,18 @@ fn key_label(key: Key) -> &'static str {
     }
 }
 
+/// The default keys of `action` that no other action has in `entries`.
+pub fn free_defaults(action: Action, entries: &[(String, Vec<String>)], mac: bool) -> Vec<String> {
+    let taken = |key: &Binding| {
+        entries.iter().filter_map(|(name, keys)| Some((Action::from_name(name)?, keys))).any(|(other, keys)| {
+            other != action && other.scope().overlaps(action.scope()) && keys.iter().filter_map(|k| Binding::parse(k).ok()).any(|k| k.same_keys(key, mac))
+        })
+    };
+    let mut keys = action.default_keys(mac);
+    keys.retain(|key| Binding::parse(key).is_ok_and(|key| !taken(&key)));
+    keys
+}
+
 /// The keys of every action: the defaults, replaced by the `[keys]` entries
 /// of the config file.
 pub struct Keymap {
