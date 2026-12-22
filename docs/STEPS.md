@@ -2630,6 +2630,10 @@ UI work (steps 23–25) is closed for now.
       lines from the line numbers now, not from the code. Ctrl+C is the
       selected text, or else the picked lines as a patch.
     - The blame keeps its tabs, which it made four spaces when it was read.
+    - Fixed after: dragging the scrollbar also selected the code under it,
+      and kept the text cursor. The scrollbar (`parts::scrollbar`, in every
+      list) now blocks the mouse from what is under it, except the wheel,
+      and keeps the arrow while it is dragged (tested).
     - Left for later: a drag past the left or right edge does not scroll
       sideways.
     - Binary on Windows 10,632,192 → 10,678,272 bytes (+46,080); tests 421.

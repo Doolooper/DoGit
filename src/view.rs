@@ -4109,6 +4109,45 @@ mod tests {
     }
 
     #[gpui::test]
+    fn dragging_the_scrollbar_of_a_diff_selects_no_text(cx: &mut TestAppContext) {
+        let (_tmp, repo) = temp_repo();
+        // Longer than the panel is wide, so that there is code under the scrollbar.
+        let long: String = (0..200).map(|i| format!("{i} {}\n", "word ".repeat(100))).collect();
+        std::fs::write(repo.join("one.txt"), long).unwrap();
+        git(&repo, &["add", "."]);
+        git(&repo, &["commit", "-q", "-m", "first"]);
+        let (view, cx) = &mut open(&repo, cx);
+        cx.run_until_parked();
+        let offset = |cx: &mut VisualTestContext| view.read_with(cx, |view, _| view.diff_scroll.0.borrow().base_handle.offset().y);
+        let selected = |cx: &mut VisualTestContext| view.read_with(cx, |view, cx| (view.select.read(cx).selected(), view.select.read(cx).is_dragging()));
+        // The bar is drawn once the list has been measured.
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        let bar = cx.debug_bounds("diff-bar").expect("the diff has a scrollbar");
+        // Where a line of code is under it, not the hunk's header.
+        let code = cx.debug_bounds("code-1").unwrap();
+        let thumb = point(bar.center().x, code.center().y);
+        assert!(code.contains(&thumb));
+        cx.simulate_mouse_move(thumb, None, Modifiers::none());
+        cx.simulate_mouse_down(thumb, MouseButton::Left, Modifiers::none());
+        // Down, and off the bar onto the code.
+        for (left, down) in [(0.0, 20.0), (0.0, 60.0), (80.0, 100.0)] {
+            cx.simulate_mouse_move(thumb + point(px(-left), px(down)), MouseButton::Left, Modifiers::none());
+            assert_eq!(selected(cx), (String::new(), false));
+            assert_eq!(cx.update(|_, cx| cx.active_drag_cursor_style()), Some(gpui::CursorStyle::Arrow));
+        }
+        let dragged = offset(cx);
+        assert!(dragged < px(0.0), "it scrolled");
+        cx.simulate_mouse_up(thumb + point(px(-80.0), px(100.0)), MouseButton::Left, Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(selected(cx), (String::new(), false));
+        // The wheel over the bar still scrolls the text under it.
+        cx.simulate_event(ScrollEvent { position: thumb, delta: ScrollDelta::Pixels(point(px(0.0), px(-50.0))), ..Default::default() });
+        cx.run_until_parked();
+        assert!(offset(cx) < dragged);
+    }
+
+    #[gpui::test]
     fn text_of_a_stashs_diff_is_selected_and_copied(cx: &mut TestAppContext) {
         let (_tmp, repo) = stashed(&["work"]);
         let (_view, _stashes, cx) = &mut open_stashes(&repo, cx);

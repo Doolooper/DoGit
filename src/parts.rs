@@ -505,7 +505,8 @@ struct ThumbDrag {
     id: &'static str,
 }
 
-/// A vertical scrollbar over the right edge of its (relative) parent.
+/// A vertical scrollbar over the right edge of its (relative) parent. What is
+/// under it gets the wheel, but no presses, and does not set the cursor.
 pub fn scrollbar(id: &'static str, handle: &ScrollHandle, theme: &'static Theme) -> AnyElement {
     const THUMB: f32 = 28.0;
     let view = handle.bounds().size.height;
@@ -518,6 +519,8 @@ pub fn scrollbar(id: &'static str, handle: &ScrollHandle, theme: &'static Theme)
     let handle = handle.clone();
     div()
         .id(id)
+        .debug_selector(move || id.into())
+        .block_mouse_except_scroll()
         .absolute()
         .top_0()
         .right_0()
@@ -543,6 +546,8 @@ pub fn scrollbar(id: &'static str, handle: &ScrollHandle, theme: &'static Theme)
                 .rounded(pt(3.0))
                 .bg(color(theme.weak).opacity(0.5))
                 .hover(|el| el.bg(color(theme.weak)))
+                // Kept while it is dragged, also over text.
+                .cursor_default()
                 .on_drag(ThumbDrag { id }, |_, _, _, cx| cx.new(|_| Empty)),
         )
         .into_any_element()
