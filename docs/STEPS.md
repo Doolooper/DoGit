@@ -2596,6 +2596,8 @@ UI work (steps 23–25) is closed for now.
     - Tests: the menus of a commit, a file, a change, a stash and a branch
       by key, and the keyboard back after them; the message typed, left and
       gone on with; blame on and off; a stash's files, drop and apply.
+    - Later: a long description in the shortcuts window wraps; it pushed
+      its keys out of the row. A test checks that of every row.
     - Binary on Windows 10,609,664 → 10,629,120 bytes (+19,456, with the CI
       fixes after step 72); tests 412. Tried by hand on Windows.
 74. ✅ **New shortcuts come into the config file** (a request, after step 73:

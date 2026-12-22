@@ -7397,6 +7397,20 @@ mod tests {
     }
 
     #[gpui::test]
+    fn the_keys_in_the_shortcuts_window_stay_in_their_rows(cx: &mut TestAppContext) {
+        let (_tmp, repo) = sixty();
+        let (_view, cx) = &mut open(&repo, cx);
+        keys(cx, "f1");
+        cx.run_until_parked();
+        let what = Action::ALL.iter().map(|action| action.description()).chain(crate::shortcut_list::fixed().into_iter().map(|(what, _)| what));
+        for what in what {
+            let mut bounds = |part: &str| cx.debug_bounds(format!("{part}: {what}").leak()).unwrap_or_else(|| panic!("no {part}: {what}"));
+            let (row, text, keys) = (bounds("shortcut"), bounds("shortcut-what"), bounds("shortcut-keys"));
+            assert!(keys.right() <= row.right() + px(0.5) && text.right() < keys.left(), "{what}: {text:?} {keys:?} in {row:?}");
+        }
+    }
+
+    #[gpui::test]
     fn code_colours_can_be_turned_off(cx: &mut TestAppContext) {
         let (_tmp, repo) = sixty();
         let dir = temp_dir();
@@ -8206,6 +8220,11 @@ mod tests {
                 }
             }
             cx.update(|cx| settings.update(cx, |settings, cx| settings.look(if dark { Preset::Dark } else { Preset::Light }, None, cx)));
+            press(&mut cx, "escape");
+            press(&mut cx, "f1");
+            shoot(&mut cx, "shortcuts");
+            press(&mut cx, "end");
+            shoot(&mut cx, "shortcuts-end");
             press(&mut cx, "escape");
             let remote = cx.update(|cx| view.read(cx).remote.clone().unwrap());
             cx.update(|cx| remote.update(cx, |remote, cx| remote.pretend(Some("Receiving objects:  45% (1230/2733), 1.20 MiB | 3.10 MiB/s"), cx)));
