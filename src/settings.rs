@@ -105,6 +105,8 @@ pub struct Settings {
     /// The `[keys]` that are bound, and what is wrong with them.
     keys: Option<Vec<(String, Vec<String>)>>,
     key_problems: Vec<String>,
+    /// The same for the key that brings DoGit forward, which the system may refuse.
+    hotkey_problems: Vec<String>,
     /// The fonts last looked for, and what was found.
     wanted_fonts: fonts::Request,
     fonts: fonts::Found,
@@ -128,6 +130,7 @@ impl Settings {
             error: None,
             keys: None,
             key_problems: Vec::new(),
+            hotkey_problems: Vec::new(),
             wanted_fonts: fonts::Request::default(),
             fonts: fonts::Found::default(),
             finding: Task::ready(()),
@@ -210,7 +213,12 @@ impl Settings {
 
     /// What in the config file could not be used.
     pub fn problems(&self) -> Vec<String> {
-        [&self.config.problems, &self.key_problems, &self.fonts.problems].into_iter().flatten().cloned().collect()
+        [&self.config.problems, &self.key_problems, &self.hotkey_problems, &self.fonts.problems].into_iter().flatten().cloned().collect()
+    }
+
+    pub fn set_hotkey_problems(&mut self, problems: Vec<String>, cx: &mut Context<Self>) {
+        self.hotkey_problems = problems;
+        cx.notify();
     }
 
     /// Why the file could not be opened.

@@ -45,6 +45,7 @@ mod gitlog;
 mod gitlog_view;
 mod graph;
 mod highlight;
+mod hotkey;
 mod icons;
 mod ignore;
 mod instance;
@@ -97,6 +98,7 @@ use std::time::Instant;
 
 use gpui::{App, Bounds, TitlebarOptions, WindowBounds, WindowOptions, point, prelude::*, px, size};
 use config::Config;
+use hotkey::Hotkey;
 use instance::{Request, Start};
 use keys::Quit;
 use repos::RepoList;
@@ -146,6 +148,7 @@ fn main() {
             let _ = wake.try_send(());
         };
         let requests = listener.as_ref().and_then(|listener| listener.serve(wake.clone()));
+        let hotkey = Hotkey::new(wake.clone());
         let tray = Tray::new(wake, closing::decode_png);
         // Without an icon nothing could bring the window up.
         let (show, has_tray) = (!hidden || tray.is_none(), tray.is_some());
@@ -175,7 +178,7 @@ fn main() {
         cx.open_window(options, move |window, cx| {
             let view = cx.new(|cx| DoGit::new(path, Box::new(RepoList::load), config, started, window, cx));
             view.update(cx, |view, cx| {
-                view.serve(tray, requests, woken, window, cx);
+                view.serve(tray, hotkey, requests, woken, window, cx);
                 if !show {
                     view.started_hidden(cx);
                 } else if hidden {

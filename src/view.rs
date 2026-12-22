@@ -34,6 +34,7 @@ use crate::find;
 use crate::code_select::{self, CodeSelect, Selected as TextSelected};
 use crate::find_bar::{self, FindBar};
 use crate::files::{self, Files};
+use crate::hotkey::Hotkey;
 use crate::file_menu::{Ask, FileMenu, MenuEvent, Target};
 use crate::git::{self, CommitText, RepoData};
 use crate::graph::{self, Graph};
@@ -277,6 +278,7 @@ pub struct DoGit {
     closing: Entity<Closing>,
     /// The icon in the menu bar or tray, where there is one.
     tray: Option<Tray>,
+    hotkey: Option<Hotkey>,
     /// Waits for clicks there and for later launches.
     serving: Task<()>,
     /// The mouse was pressed on the empty part of the toolbar: moving it moves the window.
@@ -552,6 +554,7 @@ impl DoGit {
             remotes,
             closing,
             tray: None,
+            hotkey: None,
             serving: Task::ready(()),
             bar_pressed: false,
             window: window_handle,
@@ -605,11 +608,16 @@ impl DoGit {
         this
     }
 
-    /// Take on the tray and what later launches ask; `woken` tells when there is something.
-    pub fn serve(&mut self, tray: Option<Tray>, requests: Option<Receiver<Request>>, woken: async_channel::Receiver<()>, window: &mut Window, cx: &mut Context<Self>) {
+    /// Take on the tray, the key for any app and what later launches ask; `woken` tells when there is something.
+    #[allow(clippy::too_many_arguments)]
+    pub fn serve(&mut self, tray: Option<Tray>, hotkey: Option<Hotkey>, requests: Option<Receiver<Request>>, woken: async_channel::Receiver<()>, window: &mut Window, cx: &mut Context<Self>) {
         self.closing.update(cx, |closing, cx| closing.set_tray(tray.is_some(), cx));
         self.tray = tray;
         self.update_tray(cx);
+        self.hotkey = hotkey;
+        self.update_hotkey(cx);
+        // The config may have another key now.
+        cx.observe(&self.settings, |this, _, cx| this.update_hotkey(cx)).detach();
         self.serving = cx.spawn_in(window, async move |this, cx| {
             while woken.recv().await.is_ok() {
                 let looked = this.update_in(cx, |this, window, cx| {
@@ -618,6 +626,9 @@ impl DoGit {
                         Request::Show => TrayCommand::Show,
                         Request::Open(path) => TrayCommand::Open(path),
                     }));
+                    if this.hotkey.as_ref().is_some_and(Hotkey::poll) {
+                        asked.push(TrayCommand::Show);
+                    }
                     for command in asked {
                         this.asked_outside(command, window, cx);
                     }
@@ -672,6 +683,13 @@ impl DoGit {
             State::Ready(loaded) => Some(&loaded.repo.path),
             State::Loading(path) => Some(path),
             State::Empty | State::Failed(_) => None,
+        }
+    }
+
+    fn update_hotkey(&mut self, cx: &mut Context<Self>) {
+        let bindings = keys::bindings(Action::ShowWindow, cx);
+        if let Some(problems) = self.hotkey.as_mut().and_then(|hotkey| hotkey.set(bindings)) {
+            self.settings.update(cx, |settings, cx| settings.set_hotkey_problems(problems, cx));
         }
     }
 
@@ -7934,7 +7952,7 @@ mod tests {
         let (view, cx) = &mut open(&repo, cx);
         let (ask, requests) = std::sync::mpsc::channel();
         let (wake, woken) = async_channel::bounded(1);
-        view.update_in(cx, |view, window, cx| view.serve(None, Some(requests), woken, window, cx));
+        view.update_in(cx, |view, window, cx| view.serve(None, None, Some(requests), woken, window, cx));
         let closing = view.read_with(cx, |view, _| view.closing.clone());
         let ask = |request: Request, cx: &mut VisualTestContext| {
             ask.send(request).unwrap();

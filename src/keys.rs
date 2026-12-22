@@ -14,7 +14,7 @@ actions!(
         Open, Reload, Quit, SwitchBranch, ShowHistory, ShowChanges, ShowStashes, Search, Find, CurrentBranch, CloseSearch, NextMatch, PreviousMatch, Up, Down,
         PageUp, PageDown, First, Last, ExtendUp, ExtendDown, NextList, Expand, Collapse, ToggleStaged, StageAll, UnstageAll, DiscardChanges, Commit, Amend, StashChanges, Confirm, Cancel, ShowInHistory,
         TogglePin, RemoveRepo, NewBranch, RenameBranch, DeleteBranch, Fetch, Pull, Push, PushTo, OpenSettings, ShowShortcuts, ZoomIn, ZoomOut, ZoomReset, IgnoreWhitespace, WholeFile, SideBySide, UndoHistory, ShowRemotes, ApplyPatch, OpenDiffTool, ShowGitCommands,
-        ShowMenu, WriteMessage, ToggleBlame, DropStash
+        ShowMenu, WriteMessage, ToggleBlame, DropStash, ShowWindow
     ]
 );
 
@@ -73,6 +73,8 @@ fn meaning(action: Action) -> (Box<dyn gpui::Action>, &'static str) {
         Action::ZoomOut => (Box::new(ZoomOut), "DoGit"),
         Action::ZoomReset => (Box::new(ZoomReset), "DoGit"),
         Action::Shortcuts => (Box::new(ShowShortcuts), MAIN),
+        // It is there already when the key comes here; the system has it otherwise.
+        Action::ShowWindow => (Box::new(ShowWindow), "DoGit"),
         Action::Quit => (Box::new(Quit), ""),
     }
 }
@@ -277,6 +279,11 @@ fn menus() -> [Menu; 3] {
 pub fn labels(action: Action, cx: &App) -> Vec<String> {
     let keymap = cx.try_global::<Keys>().map(|keys| keys.0.bindings(action));
     keymap.unwrap_or_default().iter().map(|binding| binding.label(cfg!(target_os = "macos"))).collect()
+}
+
+/// The keys of `action`, as the config has them.
+pub fn bindings(action: Action, cx: &App) -> Vec<Binding> {
+    cx.try_global::<Keys>().map(|keys| keys.0.bindings(action).to_vec()).unwrap_or_default()
 }
 
 /// `text` followed by the action's first key, when it has one.
