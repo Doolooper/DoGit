@@ -16,7 +16,7 @@ use crate::branches::{self, Catalog, Checkout, Row};
 use crate::changes::Changes;
 use crate::field::{Changed, Field};
 use crate::git::{RefKind, RepoData};
-use crate::keys::{Cancel, Collapse, Confirm, DeleteBranch, Down, Expand, First, Last, NewBranch, PageDown, PageUp, RenameBranch, ShowInHistory, Up};
+use crate::keys::{Cancel, Collapse, Confirm, DeleteBranch, Down, Expand, First, Last, NewBranch, PageDown, PageUp, RenameBranch, ShowMenu, ShowInHistory, Up};
 use crate::look::pt;
 use crate::nav;
 use crate::parts;
@@ -532,6 +532,7 @@ impl Render for BranchPicker {
             .key_context("Dialog Picker Branches")
             .on_action(cx.listener(|this, _: &Confirm, _, cx| this.activate(cx)))
             .on_action(cx.listener(|this, _: &ShowInHistory, _, cx| this.show_in_history(cx)))
+            .on_action(cx.listener(|this, _: &ShowMenu, window, cx| this.show_menu(window, cx)))
             .on_action(cx.listener(|this, _: &NewBranch, window, cx| this.ask_for_new(window, cx)))
             .on_action(cx.listener(|this, _: &RenameBranch, window, cx| this.act(Act::Rename, window, cx)))
             .on_action(cx.listener(|this, _: &DeleteBranch, window, cx| this.act(Act::Delete, window, cx)))

@@ -5,13 +5,13 @@
 
 use std::path::Path;
 
-use gpui::{AnyElement, App, ClickEvent, Context, FontWeight, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point, Window, div, point, prelude::*, uniform_list};
+use gpui::{AnyElement, App, ClickEvent, Context, FontWeight, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point, Window, div, prelude::*, uniform_list};
 
 use super::{Changes, Moves, Outcome, Place, ROW, Side};
 use crate::conflicts::{self, ConflictKind, OpKind};
 use crate::discard::Discard;
 use crate::keys::{Cancel, Confirm, Down, Up};
-use crate::look::{self, pt};
+use crate::look::pt;
 use crate::partial::{Act as LinesAct, Partial};
 use crate::parts;
 use crate::theme::{Theme, color};
@@ -135,11 +135,7 @@ impl Changes {
         let list = self.list(Side::Conflicts);
         let tool = self.status.as_ref().and_then(|status| status.merge_tool.as_deref());
         let entry = &list.entries[list.files(row)[0]];
-        let position = position.unwrap_or_else(|| {
-            let scroll = list.scroll.0.borrow();
-            let origin = scroll.base_handle.bounds().origin + scroll.base_handle.offset();
-            point(origin.x + look::scaled(24.0, cx), origin.y + look::scaled(ROW * (row + 1) as f32, cx))
-        });
+        let position = position.unwrap_or_else(|| parts::under_row(&list.scroll, row, ROW, cx));
         self.popup = Some(Popup::Resolve { path: entry.path.clone(), choices: choices(entry, self.operation(), tool), at: 0, position });
         self.popup_focus.focus(window, cx);
         // Or the press that opens it gives the keyboard to the list below.

@@ -28,6 +28,8 @@ fn fixed() -> Vec<(&'static str, String)> {
         ("In the diff of a changed file: a single line / the whole hunk", "Right / Left".into()),
         ("In the diff of a changed file: pick more", "Shift+Up / Shift+Down".into()),
         ("In the branch window: new / rename / delete", format!("{} / F2 / Delete", shortcuts::cmd("N"))),
+        ("In the stashes: the menu / drop / to the files and back", "Enter / Delete / Tab".into()),
+        ("In the commit message: back to the files", "Esc".into()),
         ("Next / previous match, in the search box", "Enter / Shift+Enter".into()),
         ("Settings", shortcuts::cmd(",")),
     ]

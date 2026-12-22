@@ -32,7 +32,7 @@ use crate::file_tree::{self, TreeRow};
 use crate::find_bar::FindBar;
 use crate::git;
 use crate::icons;
-use crate::keys::{self, Collapse, Confirm, DiscardChanges, Expand, ToggleStaged};
+use crate::keys::{self, CloseSearch, Collapse, Confirm, DiscardChanges, Expand, ToggleStaged};
 use crate::look::{self, pt};
 use crate::nav::{self, TreeMove};
 use crate::partial::Pick;
@@ -890,6 +890,47 @@ impl Changes {
             .when(side == Side::Staged, |el| el.child(parts::splitter("staged-edge", parts::EdgeAt::Top, || StagedEdge)))
     }
 
+    /// What the right-click menu of a row is about.
+    fn row_target(&self, side: Side, row: usize) -> Option<Target> {
+        let list = self.list(side);
+        Some(match list.rows.get(row)? {
+            TreeRow::File { index, .. } => menu_target(&list.entries[*index], side, self.status.as_ref().and_then(|status| status.diff_tool.as_deref())),
+            TreeRow::Folder { key, files, .. } => {
+                let discard = (side == Side::Unstaged).then_some("Of every file below it that is not staged");
+                // One with only new files below it has no history yet.
+                let tracked = files.iter().any(|&i| menu_target(&list.entries[i], side, None).history.is_some());
+                let history = tracked.then(|| key.clone());
+                // Only a folder of files that are not tracked: ignoring the others does nothing.
+                let ignore = side == Side::Unstaged && files.iter().all(|&i| list.entries[i].untracked);
+                Target { path: key.clone(), folder: true, history, blame: false, discard, ignore, patch: false, difftool: None }
+            }
+        })
+    }
+
+    /// Open the menu of the file or folder the cursor is on, as a right click
+    /// does; not while the message is typed.
+    pub fn ask_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.message.focus_handle(cx).is_focused(window) {
+            return;
+        }
+        let Some((side, place)) = self.cursor.clone() else { return };
+        let Some(row) = self.list(side).row_of(&place) else { return };
+        if side == Side::Conflicts {
+            self.open_menu(row, None, window, cx);
+        } else if let Some(target) = self.row_target(side, row) {
+            cx.emit(Ask(target, parts::under_row(&self.list(side).scroll, row, ROW, cx)));
+        }
+    }
+
+    /// Give the keyboard to the commit message, with its cursor where it was.
+    pub fn write_message(&self, window: &mut Window, cx: &mut Context<Self>) {
+        self.message.focus_handle(cx).focus(window, cx);
+    }
+
+    pub fn toggle_blame(&mut self, cx: &mut Context<Self>) {
+        self.show_blame(!self.blame_on, cx);
+    }
+
     fn file_row(&self, side: Side, row: usize, theme: &'static Theme, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         let list = self.list(side);
         let place = list.place(row)?;
@@ -926,18 +967,7 @@ impl Changes {
                 cx.stop_propagation();
                 this.stage_row(side, row, cx);
             }));
-        let menu = match &list.rows[row] {
-            TreeRow::File { index, .. } => Some((menu_target(&list.entries[*index], side, self.status.as_ref().and_then(|status| status.diff_tool.as_deref())), place.clone())),
-            TreeRow::Folder { key, files, .. } => {
-                let discard = (side == Side::Unstaged).then_some("Of every file below it that is not staged");
-                // One with only new files below it has no history yet.
-                let tracked = files.iter().any(|&i| menu_target(&list.entries[i], side, None).history.is_some());
-                let history = tracked.then(|| key.clone());
-                // Only a folder of files that are not tracked: ignoring the others does nothing.
-                let ignore = side == Side::Unstaged && files.iter().all(|&i| list.entries[i].untracked);
-                Some((Target { path: key.clone(), folder: true, history, blame: false, discard, ignore, patch: false, difftool: None }, place.clone()))
-            }
-        };
+        let menu = self.row_target(side, row).zip(Some(place.clone()));
         Some(
             div()
                 .id(row)
@@ -1010,7 +1040,9 @@ impl Changes {
             .p_3()
             .border_t_1()
             .border_color(color(theme.line))
-            .child(div().h(pt(96.0)).child(self.message.clone()))
+            // Escape in the message: back to the files.
+            .on_action(cx.listener(|this, _: &CloseSearch, window, cx| this.focus.focus(window, cx)))
+            .child(div().h(pt(96.0)).debug_selector(|| "message".into()).child(self.message.clone()))
             .child(div().flex().items_center().justify_between().child(amend).child(coauthor))
             .when(pushed, |el| {
                 let text = "This commit is already pushed. The amended one can only be pushed by force, which is offered when Push is refused.";

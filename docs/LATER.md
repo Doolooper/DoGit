@@ -73,6 +73,16 @@ Signing already happens through the user's git config (`commit.gpgsign`,
 - A mark in the history for verified commits, if it can be read without
   slowing the load.
 
+### 5. The rest of the shortcuts
+
+Step 73 went through everything the mouse can do. Still without a key:
+Continue, Skip and Abort of a stopped merge or rebase; the bisect bar; the
+Fetch menu, cancelling a running fetch, pull or push, and Force push; Add,
+Clone, New and Worktree in the repository window; the checkboxes of the
+search and find bars; in the Git commands, opening a command, Copy, Clear
+and Dock; Co-author; Swap in a comparison; Restore what was staged in
+Stashes. Discard all is left without one on purpose.
+
 ## On hold
 
 ### More custom theming

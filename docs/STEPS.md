@@ -2574,6 +2574,27 @@ UI work (steps 23–25) is closed for now.
       again; the settings menu sets both, saves them, and its choices fit.
     - Binary on Windows 10,596,864 → 10,609,664 bytes (+12,800); tests 406.
       Tried by hand on Windows.
+73. ✅ **Keys for what only the mouse could do** (a request: check that every
+    necessary place has a shortcut).
+    - Shift+F10 or the Menu key (`menu` in `[keys]`) opens the right-click
+      menu of the selected commit, its file, a changed file or folder, a
+      conflict, a stash or a branch (in the branch window too), under its
+      row (`parts::under_row`; at the list's edge when the row is scrolled
+      away). Not while the commit message is typed.
+    - Ctrl+M (`message`; Control on macOS too, where ⌘M minimises) goes to
+      the commit message from any mode, with the cursor where it was; Esc
+      goes back to the files.
+    - Ctrl+Alt+L / ⌥⌘L (`blame`) switches between the diff and the blame, in
+      the history and in Changes.
+    - Stashes: Enter opens the menu, Delete asks to drop, Tab goes to the
+      files and back; there the keys work as in a commit's files. A click on
+      a folder there now takes the cursor too, as in the history.
+    - What still has no key is in LATER.md.
+    - Tests: the menus of a commit, a file, a change, a stash and a branch
+      by key, and the keyboard back after them; the message typed, left and
+      gone on with; blame on and off; a stash's files, drop and apply.
+    - Binary on Windows 10,609,664 → 10,629,120 bytes (+19,456, with the CI
+      fixes after step 72); tests 412. Tried by hand on Windows.
 
 Check timings on any repo with (`DOGIT_TEST_FILE` adds one file's
 history, blame and highlighting):

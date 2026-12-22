@@ -15,9 +15,9 @@ use crate::changes::Changes;
 use crate::commit_ops::check_name;
 use crate::diff::{self, FileChange};
 use crate::field::{Changed, Field};
-use crate::files::Files;
+use crate::files::{self, Files};
 use crate::find_bar::{self, FindBar};
-use crate::keys::{Cancel, Confirm, Down, Search, Up};
+use crate::keys::{Cancel, Collapse, Confirm, Down, DropStash, Expand, First, Last, PageDown, PageUp, Search, Up};
 use crate::icons;
 use crate::look::{self, pt};
 use crate::nav::{self, TreeCursor};
@@ -70,6 +70,8 @@ pub struct Stashes {
     /// The working copy: whether there is something to stash, and one git command at a time.
     changes: Entity<Changes>,
     focus: FocusHandle,
+    /// The files of the selected stash.
+    files_focus: FocusHandle,
     /// Newest first; `None` until read.
     stashes: Option<Result<Vec<Stash>, String>>,
     selected: Option<ObjectId>,
@@ -136,6 +138,7 @@ impl Stashes {
             handle,
             changes,
             focus: cx.focus_handle(),
+            files_focus: cx.focus_handle(),
             stashes: None,
             selected: None,
             read: None,
@@ -358,6 +361,34 @@ impl Stashes {
         cx.notify();
     }
 
+    /// The menu of the selected stash, from the keyboard.
+    pub fn show_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(row) = self.position() {
+            self.open_menu(row, parts::under_row(&self.list_scroll, row, ROW, cx), window, cx);
+        }
+    }
+
+    /// Tab: from the stashes to the files of the selected one, and back.
+    pub fn next_list(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let to = if !self.files_focus.is_focused(window) && self.selected.is_some() { &self.files_focus } else { &self.focus };
+        to.focus(window, cx);
+        cx.notify();
+    }
+
+    /// Move in the files with the keyboard; as in the history, a file it comes to opens.
+    fn move_in_files(&mut self, cx: &mut Context<Self>, act: impl FnOnce(&mut Files, isize) -> Option<usize>) {
+        let page = parts::page(&self.files_scroll, files::ROW, cx);
+        let Some(Ok(files)) = &mut self.files else { return };
+        let open = act(files, page);
+        if let Some(row) = files.cursor_row() {
+            self.files_scroll.scroll_to_item(row, ScrollStrategy::Nearest);
+        }
+        if let Some(index) = open {
+            self.select_file(index, cx);
+        }
+        cx.notify();
+    }
+
     /// Run what the arrow keys are on in the menu, unless git is busy: then it waits.
     fn pick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.can_write(cx)
@@ -577,7 +608,7 @@ impl Stashes {
                     Pick::Op(StashOp::Apply) => "Put the changes back and keep the stash",
                     Pick::Op(StashOp::Pop) => "Put the changes back and drop the stash",
                     Pick::Branch => "Check out a new branch at the commit the stash was made on, with its changes",
-                    Pick::Op(StashOp::Drop) => "Delete the stash",
+                    Pick::Op(StashOp::Drop) => "Delete the stash (Del)",
                 }))
         };
         let origin = match &stash.branch {
@@ -598,10 +629,25 @@ impl Stashes {
                 .track_scroll(&self.files_scroll);
                 let handle = self.files_scroll.0.borrow().base_handle.clone();
                 div()
+                    .debug_selector(|| "stash-files".into())
+                    .key_context("Files")
+                    .track_focus(&self.files_focus)
+                    .on_action(cx.listener(|this, _: &Up, _, cx| this.move_in_files(cx, |files, _| files.step(-1))))
+                    .on_action(cx.listener(|this, _: &Down, _, cx| this.move_in_files(cx, |files, _| files.step(1))))
+                    .on_action(cx.listener(|this, _: &PageUp, _, cx| this.move_in_files(cx, |files, page| files.step(-page))))
+                    .on_action(cx.listener(|this, _: &PageDown, _, cx| this.move_in_files(cx, |files, page| files.step(page))))
+                    .on_action(cx.listener(|this, _: &First, _, cx| this.move_in_files(cx, |files, _| files.step(isize::MIN))))
+                    .on_action(cx.listener(|this, _: &Last, _, cx| this.move_in_files(cx, |files, _| files.step(isize::MAX))))
+                    .on_action(cx.listener(|this, _: &Expand, _, cx| this.move_in_files(cx, |files, _| files.fold(true))))
+                    .on_action(cx.listener(|this, _: &Collapse, _, cx| this.move_in_files(cx, |files, _| files.fold(false))))
                     .flex()
                     .flex_col()
                     .flex_1()
                     .min_h_0()
+                    // An outline while the keyboard is used here, as in the history.
+                    .border_1()
+                    .border_color(gpui::transparent_black())
+                    .focus_visible(|el| el.border_color(color(theme.weak)))
                     .child(div().px_3().pb_1().font_weight(FontWeight::SEMIBOLD).child(format!("Files ({})", shown.all().len())))
                     .child(div().relative().flex_1().min_h_0().child(rows).child(parts::scrollbar("stash-files-bar", &handle, theme)))
             }
@@ -670,7 +716,7 @@ impl Stashes {
         let (el, target) = files.row(row, theme)?;
         Some(el.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| match (&target, &mut this.files) {
             (TreeCursor::Folder(key), Some(Ok(files))) => {
-                files.toggle(key);
+                files.press(key);
                 cx.notify();
             }
             (TreeCursor::File(index), _) => this.select_file(*index, cx),
@@ -824,7 +870,13 @@ impl Render for Stashes {
         let theme = Theme::of(window, cx);
         let selected = self.position().map(|at| self.list()[at].clone());
         div()
+            .key_context("Stashes")
             .track_focus(&self.focus)
+            .on_action(cx.listener(|this, _: &DropStash, window, cx| {
+                if this.can_write(cx) {
+                    this.start_selected(Pick::Op(StashOp::Drop), window, cx);
+                }
+            }))
             .flex()
             .size_full()
             .on_drag_move(cx.listener(|this, event: &DragMoveEvent<Edge>, _, cx| {

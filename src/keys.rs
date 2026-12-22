@@ -13,7 +13,8 @@ actions!(
     [
         Open, Reload, Quit, SwitchBranch, ShowHistory, ShowChanges, ShowStashes, Search, Find, CurrentBranch, CloseSearch, NextMatch, PreviousMatch, Up, Down,
         PageUp, PageDown, First, Last, ExtendUp, ExtendDown, NextList, Expand, Collapse, ToggleStaged, StageAll, UnstageAll, DiscardChanges, Commit, Amend, StashChanges, Confirm, Cancel, ShowInHistory,
-        TogglePin, RemoveRepo, NewBranch, RenameBranch, DeleteBranch, Fetch, Pull, Push, PushTo, OpenSettings, ShowShortcuts, ZoomIn, ZoomOut, ZoomReset, IgnoreWhitespace, WholeFile, SideBySide, UndoHistory, ShowRemotes, ApplyPatch, OpenDiffTool, ShowGitCommands
+        TogglePin, RemoveRepo, NewBranch, RenameBranch, DeleteBranch, Fetch, Pull, Push, PushTo, OpenSettings, ShowShortcuts, ZoomIn, ZoomOut, ZoomReset, IgnoreWhitespace, WholeFile, SideBySide, UndoHistory, ShowRemotes, ApplyPatch, OpenDiffTool, ShowGitCommands,
+        ShowMenu, WriteMessage, ToggleBlame, DropStash
     ]
 );
 
@@ -61,6 +62,10 @@ fn meaning(action: Action) -> (Box<dyn gpui::Action>, &'static str) {
         Action::Search => (Box::new(Search), MAIN),
         Action::Find => (Box::new(Find), MAIN),
         Action::CurrentBranch => (Box::new(CurrentBranch), MAIN),
+        // The branch window has menus too.
+        Action::Menu => (Box::new(ShowMenu), "(DoGit && !Dialog) || Branches"),
+        Action::Message => (Box::new(WriteMessage), MAIN),
+        Action::Blame => (Box::new(ToggleBlame), MAIN),
         Action::IgnoreWhitespace => (Box::new(IgnoreWhitespace), "DoGit"),
         Action::WholeFile => (Box::new(WholeFile), "DoGit"),
         Action::SideBySide => (Box::new(SideBySide), "DoGit"),
@@ -101,7 +106,7 @@ fn keystrokes(binding: &Binding) -> Vec<String> {
         "CloseCurlyBracket" => "}",
         "Backtick" => "`",
         "Quote" => "'",
-        "Up" | "Down" | "Left" | "Right" | "Escape" | "Tab" | "Backspace" | "Enter" | "Space" | "Insert" | "Delete" | "Home" | "End" | "PageUp" | "PageDown" => name,
+        "Up" | "Down" | "Left" | "Right" | "Escape" | "Tab" | "Backspace" | "Enter" | "Space" | "Insert" | "Delete" | "Home" | "End" | "PageUp" | "PageDown" | "Menu" => name,
         _ if name.len() == 1 || binding.key.is_function() => name,
         _ => return Vec::new(),
     };
@@ -165,6 +170,8 @@ pub fn apply(entries: &[(String, Vec<String>)], cx: &mut App) -> Vec<String> {
         bind("enter", Confirm, "Suggesting", cx),
         bind("enter", Confirm, "Blame", cx),
         bind("enter", Confirm, "Conflicts", cx),
+        bind("enter", ShowMenu, "Stashes", cx),
+        bind("delete", DropStash, "Stashes", cx),
         bind("escape", Cancel, "Suggesting", cx),
         bind("shift-enter", PreviousMatch, "Search", cx),
         bind("tab", NextList, "DoGit && !Dialog && !Field", cx),
@@ -237,6 +244,7 @@ fn menus() -> [Menu; 3] {
             MenuItem::action("Push To…", PushTo),
             MenuItem::action("Remotes…", ShowRemotes),
             MenuItem::separator(),
+            MenuItem::action("Write Commit Message", WriteMessage),
             MenuItem::action("Stash Changes…", StashChanges),
             MenuItem::action("Apply Patch…", ApplyPatch),
             MenuItem::action("Undo History…", UndoHistory),
@@ -250,6 +258,7 @@ fn menus() -> [Menu; 3] {
             MenuItem::action("Search the History", Search),
             MenuItem::action("Find in the Diff", Find),
             MenuItem::action("Current Branch Only", CurrentBranch),
+            MenuItem::action("Blame", ToggleBlame),
             MenuItem::action("Ignore Whitespace", IgnoreWhitespace),
             MenuItem::action("Whole File", WholeFile),
             MenuItem::action("Side by Side", SideBySide),

@@ -15,7 +15,8 @@ use crate::find_bar::Marks;
 use crate::look::pt;
 use crate::theme::{Theme, color};
 use crate::worktree::StatusEntry;
-use crate::{blame_view, diff_view, file_history, parts};
+use crate::shortcuts::Action;
+use crate::{blame_view, diff_view, file_history, keys, parts};
 
 /// Whether the file is there in the working copy to be blamed.
 pub(super) fn can_blame(entry: &StatusEntry) -> bool {
@@ -101,7 +102,7 @@ impl Changes {
 
     /// Diff | Blame, for the line above them.
     pub(super) fn blame_switch(&self, theme: &'static Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let side = |id: &'static str, label: &'static str, on: bool, tip: &'static str, cx: &mut Context<Self>| {
+        let side = |id: &'static str, label: &'static str, on: bool, tip: String, cx: &mut Context<Self>| {
             let hover = color(theme.hover);
             div()
                 .id(id)
@@ -113,12 +114,13 @@ impl Changes {
                 .tooltip(parts::tip(tip))
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.show_blame(on, cx)))
         };
+        let blame_tip = keys::tip("Who last changed each line, and which are not committed yet", Action::Blame, cx);
         div()
             .flex()
             .flex_shrink_0()
             .gap_1()
-            .child(side("changes-diff", "Diff", false, "What is changed", cx))
-            .child(side("changes-blame", "Blame", true, "Who last changed each line, and which are not committed yet", cx))
+            .child(side("changes-diff", "Diff", false, "What is changed".into(), cx))
+            .child(side("changes-blame", "Blame", true, blame_tip, cx))
     }
 
     /// The lines of the blame; a click on a committed one shows its commit in the history.

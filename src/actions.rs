@@ -29,6 +29,9 @@ pub enum Action {
     Search,
     Find,
     CurrentBranch,
+    Menu,
+    Message,
+    Blame,
     IgnoreWhitespace,
     WholeFile,
     SideBySide,
@@ -90,6 +93,9 @@ const TABLE: &[Info] = &[
     Info { action: Action::Search, name: "search", description: "Search the history", scope: Scope::Everywhere, keys: &["Cmd+F"] },
     Info { action: Action::Find, name: "find", description: "Find in the diff or blame", scope: Scope::Everywhere, keys: &["Cmd+Alt+F"] },
     Info { action: Action::CurrentBranch, name: "current_branch", description: "Show the current branch only", scope: Scope::Everywhere, keys: &["Cmd+Shift+B"] },
+    Info { action: Action::Menu, name: "menu", description: "The right-click menu of the selected commit, file, stash or branch", scope: Scope::Everywhere, keys: &["Shift+F10", "Menu"] },
+    Info { action: Action::Message, name: "message", description: "Write the commit message", scope: Scope::Everywhere, keys: &["Ctrl+M"] },
+    Info { action: Action::Blame, name: "blame", description: "Show the blame of the selected file, or its diff again", scope: Scope::Everywhere, keys: &["Cmd+Alt+L"] },
     Info { action: Action::IgnoreWhitespace, name: "ignore_whitespace", description: "Ignore whitespace in diffs, or not", scope: Scope::Everywhere, keys: &["Cmd+Alt+W"] },
     Info { action: Action::WholeFile, name: "whole_file", description: "Show the whole file in diffs, or not", scope: Scope::Everywhere, keys: &["Cmd+Alt+U"] },
     Info { action: Action::SideBySide, name: "side_by_side", description: "Show diffs side by side, or not", scope: Scope::Everywhere, keys: &["Cmd+Alt+B"] },
@@ -103,7 +109,7 @@ const TABLE: &[Info] = &[
 ];
 
 impl Action {
-    pub const ALL: [Action; 34] = [
+    pub const ALL: [Action; 37] = [
         Action::OpenRepo,
         Action::SwitchBranch,
         Action::History,
@@ -128,6 +134,9 @@ impl Action {
         Action::Search,
         Action::Find,
         Action::CurrentBranch,
+        Action::Menu,
+        Action::Message,
+        Action::Blame,
         Action::IgnoreWhitespace,
         Action::WholeFile,
         Action::SideBySide,

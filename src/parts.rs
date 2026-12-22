@@ -280,6 +280,15 @@ pub fn page(list: &UniformListScrollHandle, row: f32, cx: &App) -> isize {
     nav::page_rows(height.into(), look::scaled(row, cx).into()) as isize
 }
 
+/// Where the menu of a list's row goes when a key opens it: under the row, or
+/// at the list's edge when that is scrolled away. `height` is that of a row.
+pub fn under_row(list: &UniformListScrollHandle, row: usize, height: f32, cx: &App) -> Point<Pixels> {
+    let handle = list.0.borrow().base_handle.clone();
+    let bounds = handle.bounds();
+    let y = bounds.top() + handle.offset().y + look::scaled(height * (row + 1) as f32, cx);
+    point(bounds.left() + look::scaled(24.0, cx), y.clamp(bounds.top(), bounds.bottom().max(bounds.top())))
+}
+
 /// The circle of one choice among several.
 fn radio(on: bool, theme: &Theme) -> Div {
     let dot = color(if on { theme.palette.badge_current } else { theme.weak });

@@ -77,6 +77,11 @@ impl Files {
         self.cursor.as_ref()?.row_in(&self.rows)
     }
 
+    /// What the cursor is on, unless a closed folder hides it.
+    pub fn at_cursor(&self) -> Option<(usize, TreeCursor)> {
+        Some((self.cursor_row()?, self.cursor.clone()?))
+    }
+
     /// Open or close a folder.
     pub fn toggle(&mut self, key: &str) {
         if !self.closed.remove(key) {

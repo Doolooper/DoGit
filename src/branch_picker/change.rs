@@ -9,7 +9,7 @@ use std::sync::atomic::AtomicBool;
 use gix::ObjectId;
 use gpui::{ClickEvent, ClipboardItem, Context, MouseDownEvent, MouseMoveEvent, Pixels, Point, Task, Window, div, prelude::*};
 
-use super::{BranchPicker, Opened, Pick, PickerEvent, pick_of};
+use super::{ROW, BranchPicker, Opened, Pick, PickerEvent, pick_of};
 use crate::branch_ops::{self, Deletion, Pushing};
 use crate::branches::BranchRef;
 use crate::git::RefKind;
@@ -152,6 +152,15 @@ impl BranchPicker {
         // Or the press that opens it gives the keyboard to the search box.
         window.prevent_default();
         cx.notify();
+    }
+
+    /// The menu of the selected branch or tag, from the keyboard.
+    pub(super) fn show_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(open) = self.open.as_ref().filter(|open| open.over.is_none()) else { return };
+        if let Some(row) = open.selected() {
+            let position = parts::under_row(&self.scroll, row, ROW, cx);
+            self.open_menu(row, position, window, cx);
+        }
     }
 
     /// Close the menu or dialog, back to the search box.

@@ -350,6 +350,9 @@ Control key.
 | Search the history | ⌘F | Ctrl+F |
 | Find in the diff or blame | ⌥⌘F | Ctrl+Alt+F |
 | Show the current branch only, or everything again | ⇧⌘B | Ctrl+Shift+B |
+| Right-click menu of the selected commit, file, stash or branch | ⇧F10 | Shift+F10, Menu key |
+| Write the commit message | ⌃M | Ctrl+M |
+| Show the blame of the selected file, or its diff | ⌥⌘L | Ctrl+Alt+L |
 | Ignore whitespace in diffs, or not | ⌥⌘W | Ctrl+Alt+W |
 | Show the whole file in diffs, or not | ⌥⌘U | Ctrl+Alt+U |
 | Show diffs side by side, or not | ⌥⌘B | Ctrl+Alt+B |
@@ -365,10 +368,14 @@ history.
 In the branch window, ⌘N / Ctrl+N makes a branch from the selected one, F2
 renames it and Delete, while the search is empty, deletes it after a question.
 
+In Stashes, Enter opens the selected stash's menu (apply, pop, new branch,
+drop), Delete drops it after a question, and Tab goes to its files and back.
+
 With the blame shown, Tab goes on to its lines; Enter goes to the commit
 of the line. In the conflicts list, Enter opens a file's Resolve menu.
 
-In Changes, Tab goes from the files to the diff and back. There, Up/Down
+In Changes, Esc goes from the commit message back to the files, and Tab from
+the files to the diff and back. There, Up/Down
 pick a hunk, Right goes to single lines and Left back to the hunk, and
 Shift+Up/Down pick more. With the mouse, click or drag over changed lines;
 Shift+click picks up to a line, ⌘/Ctrl+click adds one or takes it out, and

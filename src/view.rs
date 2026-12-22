@@ -1596,6 +1596,8 @@ impl DoGit {
             self.focus_mode(window, cx);
         } else if self.mode == Mode::Changes {
             self.with_changes(cx, |changes, cx| changes.next_list(window, cx));
+        } else {
+            self.with_stashes(cx, |stashes, cx| stashes.next_list(window, cx));
         }
     }
 
@@ -2575,17 +2577,71 @@ impl DoGit {
                     .child(files)
     }
 
-    fn file_row(&self, row: usize, theme: &'static Theme, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+    /// What the menu of a file or folder of the commit is about, and which file it is.
+    fn file_target(&self, target: &TreeCursor) -> Option<(Option<usize>, Target)> {
         let files = self.selected.as_ref()?.files.as_ref()?.as_ref().ok()?;
-        let (el, target) = files.row(row, theme)?;
-        let menu = match &target {
+        Some(match target {
             TreeCursor::File(index) => {
                 let file = &files.all()[*index];
                 let patch = !file.is_submodule;
                 (Some(*index), Target { path: file.path.clone(), folder: false, history: Some(file.path.clone()), blame: can_blame(file), discard: None, ignore: false, patch, difftool: None })
             }
             TreeCursor::Folder(key) => (None, Target { path: key.clone(), folder: true, history: Some(key.clone()), blame: false, discard: None, ignore: false, patch: false, difftool: None }),
-        };
+        })
+    }
+
+    fn open_file_menu(&mut self, mut target: Target, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        // The keyboard comes back here after the menu.
+        self.in_files = true;
+        if target.patch {
+            target.difftool = self.diff_tool();
+        }
+        self.file_menu.update(cx, |menu, cx| menu.open(target, position, window, cx));
+    }
+
+    /// The right-click menu of what the keyboard is on.
+    fn show_menu(&mut self, _: &ShowMenu, window: &mut Window, cx: &mut Context<Self>) {
+        match self.mode {
+            Mode::Changes => self.with_changes(cx, |changes, cx| changes.ask_menu(window, cx)),
+            Mode::Stashes => self.with_stashes(cx, |stashes, cx| stashes.show_menu(window, cx)),
+            Mode::History if self.in_files => {
+                let files = self.selected.as_ref().and_then(|selected| selected.files.as_ref()?.as_ref().ok());
+                let Some((row, at)) = files.and_then(Files::at_cursor) else { return };
+                if let Some((_, target)) = self.file_target(&at) {
+                    let position = parts::under_row(&self.files_scroll, row, files::ROW, cx);
+                    self.open_file_menu(target, position, window, cx);
+                }
+            }
+            Mode::History => {
+                let (State::Ready(loaded), Some(selected)) = (&self.state, &self.selected) else { return };
+                let commit = selected.commit;
+                if let Some(row) = loaded.row_of(commit) {
+                    let position = parts::under_row(&self.history, row, ROW, cx);
+                    self.open_commit_menu(commit, position, window, cx);
+                }
+            }
+        }
+    }
+
+    /// To the commit message, from any mode.
+    fn write_message(&mut self, _: &WriteMessage, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_mode(Mode::Changes, window, cx);
+        self.with_changes(cx, |changes, cx| changes.write_message(window, cx));
+    }
+
+    /// The blame in place of the diff, or the diff again.
+    fn toggle_blame(&mut self, cx: &mut Context<Self>) {
+        match self.mode {
+            Mode::History if self.selected.is_some() => self.show_blame(!self.blame, cx),
+            Mode::Changes => self.with_changes(cx, Changes::toggle_blame),
+            _ => {}
+        }
+    }
+
+    fn file_row(&self, row: usize, theme: &'static Theme, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let files = self.selected.as_ref()?.files.as_ref()?.as_ref().ok()?;
+        let (el, target) = files.row(row, theme)?;
+        let menu = self.file_target(&target)?;
         let el = el.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| match &target {
             TreeCursor::Folder(key) => this.move_in_files(cx, |files, _| {
                 files.press(key);
@@ -2601,13 +2657,7 @@ impl DoGit {
                     if let Some(index) = index {
                         this.select_file(index, cx);
                     }
-                    // The keyboard comes back here after the menu.
-                    this.in_files = true;
-                    let mut target = target.clone();
-                    if target.patch {
-                        target.difftool = this.diff_tool();
-                    }
-                    this.file_menu.update(cx, |menu, cx| menu.open(target, event.position, window, cx));
+                    this.open_file_menu(target.clone(), event.position, window, cx);
                 }),
             )
         })
@@ -2635,7 +2685,7 @@ impl DoGit {
         let switch = div().flex().flex_1().flex_shrink_0().justify_end().gap_1();
         let switch = switch
             .child(side("show-diff", "Diff", false, cx).tooltip(parts::tip("What this commit changed")))
-            .child(side("show-blame", "Blame", true, cx).tooltip(parts::tip("Who last changed each line")));
+            .child(side("show-blame", "Blame", true, cx).tooltip(parts::tip(keys::tip("Who last changed each line", Action::Blame, cx))));
         let weak = color(theme.weak);
         let (text, scroll) = match (self.blame, &selected.blame) {
             (false, _) => (diff_view::text(selected.diff.as_ref()), &self.diff_scroll),
@@ -2843,6 +2893,9 @@ impl Render for DoGit {
             .on_action(cx.listener(|this, _: &IgnoreWhitespace, _, cx| this.toggle_whitespace(cx)))
             .on_action(cx.listener(|this, _: &WholeFile, _, cx| this.toggle_whole_file(cx)))
             .on_action(cx.listener(|this, _: &SideBySide, _, cx| this.toggle_side_by_side(cx)))
+            .on_action(cx.listener(Self::show_menu))
+            .on_action(cx.listener(Self::write_message))
+            .on_action(cx.listener(|this, _: &ToggleBlame, _, cx| this.toggle_blame(cx)))
             .on_action(cx.listener(Self::open_reflog))
             .on_action(cx.listener(Self::open_remotes))
             .on_action(cx.listener(Self::show_git_commands))
@@ -6650,6 +6703,122 @@ mod tests {
         assert_eq!(menu(cx), None);
         keys(cx, &cmd("1"));
         assert_eq!(view.read_with(cx, |view, _| view.mode), Mode::History);
+    }
+
+    #[gpui::test]
+    fn a_key_opens_the_menus_of_the_history(cx: &mut TestAppContext) {
+        let (_tmp, repo) = with_folders();
+        let (view, cx) = &mut open(&repo, cx);
+        keys(cx, "home shift-f10");
+        assert_eq!(menu_at(view, cx), Some("Copy hash"));
+        keys(cx, "escape down");
+        assert_eq!((menu_at(view, cx), selected(view, cx)), (None, Some(1)), "the history has the keyboard again");
+        // The Menu key does the same; in the files it is the file's menu.
+        keys(cx, "home menu");
+        assert_eq!(menu_at(view, cx), Some("Copy hash"));
+        keys(cx, "escape tab shift-f10");
+        assert_eq!(menu_at(view, cx), None);
+        let menu = view.read_with(cx, |view, _| view.file_menu.clone());
+        assert!(menu.read_with(cx, |menu, _| menu.shown()).contains(&"Show file history".to_string()));
+        keys(cx, "escape");
+        assert!(!menu.read_with(cx, |menu, _| menu.is_open()));
+        assert!(view.read_with(cx, |view, _| view.in_files));
+        // The menu of a row that is scrolled away stays at the list.
+        view.read_with(cx, |view, cx| {
+            let bounds = view.history.0.borrow().base_handle.bounds();
+            assert_eq!(parts::under_row(&view.history, 10_000, ROW, cx).y, bounds.bottom());
+        });
+    }
+
+    #[gpui::test]
+    fn a_key_shows_the_blame_and_the_diff_again(cx: &mut TestAppContext) {
+        let (_tmp, repo) = with_folders();
+        let (view, cx) = &mut open(&repo, cx);
+        let blame = if cfg!(target_os = "macos") { "cmd-alt-l" } else { "ctrl-alt-l" };
+        keys(cx, "home");
+        keys(cx, blame);
+        assert!(view.read_with(cx, |view, _| view.blame));
+        keys(cx, blame);
+        assert!(!view.read_with(cx, |view, _| view.blame));
+    }
+
+    #[gpui::test]
+    fn keys_reach_the_commit_message_and_the_menu_of_a_change(cx: &mut TestAppContext) {
+        let (_tmp, repo) = stashed(&[]);
+        std::fs::write(repo.join("a.txt"), "two\n").unwrap();
+        let (view, cx) = &mut open(&repo, cx);
+        // From the history too.
+        keys(cx, "ctrl-m");
+        assert_eq!(view.read_with(cx, |view, _| view.mode), Mode::Changes);
+        let changes = view.read_with(cx, |view, _| view.changes.clone().unwrap());
+        cx.simulate_input("words");
+        let text = |cx: &mut VisualTestContext| changes.read_with(cx, |c, cx| c.message().read(cx).text().to_string());
+        assert_eq!(text(cx), "words");
+        // While it is typed the menu key is not for the files.
+        let menu = view.read_with(cx, |view, _| view.file_menu.clone());
+        keys(cx, "shift-f10");
+        assert!(!menu.read_with(cx, |menu, _| menu.is_open()));
+        // Escape goes to the files, and what was typed goes on where it was.
+        keys(cx, "escape home shift-f10");
+        assert!(menu.read_with(cx, |menu, _| menu.shown()).contains(&"Discard changes…".to_string()));
+        keys(cx, "escape ctrl-m");
+        cx.simulate_input(" more");
+        assert_eq!(text(cx), "words more");
+        keys(cx, "escape space");
+        assert_eq!(changes.read_with(cx, |c, _| c.paths(Side::Staged).join(" ")), "a.txt");
+    }
+
+    #[gpui::test]
+    fn the_keys_work_a_stash(cx: &mut TestAppContext) {
+        let (_tmp, repo) = stashed(&["oldest", "middle"]);
+        std::fs::write(repo.join("a.txt"), "one\nnewest\n").unwrap();
+        std::fs::write(repo.join("b.txt"), "new\n").unwrap();
+        git(&repo, &["add", "."]);
+        git(&repo, &["stash", "push", "-q", "-m", "newest"]);
+        let (_view, stashes, cx) = &mut open_stashes(&repo, cx);
+        let menu = |cx: &mut VisualTestContext| stashes.read_with(cx, |s, _| s.menu());
+        let titles = |cx: &mut VisualTestContext| stashes.read_with(cx, |s, _| s.titles().join(" "));
+        let at = |cx: &mut VisualTestContext| {
+            stashes.read_with(cx, |s, _| (s.selected_title().unwrap_or_default().to_string(), s.files().open().map(|f| f.path.clone()).unwrap_or_default()))
+        };
+        // Tab goes to the files and back to the stashes.
+        assert_eq!(at(cx), ("newest".into(), "a.txt".into()));
+        keys(cx, "tab down");
+        assert_eq!(at(cx), ("newest".into(), "b.txt".into()));
+        keys(cx, "tab down");
+        assert_eq!(at(cx).0, "middle");
+        // Enter and the menu key open the menu.
+        for key in ["enter", "shift-f10"] {
+            keys(cx, key);
+            assert_eq!(menu(cx), Some("Apply"), "{key}");
+            keys(cx, "escape");
+            assert_eq!(menu(cx), None);
+        }
+        // Delete asks; Escape keeps it.
+        keys(cx, "delete");
+        assert!(stashes.read_with(cx, |s, _| s.dialog_open()));
+        keys(cx, "escape");
+        assert_eq!(titles(cx), "newest middle oldest");
+        keys(cx, "delete enter");
+        assert_eq!(titles(cx), "newest oldest");
+        // Apply from the menu.
+        keys(cx, "end enter enter");
+        assert_eq!(std::fs::read_to_string(repo.join("a.txt")).unwrap(), "one\noldest\n");
+    }
+
+    #[gpui::test]
+    fn a_key_opens_the_menu_of_a_branch(cx: &mut TestAppContext) {
+        let (_tmp, repo) = branched();
+        let (_view, picker, cx) = &mut open_picker(&repo, cx);
+        keys(cx, "shift-f10");
+        assert_eq!(over(picker, cx).as_deref(), Some("Show in history"));
+        // Again while it is open: nothing.
+        keys(cx, "down");
+        let on = over(picker, cx);
+        keys(cx, "shift-f10");
+        assert_eq!(over(picker, cx), on);
+        keys(cx, "escape");
+        assert_eq!(over(picker, cx), None);
     }
 
     #[gpui::test]
