@@ -16,7 +16,7 @@ use crate::theme::{Theme, color};
 const LINE: f32 = 40.0;
 
 /// What the config cannot change.
-fn fixed() -> Vec<(&'static str, String)> {
+pub fn fixed() -> Vec<(&'static str, String)> {
     vec![
         ("Previous / next row", "Up / Down".into()),
         ("One screen up / down", "Page Up / Page Down".into()),
@@ -99,7 +99,17 @@ fn heading(text: &'static str) -> Div {
 
 fn line(what: &'static str, keys: Vec<String>, theme: &Theme) -> Div {
     let keys = if keys.is_empty() { div().text_color(color(theme.weak)).child("none") } else { div().flex().gap_4().children(keys) };
-    div().flex().justify_between().gap_4().py(pt(3.0)).border_b_1().border_color(color(theme.line)).child(what).child(keys.flex_shrink_0())
+    div()
+        .flex()
+        .justify_between()
+        .gap_4()
+        .py(pt(3.0))
+        .border_b_1()
+        .border_color(color(theme.line))
+        .debug_selector(|| format!("shortcut: {what}"))
+        // Wraps when it is long, or it would push the keys out of the row.
+        .child(div().min_w_0().debug_selector(|| format!("shortcut-what: {what}")).child(what))
+        .child(keys.flex_shrink_0().debug_selector(|| format!("shortcut-keys: {what}")))
 }
 
 impl Render for ShortcutList {
