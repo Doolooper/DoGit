@@ -130,7 +130,7 @@ fn sides(diff: &Arc<FileDiff>, scroll: &UniformListScrollHandle, picking: Option
         .size_full()
         .track_scroll(scroll);
     let handle = scroll.0.borrow().base_handle.clone();
-    div().relative().size_full().debug_selector(|| "side-by-side".into()).child(list).child(watch).scrollbar("diff-bar", &handle, theme).into_any_element()
+    div().relative().size_full().debug_selector(|| "side-by-side".into()).child(list).child(watch).diff_scrollbar("diff-bar", &handle, diff, true, theme).into_any_element()
 }
 
 /// The row of the list that line `i` is in, as the diff is drawn.
@@ -197,7 +197,7 @@ fn lines(diff: &Arc<FileDiff>, scroll: &UniformListScrollHandle, picking: Option
         .size_full()
         .track_scroll(scroll);
     let handle = scroll.0.borrow().base_handle.clone();
-    div().relative().size_full().child(list).child(watch).scrollbar("diff-bar", &handle, theme).into_any_element()
+    div().relative().size_full().child(list).child(watch).diff_scrollbar("diff-bar", &handle, diff, false, theme).into_any_element()
 }
 
 /// Line `i`, with both line numbers, or on one side (`Some(true)` for the

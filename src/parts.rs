@@ -5,6 +5,7 @@
 use std::cell::Cell;
 use std::ops::Range;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::{
@@ -14,7 +15,7 @@ use gpui::{
 };
 
 use crate::badges::{Badge, RowBadges};
-use crate::diff::Lines;
+use crate::diff::{FileDiff, Lines};
 use crate::git::RefKind;
 use crate::graph::{GraphRow, Y};
 use crate::highlight::{self, Language, State};
@@ -507,6 +508,8 @@ pub fn splitter<T: 'static>(id: &'static str, at: EdgeAt, drag: impl Fn() -> T) 
 const BAR: f32 = 14.0;
 /// The least height of its thumb.
 const THUMB: Pixels = px(28.0);
+/// And of the mark of a change on its track.
+const LEAST_MARK: Pixels = px(4.0);
 /// How far a click on an arrow scrolls; held, it goes on so after `WAIT`, every `AGAIN`.
 const STEP: f32 = 44.0;
 const WAIT: Duration = Duration::from_millis(300);
@@ -538,6 +541,20 @@ fn above_at(top: Pixels, room: Pixels, view: Pixels, hidden: Pixels) -> Pixels {
     if free <= px(0.0) { px(0.0) } else { hidden * (top / free).clamp(0.0, 1.0) }
 }
 
+/// Where on the track what is `at` from the top of the list is: where a
+/// press brings it to the middle of the view, or near the ends into it.
+fn on_track(at: Pixels, room: Pixels, view: Pixels, hidden: Pixels) -> Pixels {
+    let (half, half_view) = (thumb(room, view, hidden, px(0.0)).1 / 2.0, view / 2.0);
+    let below = view + hidden - at;
+    if at < half_view {
+        half * (at / half_view)
+    } else if below < half_view {
+        room - half * (below / half_view)
+    } else {
+        half + (room - half * 2.0) * ((at - half_view) / hidden)
+    }
+}
+
 /// How much of a list is seen, how much not, and how much is over the view.
 fn seen(handle: &ScrollHandle) -> (Pixels, Pixels, Pixels) {
     (handle.bounds().size.height, handle.max_offset().y, -handle.offset().y)
@@ -558,30 +575,72 @@ pub trait WithScrollbar: ParentElement + Styled {
     /// there is something to scroll. `self` has to be `relative`. A press on
     /// the track goes there, and the arrows at its ends scroll a little.
     fn scrollbar(self, id: &'static str, handle: &ScrollHandle, theme: &'static Theme) -> Self {
-        let (view, hidden, _) = seen(handle);
-        let shown = view > px(0.0) && hidden > px(0.0);
-        let list = handle.clone();
-        // The list is measured after this: when it came out differently, draw again.
-        let check = move |_: Bounds<Pixels>, window: &mut Window, cx: &mut App| {
-            let (now, over, _) = seen(&list);
-            if (now, over) != (view, hidden) {
-                window.defer(cx, |window, _| window.refresh());
-            }
-        };
-        let el = if shown { self.pr(pt(BAR)).child(bar(id, handle, theme)) } else { self };
-        el.child(canvas(check, |_, (), _, _| ()).absolute().size_0())
+        with_bar(self, id, handle, None, theme)
+    }
+
+    /// `scrollbar` for a diff, with marks where its changes are: lines
+    /// removed at the left of the track, added at the right. `sides`: it is
+    /// drawn side by side.
+    fn diff_scrollbar(self, id: &'static str, handle: &ScrollHandle, diff: &Arc<FileDiff>, sides: bool, theme: &'static Theme) -> Self {
+        with_bar(self, id, handle, Some((Arc::clone(diff), sides)), theme)
     }
 }
 
 impl<T: ParentElement + Styled> WithScrollbar for T {}
 
-fn bar(id: &'static str, handle: &ScrollHandle, theme: &'static Theme) -> impl IntoElement {
+fn with_bar<T: ParentElement + Styled>(el: T, id: &'static str, handle: &ScrollHandle, diff: Option<(Arc<FileDiff>, bool)>, theme: &'static Theme) -> T {
+    let (view, hidden, _) = seen(handle);
+    let shown = view > px(0.0) && hidden > px(0.0);
+    let list = handle.clone();
+    // The list is measured after this: when it came out differently, draw again.
+    let check = move |_: Bounds<Pixels>, window: &mut Window, cx: &mut App| {
+        let (now, over, _) = seen(&list);
+        if (now, over) != (view, hidden) {
+            window.defer(cx, |window, _| window.refresh());
+        }
+    };
+    let el = if shown { el.pr(pt(BAR)).child(bar(id, handle, diff, theme)) } else { el };
+    el.child(canvas(check, |_, (), _, _| ()).absolute().size_0())
+}
+
+/// The changes of `diff` on a track at `bounds`.
+fn paint_changes(diff: &FileDiff, sides: bool, bounds: Bounds<Pixels>, handle: &ScrollHandle, theme: &Theme, window: &mut Window) {
+    let (view, hidden, _) = seen(handle);
+    let rows = if sides { diff.pairs().len() } else { diff.lines.len() };
+    let y = |row: usize| on_track((view + hidden) * (row as f32 / rows as f32), bounds.size.height, view, hidden);
+    let half = bounds.size.width / 2.0;
+    for added in [false, true] {
+        let (left, hue) = if added { (bounds.left() + half, theme.palette.added) } else { (bounds.left(), theme.palette.deleted) };
+        let mut paint = |from: Pixels, to: Pixels| {
+            window.paint_quad(fill(Bounds::new(point(left, bounds.top() + from), size(half, to - from)), color(hue).opacity(0.7)));
+        };
+        // Those that touch are painted as one: a large diff has more than the track has pixels.
+        let mut last: Option<(Pixels, Pixels)> = None;
+        for change in diff.changes(sides).iter().filter(|change| change.added == added) {
+            let from = y(change.rows.start);
+            let to = y(change.rows.end).max(from + LEAST_MARK);
+            last = match last {
+                Some((start, end)) if from <= end => Some((start, end.max(to))),
+                Some((start, end)) => {
+                    paint(start, end);
+                    Some((from, to))
+                }
+                None => Some((from, to)),
+            };
+        }
+        if let Some((from, to)) = last {
+            paint(from, to);
+        }
+    }
+}
+
+fn bar(id: &'static str, handle: &ScrollHandle, diff: Option<(Arc<FileDiff>, bool)>, theme: &'static Theme) -> impl IntoElement {
     let (view, hidden, above) = seen(handle);
     let at = (above / hidden).clamp(0.0, 1.0);
     // Where the track is on the screen, for a press on it.
     let place = Rc::new(Cell::new(Bounds::default()));
     let placed = Rc::clone(&place);
-    let [pressed, dragged, taken, wheeled] = std::array::from_fn(|_| handle.clone());
+    let [pressed, dragged, taken, wheeled, marked] = std::array::from_fn(|_| handle.clone());
     let track = div()
         .id("track")
         .relative()
@@ -619,7 +678,11 @@ fn bar(id: &'static str, handle: &ScrollHandle, theme: &'static Theme) -> impl I
                 scroll_to(&dragged, above_at(top, event.bounds.size.height, view, hidden), window);
             }
         })
-        .child(canvas(move |bounds, _, _| placed.set(bounds), |_, (), _, _| ()).absolute().top_0().left_0().size_full())
+        .child(canvas(move |bounds, _, _| placed.set(bounds), move |bounds, (), window, _| {
+            if let Some((diff, sides)) = &diff {
+                paint_changes(diff, *sides, bounds, &marked, theme, window);
+            }
+        }).absolute().top_0().left_0().size_full())
         // The room over the thumb and under it, as `thumb` has it.
         .child(div().flex_grow(at).flex_basis(px(0.0)))
         .child(
@@ -719,6 +782,15 @@ mod tests {
             assert_eq!(above_at(thumb(room, view, hidden, above).0, room, view, hidden), above);
         }
         assert_eq!((above_at(px(-9.0), room, view, hidden), above_at(px(900.0), room, view, hidden)), (px(0.0), hidden));
+        // A press on the mark of a row brings it to the middle, however long the list is.
+        for hidden in [1600.0, 1e6].map(px) {
+            let half = thumb(room, view, hidden, px(0.0)).1 / 2.0;
+            for part in [0.0, 0.3, 1.0] {
+                let above = above_at(on_track(view / 2.0 + hidden * part, room, view, hidden) - half, room, view, hidden);
+                assert!((above - hidden * part).abs() < hidden * 0.001, "{above} of {hidden}");
+            }
+            assert_eq!((on_track(px(0.0), room, view, hidden), on_track(view + hidden, room, view, hidden)), (px(0.0), room));
+        }
         // Of a very long list the thumb is not too small to take, and still reaches the end.
         assert_eq!(thumb(room, view, px(1e6), px(1e6)), (room - THUMB, THUMB));
         // No room for more than the thumb.

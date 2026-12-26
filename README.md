@@ -75,6 +75,8 @@ as they do on the command line.
   diffs with the old file on the left and the new one on the right: lines
   removed beside the lines added in their place, blank where one side has
   more. Lines are picked to stage on either side; the setting is kept.
+- **Changes on the scrollbar**: a diff's scrollbar is marked green where lines
+  are added and red where they are removed; click a mark to go there.
 - **Copy text**: drag over the code of a diff or a blame to select text
   (double-click for a word, three clicks for a line, Shift+click to go on
   from there; held above or below the diff, it scrolls), then ⌘C / Ctrl+C. ⌘A /

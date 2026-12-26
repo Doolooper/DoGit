@@ -5,6 +5,7 @@
 
 use std::borrow::Cow;
 use std::collections::HashMap;
+use std::ops::Range;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -119,6 +120,16 @@ pub struct FileDiff {
     /// The rows side by side, made the first time they are drawn: read
     /// them with `pairs()`.
     pub sides: OnceLock<Vec<Pair>>,
+    /// Where its changes are in one column, and side by side: read them
+    /// with `changes()`.
+    pub changed: [OnceLock<Vec<Changed>>; 2],
+}
+
+/// Rows of a diff, one after the other, that add lines (or remove them).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Changed {
+    pub added: bool,
+    pub rows: Range<usize>,
 }
 
 /// A row of the diff side by side: the old file's line on the left and the
@@ -164,6 +175,44 @@ impl FileDiff {
     /// The rows side by side.
     pub fn pairs(&self) -> &[Pair] {
         self.sides.get_or_init(|| pairs(&self.lines))
+    }
+
+    /// Where the changes are, by row, as the diff is drawn: `sides` for side
+    /// by side. None for a file that is all new or all gone, where they
+    /// would say nothing.
+    pub fn changes(&self, sides: bool) -> &[Changed] {
+        self.changed[usize::from(sides)].get_or_init(|| {
+            let mut changed: Vec<Changed> = Vec::new();
+            // The last one of each kind, which the next row may go on.
+            let mut last = [None, None];
+            let mut add = |row: usize, i: usize| {
+                let added = match self.lines[i].kind {
+                    LineKind::Added => true,
+                    LineKind::Removed => false,
+                    LineKind::Hunk | LineKind::Context => return,
+                };
+                let last = &mut last[usize::from(added)];
+                match last.map(|at: usize| &mut changed[at].rows) {
+                    Some(rows) if rows.end == row => rows.end += 1,
+                    _ => {
+                        *last = Some(changed.len());
+                        changed.push(Changed { added, rows: row..row + 1 });
+                    }
+                }
+            };
+            let one_kind = |kind: LineKind| self.lines.iter().all(|line| line.kind == kind || line.kind == LineKind::Hunk);
+            if one_kind(LineKind::Added) || one_kind(LineKind::Removed) {
+                return Vec::new();
+            }
+            if sides {
+                for (row, pair) in self.pairs().iter().enumerate() {
+                    pair.old.into_iter().chain(pair.new.filter(|_| pair.new != pair.old)).for_each(|i| add(row, i));
+                }
+            } else {
+                (0..self.lines.len()).for_each(|i| add(i, i));
+            }
+            changed
+        })
     }
 
     /// The row side by side that line `i` is in.
@@ -651,6 +700,21 @@ mod tests {
         // A file that grows at its end.
         let diff = diff_bytes_with(b"a\n", b"a\nb\nc\nd\ne\n", Options::WHOLE);
         assert_eq!(kinds(&diff), "@ ++++");
+    }
+
+    #[test]
+    fn says_which_rows_change() {
+        let changes = |old: &str, new: &str, sides: bool| {
+            let diff = diff_bytes(old.as_bytes(), new.as_bytes());
+            diff.changes(sides).iter().map(|c| format!("{}{:?}", if c.added { "+" } else { "-" }, c.rows)).collect::<Vec<_>>().join(" ")
+        };
+        // Header, 1, -a -b +A +B +C, 2, +D.
+        let (old, new) = ("1\na\nb\n2\n", "1\nA\nB\nC\n2\nD\n");
+        assert_eq!(changes(old, new, false), "-2..4 +4..7 +8..9");
+        assert_eq!(changes(old, new, true), "-2..4 +2..5 +6..7");
+        assert_eq!(changes("", new, false), "", "all of it is new");
+        assert_eq!(changes(old, "", true), "");
+        assert_eq!(changes(old, old, false), "");
     }
 
     #[test]

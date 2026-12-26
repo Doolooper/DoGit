@@ -2674,6 +2674,16 @@ UI work (steps 23–25) is closed for now.
     - Binary on Windows 10,722,816 → 10,736,640 bytes (+13,824, with the
       version now 0.2.0); tests 429. Looked at on Windows, not tried on
       macOS or Linux.
+79. ✅ **Changes marked on a diff's scrollbar** (a request).
+    - Green at the right of the track where lines are added, red at the left
+      where they are removed, in one column and side by side
+      (`FileDiff::changes`, made once for each way to draw it;
+      `parts::paint_changes`). A mark is where a press brings its lines to
+      the middle of the view, and at least 4 px high.
+    - None for a file that is all new or all gone: all of it would be one
+      colour.
+    - Binary on Windows 10,736,640 → 10,742,784 bytes (+6,144); tests 430.
+      Looked at on Windows, not tried on macOS or Linux.
 
 Check timings on any repo with (`DOGIT_TEST_FILE` adds one file's
 history, blame and highlighting):
