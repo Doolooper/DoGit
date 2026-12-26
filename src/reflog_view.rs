@@ -18,6 +18,7 @@ use crate::keys::{Cancel, Confirm, Down, First, Last, PageDown, PageUp, Up, bind
 use crate::look::{self, pt};
 use crate::reflog::{self, Entry};
 use crate::theme::{Theme, color};
+use crate::parts::WithScrollbar;
 use crate::{nav, parts};
 
 actions!(reflog, [ResetHere, BranchHere]);
@@ -327,7 +328,7 @@ impl Render for ReflogView {
                         .relative()
                         .h(height)
                         .child(list)
-                        .child(parts::scrollbar("reflog-bar", &handle, theme)),
+                        .scrollbar("reflog-bar", &handle, theme),
                 );
             }
         }

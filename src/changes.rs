@@ -38,6 +38,7 @@ use crate::look::{self, pt};
 use crate::nav::{self, TreeMove};
 use crate::partial::Pick;
 use crate::parts;
+use crate::parts::WithScrollbar;
 use crate::patches;
 use crate::shortcuts::Action;
 use crate::stash_form::StashForm;
@@ -899,7 +900,7 @@ impl Changes {
             .child(match (&self.status, count) {
                 (None, _) => parts::hint("Reading the status…", theme),
                 (_, 0) => parts::hint("Nothing here", theme),
-                _ => div().relative().flex_1().min_h_0().child(rows).child(parts::scrollbar(bar, &handle, theme)),
+                _ => div().relative().flex_1().min_h_0().child(rows).scrollbar(bar, &handle, theme),
             })
             // Last, so that it is over the header: the strip that moves the line.
             .when(side == Side::Staged, |el| el.child(parts::splitter("staged-edge", parts::EdgeAt::Top, || StagedEdge)))

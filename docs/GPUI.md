@@ -284,8 +284,8 @@ right after a build, used 0.1–0.3 s in four seconds, not looked into.
 - `KeyBinding::new` panics on `secondary-…` (Cmd on macOS, Ctrl elsewhere);
   `KeyBinding::load` accepts it.
 - `open_window` returns a task in 0.3.0, not the window.
-- GPUI has no scrollbars or text fields. The scrollbar here is our own, 50
-  lines.
+- GPUI has no scrollbars or text fields. The scrollbar here is our own, about
+  200 lines with its track and arrows.
 - **A dialog or a menu is about 30 lines.** A `deferred` box over the window that
   blocks the mouse, with a key context (`Dialog`) that the window's
   shortcuts are bound not to work in (tested).

@@ -20,6 +20,7 @@ use crate::keys::{Cancel, Collapse, Confirm, DeleteBranch, Down, Expand, First, 
 use crate::look::pt;
 use crate::nav;
 use crate::parts;
+use crate::parts::WithScrollbar;
 use crate::picker::{self, ROW};
 use crate::shortcuts;
 use crate::theme::{Theme, color};
@@ -524,7 +525,7 @@ impl Render for BranchPicker {
             .size_full()
             .track_scroll(&self.scroll);
             let handle = self.scroll.0.borrow().base_handle.clone();
-            div().relative().h(height).child(rows).child(parts::scrollbar("branches-bar", &handle, theme))
+            div().relative().h(height).child(rows).scrollbar("branches-bar", &handle, theme)
         };
         let page = parts::page(&self.scroll, ROW, cx);
         let panel = parts::dialog_panel("Switch branch", theme)

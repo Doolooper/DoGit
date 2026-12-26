@@ -2661,6 +2661,19 @@ UI work (steps 23–25) is closed for now.
       whose changes would come back as those of a plain commit; Reset is
       there for that. Nothing is done if HEAD moved since the menu opened.
     - Binary on Windows 10,715,648 → 10,722,816 bytes (+7,168); tests 427.
+78. ✅ **A scrollbar with a track and arrows** (a request).
+    - The scrollbar of every list has a strip of its own beside the list
+      (`WithScrollbar::scrollbar` in `parts.rs`), where it was drawn over the
+      rows. A press on the track goes there, and a drag goes on from it; the
+      thumb stays where it was taken. The arrows at the ends scroll a
+      little, and go on while they are held.
+    - It is there as soon as a list is drawn: when the list is measured and
+      came out differently, the window is drawn once more. Before, it could
+      wait for the next change on the screen.
+    - The wheel over the strip scrolls the list too.
+    - Binary on Windows 10,722,816 → 10,736,640 bytes (+13,824, with the
+      version now 0.2.0); tests 429. Looked at on Windows, not tried on
+      macOS or Linux.
 
 Check timings on any repo with (`DOGIT_TEST_FILE` adds one file's
 history, blame and highlighting):

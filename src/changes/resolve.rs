@@ -14,6 +14,7 @@ use crate::keys::{Cancel, Confirm, Down, Up};
 use crate::look::pt;
 use crate::partial::{Act as LinesAct, Partial};
 use crate::parts;
+use crate::parts::WithScrollbar;
 use crate::theme::{Theme, color};
 use crate::worktree::StatusEntry;
 
@@ -379,7 +380,7 @@ impl Changes {
                 })
                 .when(n > 0, |el| {
                     let height = pt(ROW * n.min(MAX_ROWS) as f32);
-                    el.child(div().relative().h(height).child(rows).child(parts::scrollbar("conflicts-bar", &handle, theme)))
+                    el.child(div().relative().h(height).child(rows).scrollbar("conflicts-bar", &handle, theme))
                 }),
         )
     }

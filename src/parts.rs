@@ -2,11 +2,14 @@
 //! text, buttons, dialogs, menus, the strips that resize panels, and a scrollbar (GPUI has
 //! no widgets of its own).
 
+use std::cell::Cell;
 use std::ops::Range;
+use std::rc::Rc;
+use std::time::Duration;
 
 use gpui::{
-    AnyElement, AnyView, App, Bounds, ClickEvent, Context, Deferred, Div, DragMoveEvent, ElementId, Empty, FillOptions, FillRule, FontWeight, HighlightStyle, Hsla, IntoElement,
-    MouseDownEvent, PathBuilder, PathStyle, Pixels, Point, ScrollHandle, SharedString, Stateful, StyledText, UniformListScrollHandle, Window, anchored, canvas,
+    AnyView, App, Bounds, ClickEvent, Context, Deferred, Div, DragMoveEvent, ElementId, Empty, FillOptions, FillRule, FontWeight, Global, HighlightStyle, Hsla, IntoElement,
+    MouseButton, MouseDownEvent, MouseUpEvent, PathBuilder, PathStyle, Pixels, Point, ScrollHandle, SharedString, Stateful, StyledText, Task, UniformListScrollHandle, Window, anchored, canvas,
     deferred, div, fill, point, prelude::*, px, quad, relative, size,
 };
 
@@ -500,62 +503,227 @@ pub fn splitter<T: 'static>(id: &'static str, at: EdgeAt, drag: impl Fn() -> T) 
     strip.on_drag(drag(), |_, _, _, cx| cx.new(|_| Empty))
 }
 
+/// How wide a scrollbar is, and how high the arrows at its ends.
+const BAR: f32 = 14.0;
+/// The least height of its thumb.
+const THUMB: Pixels = px(28.0);
+/// How far a click on an arrow scrolls; held, it goes on so after `WAIT`, every `AGAIN`.
+const STEP: f32 = 44.0;
+const WAIT: Duration = Duration::from_millis(300);
+const AGAIN: Duration = Duration::from_millis(50);
+
 /// What is dragged when a scrollbar is: where in the thumb it was taken.
 struct ThumbDrag {
     id: &'static str,
+    grab: Cell<Pixels>,
 }
 
-/// A vertical scrollbar over the right edge of its (relative) parent. What is
-/// under it gets the wheel, but no presses, and does not set the cursor.
-pub fn scrollbar(id: &'static str, handle: &ScrollHandle, theme: &'static Theme) -> AnyElement {
-    const THUMB: f32 = 28.0;
-    let view = handle.bounds().size.height;
-    let hidden = handle.max_offset().y;
-    if hidden <= px(0.0) || view <= px(0.0) {
-        return Empty.into_any_element();
-    }
-    let thumb = (view * (view / (view + hidden))).max(px(THUMB));
-    let top = (view - thumb) * (-handle.offset().y / hidden).clamp(0.0, 1.0);
-    let handle = handle.clone();
-    div()
-        .id(id)
-        .debug_selector(move || id.into())
-        .block_mouse_except_scroll()
-        .absolute()
-        .top_0()
-        .right_0()
-        .w(pt(10.0))
-        .h_full()
-        .on_drag_move(move |event: &DragMoveEvent<ThumbDrag>, window: &mut Window, cx: &mut App| {
-            if event.drag(cx).id != id {
-                return;
+/// An arrow of a scrollbar that is held down: scrolls until it is dropped.
+struct HeldArrow {
+    _scrolls: Task<()>,
+}
+
+impl Global for HeldArrow {}
+
+/// Where the thumb is in a track `room` high, and how high it is, of a list
+/// of which `view` is seen, `hidden` is not and `above` is over the view.
+fn thumb(room: Pixels, view: Pixels, hidden: Pixels, above: Pixels) -> (Pixels, Pixels) {
+    let height = (room * (view / (view + hidden))).max(THUMB).min(room);
+    ((room - height) * (above / hidden).clamp(0.0, 1.0), height)
+}
+
+/// How much is over the view with the thumb at `top`: `thumb` the other way round.
+fn above_at(top: Pixels, room: Pixels, view: Pixels, hidden: Pixels) -> Pixels {
+    let free = room - thumb(room, view, hidden, px(0.0)).1;
+    if free <= px(0.0) { px(0.0) } else { hidden * (top / free).clamp(0.0, 1.0) }
+}
+
+/// How much of a list is seen, how much not, and how much is over the view.
+fn seen(handle: &ScrollHandle) -> (Pixels, Pixels, Pixels) {
+    (handle.bounds().size.height, handle.max_offset().y, -handle.offset().y)
+}
+
+/// Scroll so that `above` is over the view. Returns whether it moved.
+fn scroll_to(handle: &ScrollHandle, above: Pixels, window: &mut Window) -> bool {
+    let (_, hidden, before) = seen(handle);
+    let above = above.clamp(px(0.0), hidden.max(px(0.0)));
+    handle.set_offset(point(handle.offset().x, -above));
+    window.refresh();
+    above != before
+}
+
+/// Gives what holds a list a scrollbar beside it.
+pub trait WithScrollbar: ParentElement + Styled {
+    /// A vertical scrollbar at the right edge, with room of its own, while
+    /// there is something to scroll. `self` has to be `relative`. A press on
+    /// the track goes there, and the arrows at its ends scroll a little.
+    fn scrollbar(self, id: &'static str, handle: &ScrollHandle, theme: &'static Theme) -> Self {
+        let (view, hidden, _) = seen(handle);
+        let shown = view > px(0.0) && hidden > px(0.0);
+        let list = handle.clone();
+        // The list is measured after this: when it came out differently, draw again.
+        let check = move |_: Bounds<Pixels>, window: &mut Window, cx: &mut App| {
+            let (now, over, _) = seen(&list);
+            if (now, over) != (view, hidden) {
+                window.defer(cx, |window, _| window.refresh());
             }
-            let room = event.bounds.size.height - thumb;
-            let at = (event.event.position.y - event.bounds.top() - thumb / 2.0).clamp(px(0.0), room);
-            handle.set_offset(point(handle.offset().x, -hidden * (at / room)));
-            window.refresh();
+        };
+        let el = if shown { self.pr(pt(BAR)).child(bar(id, handle, theme)) } else { self };
+        el.child(canvas(check, |_, (), _, _| ()).absolute().size_0())
+    }
+}
+
+impl<T: ParentElement + Styled> WithScrollbar for T {}
+
+fn bar(id: &'static str, handle: &ScrollHandle, theme: &'static Theme) -> impl IntoElement {
+    let (view, hidden, above) = seen(handle);
+    let at = (above / hidden).clamp(0.0, 1.0);
+    // Where the track is on the screen, for a press on it.
+    let place = Rc::new(Cell::new(Bounds::default()));
+    let placed = Rc::clone(&place);
+    let [pressed, dragged, taken, wheeled] = std::array::from_fn(|_| handle.clone());
+    let track = div()
+        .id("track")
+        .relative()
+        .flex()
+        .flex_col()
+        .items_center()
+        .flex_1()
+        .min_h_0()
+        .w_full()
+        // Kept while the thumb is dragged, also over text.
+        .cursor_default()
+        .on_mouse_down(MouseButton::Left, move |event, window, _| {
+            let track: Bounds<Pixels> = place.get();
+            let (view, hidden, above) = seen(&pressed);
+            let (top, height) = thumb(track.size.height, view, hidden, above);
+            let y = event.position.y - track.top();
+            if y < top || y > top + height {
+                scroll_to(&pressed, above_at(y - height / 2.0, track.size.height, view, hidden), window);
+            }
         })
+        .on_drag(ThumbDrag { id, grab: Cell::default() }, {
+            let place = Rc::clone(&placed);
+            move |drag, offset, _, cx| {
+                let (view, hidden, above) = seen(&taken);
+                let (top, height) = thumb(place.get().size.height, view, hidden, above);
+                drag.grab.set((offset.y - top).clamp(px(0.0), height));
+                cx.new(|_| Empty)
+            }
+        })
+        .on_drag_move(move |event: &DragMoveEvent<ThumbDrag>, window: &mut Window, cx: &mut App| {
+            let drag = event.drag(cx);
+            if drag.id == id {
+                let (view, hidden, _) = seen(&dragged);
+                let top = event.event.position.y - event.bounds.top() - drag.grab.get();
+                scroll_to(&dragged, above_at(top, event.bounds.size.height, view, hidden), window);
+            }
+        })
+        .child(canvas(move |bounds, _, _| placed.set(bounds), |_, (), _, _| ()).absolute().top_0().left_0().size_full())
+        // The room over the thumb and under it, as `thumb` has it.
+        .child(div().flex_grow(at).flex_basis(px(0.0)))
         .child(
             div()
                 .id("thumb")
-                .absolute()
-                .top(top)
-                .right(pt(2.0))
-                .w(pt(6.0))
-                .h(thumb)
-                .rounded(pt(3.0))
-                .bg(color(theme.weak).opacity(0.5))
-                .hover(|el| el.bg(color(theme.weak)))
-                // Kept while it is dragged, also over text.
-                .cursor_default()
-                .on_drag(ThumbDrag { id }, |_, _, _, cx| cx.new(|_| Empty)),
+                .flex_shrink_0()
+                .w(pt(8.0))
+                .h(relative(view / (view + hidden)))
+                .min_h(THUMB)
+                .max_h_full()
+                .rounded(pt(4.0))
+                .bg(color(theme.weak).opacity(0.6))
+                .hover(|el| el.bg(color(theme.weak))),
         )
-        .into_any_element()
+        .child(div().flex_grow(1.0 - at).flex_basis(px(0.0)));
+    div()
+        .id(id)
+        .debug_selector(move || id.into())
+        // What is around the list gets no presses here, and does not set the cursor.
+        .block_mouse_except_scroll()
+        .on_scroll(move |event, window, cx| {
+            let by = event.delta.pixel_delta(window.line_height()).y;
+            if scroll_to(&wheeled, seen(&wheeled).2 - by, window) {
+                cx.stop_propagation();
+            }
+        })
+        .absolute()
+        .top_0()
+        .right_0()
+        .w(pt(BAR))
+        .h_full()
+        .flex()
+        .flex_col()
+        .bg(color(theme.hover).opacity(0.6))
+        .child(bar_arrow(id, false, above > px(0.0), handle, theme))
+        .child(track)
+        .child(bar_arrow(id, true, above < hidden, handle, theme))
+}
+
+/// The arrow at the top of a scrollbar, or the bottom (`down`); weaker when
+/// there is nothing more that way (`more`).
+fn bar_arrow(bar: &'static str, down: bool, more: bool, handle: &ScrollHandle, theme: &'static Theme) -> impl IntoElement {
+    let handle = handle.clone();
+    let release = |_: &MouseUpEvent, _: &mut Window, cx: &mut App| {
+        if cx.has_global::<HeldArrow>() {
+            cx.remove_global::<HeldArrow>();
+        }
+    };
+    let hue = color(theme.weak).opacity(if more { 1.0 } else { 0.4 });
+    let paint = move |bounds: Bounds<Pixels>, (), window: &mut Window, _: &mut App| {
+        let (middle, width, height) = (bounds.center(), bounds.size.width * 0.28, bounds.size.height * 0.16);
+        let tip = if down { height } else { -height };
+        let mut path = PathBuilder::fill();
+        path.move_to(middle + point(px(0.0), tip));
+        path.line_to(middle + point(width, -tip));
+        path.line_to(middle + point(-width, -tip));
+        path.close();
+        if let Ok(path) = path.build() {
+            window.paint_path(path, hue);
+        }
+    };
+    div()
+        .id(if down { "down" } else { "up" })
+        .debug_selector(move || format!("{bar}-{}", if down { "down" } else { "up" }))
+        .flex_shrink_0()
+        .size(pt(BAR))
+        .hover(|el| el.bg(color(theme.line)))
+        .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+            let by = look::scaled(if down { STEP } else { -STEP }, cx);
+            let handle = handle.clone();
+            let step = move |window: &mut Window| scroll_to(&handle, seen(&handle).2 + by, window);
+            if step(window) {
+                let _scrolls = window.spawn(cx, async move |cx| {
+                    cx.background_executor().timer(WAIT).await;
+                    while cx.update(|window, _| step(window)).unwrap_or(false) {
+                        cx.background_executor().timer(AGAIN).await;
+                    }
+                });
+                cx.set_global(HeldArrow { _scrolls });
+            }
+        })
+        .on_mouse_up(MouseButton::Left, release)
+        .on_mouse_up_out(MouseButton::Left, release)
+        .child(canvas(|_, _, _| (), paint).size_full())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_scrollbar_goes_where_its_thumb_is() {
+        let [room, view, hidden] = [200.0, 400.0, 1600.0].map(px);
+        assert_eq!(thumb(room, view, hidden, px(0.0)), (px(0.0), px(40.0)));
+        assert_eq!(thumb(room, view, hidden, hidden), (px(160.0), px(40.0)));
+        for above in [0.0, 400.0, 1600.0].map(px) {
+            assert_eq!(above_at(thumb(room, view, hidden, above).0, room, view, hidden), above);
+        }
+        assert_eq!((above_at(px(-9.0), room, view, hidden), above_at(px(900.0), room, view, hidden)), (px(0.0), hidden));
+        // Of a very long list the thumb is not too small to take, and still reaches the end.
+        assert_eq!(thumb(room, view, px(1e6), px(1e6)), (room - THUMB, THUMB));
+        // No room for more than the thumb.
+        assert_eq!(above_at(px(5.0), px(10.0), view, hidden), px(0.0));
+    }
 
     #[test]
     fn keeps_what_git_said() {

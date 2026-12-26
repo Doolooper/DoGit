@@ -43,7 +43,7 @@ use crate::instance::Request;
 use crate::keys::{self, *};
 use crate::look::{self, pt};
 use crate::nav::{self, TreeCursor};
-use crate::parts::{self, EdgeAt};
+use crate::parts::{self, EdgeAt, WithScrollbar};
 use crate::patches;
 use crate::remote_view::{FetchEvent, Remote, Synced};
 use crate::repos;
@@ -2421,7 +2421,7 @@ impl DoGit {
         .size_full()
         .track_scroll(&self.history);
         let handle = self.history.0.borrow().base_handle.clone();
-        div().relative().flex_1().min_h_0().child(rows).child(parts::scrollbar("history-bar", &handle, theme))
+        div().relative().flex_1().min_h_0().child(rows).scrollbar("history-bar", &handle, theme)
     }
 
     fn details(&self, loaded: &Loaded, selected: &Selected, theme: &'static Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -2451,7 +2451,7 @@ impl DoGit {
                     .flex_col()
                     .size_full()
                     .child(div().flex().gap_2().px_3().pt_2().pb_1().child(div().font_weight(gpui::FontWeight::SEMIBOLD).child(title)).when(merge, |el| el.child(compared)))
-                    .child(div().relative().flex_1().min_h_0().child(rows).child(parts::scrollbar("files-bar", &handle, theme)))
+                    .child(div().relative().flex_1().min_h_0().child(rows).scrollbar("files-bar", &handle, theme))
             }
         };
         let about = div()
@@ -2489,7 +2489,7 @@ impl DoGit {
                     .border_b_1()
                     .border_color(color(theme.line))
                     .child(about)
-                    .child(parts::scrollbar("details-bar", &self.details_scroll, theme)),
+                    .scrollbar("details-bar", &self.details_scroll, theme),
             )
             .child(self.files_box(files, theme, cx))
             .child(parts::splitter("details-edge", EdgeAt::Left, || Split::Details))
@@ -4120,9 +4120,6 @@ mod tests {
         cx.run_until_parked();
         let offset = |cx: &mut VisualTestContext| view.read_with(cx, |view, _| view.diff_scroll.0.borrow().base_handle.offset().y);
         let selected = |cx: &mut VisualTestContext| view.read_with(cx, |view, cx| (view.select.read(cx).selected(), view.select.read(cx).is_dragging()));
-        // The bar is drawn once the list has been measured.
-        cx.update(|window, _| window.refresh());
-        cx.run_until_parked();
         let bar = cx.debug_bounds("diff-bar").expect("the diff has a scrollbar");
         // Where a line of code is under it, not the hunk's header.
         let code = cx.debug_bounds("code-1").unwrap();
@@ -4145,6 +4142,59 @@ mod tests {
         cx.simulate_event(ScrollEvent { position: thumb, delta: ScrollDelta::Pixels(point(px(0.0), px(-50.0))), ..Default::default() });
         cx.run_until_parked();
         assert!(offset(cx) < dragged);
+    }
+
+    #[gpui::test]
+    fn the_track_and_the_arrows_of_a_scrollbar_scroll(cx: &mut TestAppContext) {
+        let (_tmp, repo) = temp_repo();
+        let long: String = (0..400).map(|i| format!("{i} {}\n", "word ".repeat(100))).collect();
+        std::fs::write(repo.join("one.txt"), long).unwrap();
+        git(&repo, &["add", "."]);
+        git(&repo, &["commit", "-q", "-m", "first"]);
+        let (view, cx) = &mut open(&repo, cx);
+        cx.run_until_parked();
+        let handle = view.read_with(cx, |view, _| view.diff_scroll.0.borrow().base_handle.clone());
+        let share = || -handle.offset().y / handle.max_offset().y;
+        let bar = cx.debug_bounds("diff-bar").expect("it is there as soon as the diff is");
+        assert!(handle.bounds().right() <= bar.left(), "with room of its own");
+
+        // A press on the track goes there, and a drag goes on from it.
+        let [middle, low] = [0.5, 0.75].map(|part| point(bar.center().x, bar.top() + bar.size.height * part));
+        cx.simulate_mouse_move(middle, None, Modifiers::none());
+        cx.simulate_mouse_down(middle, MouseButton::Left, Modifiers::none());
+        assert!((share() - 0.5).abs() < 0.01, "{}", share());
+        cx.simulate_mouse_move(middle + point(px(0.0), px(4.0)), MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_move(low, MouseButton::Left, Modifiers::none());
+        assert!((0.74..0.8).contains(&share()), "{}", share());
+        cx.simulate_mouse_up(low, MouseButton::Left, Modifiers::none());
+        // One on the thumb leaves it where it is.
+        let before = share();
+        cx.simulate_click(low + point(px(0.0), px(6.0)), Modifiers::none());
+        assert_eq!(share(), before);
+
+        // An arrow scrolls a little, and goes on while it is held.
+        let up = cx.debug_bounds("diff-bar-up").unwrap().center();
+        cx.simulate_click(up, Modifiers::none());
+        let once = share();
+        assert!(once < before);
+        let wait = |cx: &mut VisualTestContext| {
+            cx.executor().advance_clock(Duration::from_secs(1));
+            cx.run_until_parked();
+        };
+        wait(cx);
+        assert_eq!(share(), once, "not after it is let go");
+        let down = cx.debug_bounds("diff-bar-down").unwrap().center();
+        cx.simulate_mouse_move(down, None, Modifiers::none());
+        cx.simulate_mouse_down(down, MouseButton::Left, Modifiers::none());
+        for _ in 0..200 {
+            cx.executor().advance_clock(Duration::from_millis(50));
+            cx.run_until_parked();
+        }
+        assert_eq!(share(), 1.0);
+        // Let go somewhere else.
+        cx.simulate_mouse_up(middle, MouseButton::Left, Modifiers::none());
+        cx.simulate_click(up, Modifiers::none());
+        assert!(share() < 1.0);
     }
 
     #[gpui::test]

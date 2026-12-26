@@ -22,7 +22,7 @@ use crate::keys::{Cancel, Collapse, Confirm, Down, DropStash, Expand, First, Las
 use crate::icons;
 use crate::look::{self, pt};
 use crate::nav::{self, TreeCursor};
-use crate::parts::{self, EdgeAt};
+use crate::parts::{self, EdgeAt, WithScrollbar};
 use crate::stash::{self, Stash, StashOp};
 use crate::stash_form::StashForm;
 use crate::stop::Stop;
@@ -566,7 +566,7 @@ impl Stashes {
         .size_full()
         .track_scroll(&self.list_scroll);
         let handle = self.list_scroll.0.borrow().base_handle.clone();
-        column().relative().child(rows).child(parts::scrollbar("stashes-bar", &handle, theme))
+        column().relative().child(rows).scrollbar("stashes-bar", &handle, theme)
     }
 
     fn stash_row(&self, row: usize, now: i64, theme: &'static Theme, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
@@ -655,7 +655,7 @@ impl Stashes {
                     .border_color(gpui::transparent_black())
                     .focus_visible(|el| el.border_color(color(theme.weak)))
                     .child(div().px_3().pb_1().font_weight(FontWeight::SEMIBOLD).child(format!("Files ({})", shown.all().len())))
-                    .child(div().relative().flex_1().min_h_0().child(rows).child(parts::scrollbar("stash-files-bar", &handle, theme)))
+                    .child(div().relative().flex_1().min_h_0().child(rows).scrollbar("stash-files-bar", &handle, theme))
             }
         };
         div()

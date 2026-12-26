@@ -8,6 +8,7 @@ use gpui::{
 use crate::keys::{self, Cancel, Confirm, Down, First, Last, PageDown, PageUp, Up};
 use crate::look::{self, pt};
 use crate::parts;
+use crate::parts::WithScrollbar;
 use crate::settings::Settings;
 use crate::shortcuts::{self, Action};
 use crate::theme::{Theme, color};
@@ -146,7 +147,7 @@ impl Render for ShortcutList {
         let panel = parts::dialog_panel("Keyboard shortcuts", theme)
             .w(pt(560.0))
             .debug_selector(|| "shortcuts-window".into())
-            .child(div().relative().child(rows).child(parts::scrollbar("shortcuts-bar", &self.scroll, theme)))
+            .child(div().relative().child(rows).scrollbar("shortcuts-bar", &self.scroll, theme))
             .child(
                 div()
                     .flex()

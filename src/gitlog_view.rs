@@ -12,7 +12,7 @@ use crate::gitlog::{self, Command};
 use crate::icons::{self, Icon};
 use crate::keys::{Cancel, Confirm, Down, First, Last, PageDown, PageUp, Up};
 use crate::look::{self, pt};
-use crate::parts::{self, EdgeAt};
+use crate::parts::{self, EdgeAt, WithScrollbar};
 use crate::shortcut_list::Closed;
 use crate::theme::{Theme, color};
 
@@ -311,7 +311,7 @@ impl Render for GitLogView {
             .w(pt(760.0))
             .debug_selector(|| "git-commands-window".into())
             .child(div().flex().child(changes_only))
-            .child(div().relative().child(rows.max_h(window.viewport_size().height * 0.8 - look::scaled(150.0, cx))).child(parts::scrollbar("git-commands-bar", &self.scroll, theme)))
+            .child(div().relative().child(rows.max_h(window.viewport_size().height * 0.8 - look::scaled(150.0, cx))).scrollbar("git-commands-bar", &self.scroll, theme))
             .child(
                 div()
                     .flex()
@@ -384,7 +384,7 @@ impl GitLogView {
                             })),
                     ),
             )
-            .child(div().flex_1().min_h_0().relative().child(rows.size_full()).child(parts::scrollbar("git-commands-bar", &self.scroll, theme)))
+            .child(div().flex_1().min_h_0().relative().child(rows.size_full()).scrollbar("git-commands-bar", &self.scroll, theme))
             .child(parts::splitter("git-commands-edge", EdgeAt::Top, || DockEdge))
             .on_drag_move(cx.listener(|this, event: &DragMoveEvent<DockEdge>, window, cx| {
                 let most = window.viewport_size().height * MOST_HEIGHT;

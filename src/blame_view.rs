@@ -15,6 +15,7 @@ use crate::file_history::Blame;
 use crate::find_bar::Marks;
 use crate::look::{self, pt};
 use crate::theme::{Theme, alpha, color};
+use crate::parts::WithScrollbar;
 use crate::{branches, git, parts};
 
 /// A blame that was read, or why it could not be.
@@ -75,7 +76,7 @@ pub fn body(
         .size_full()
         .track_scroll(scroll);
     let handle = scroll.0.borrow().base_handle.clone();
-    div().relative().size_full().child(list).child(watch).child(parts::scrollbar("blame-bar", &handle, theme)).into_any_element()
+    div().relative().size_full().child(list).child(watch).scrollbar("blame-bar", &handle, theme).into_any_element()
 }
 
 #[allow(clippy::too_many_arguments)]

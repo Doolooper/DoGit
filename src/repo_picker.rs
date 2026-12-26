@@ -20,6 +20,7 @@ use crate::keys::{Cancel, Confirm, Down, First, Last, NextList, PageDown, PageUp
 use crate::look::{self, pt};
 use crate::nav;
 use crate::parts;
+use crate::parts::WithScrollbar;
 use crate::picker::{self, ROW};
 use crate::remote;
 use crate::repos::{self, RepoList};
@@ -916,7 +917,7 @@ impl Render for RepoPicker {
             .size_full()
             .track_scroll(&self.scroll);
             let handle = self.scroll.0.borrow().base_handle.clone();
-            div().relative().h(height).child(rows).child(parts::scrollbar("repositories-bar", &handle, theme))
+            div().relative().h(height).child(rows).scrollbar("repositories-bar", &handle, theme)
         };
         let pin = shortcuts::cmd("P");
         let footer = match (&open.error, &open.asking) {

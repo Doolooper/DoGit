@@ -9,6 +9,7 @@ use crate::errlog::{self, Entry};
 use crate::keys::{Cancel, Confirm, Down, First, Last, PageDown, PageUp, Up};
 use crate::look::{self, pt};
 use crate::parts;
+use crate::parts::WithScrollbar;
 use crate::shortcut_list::Closed;
 use crate::theme::{Theme, color};
 
@@ -148,7 +149,7 @@ impl Render for LogView {
         let panel = parts::dialog_panel("Log", theme)
             .w(pt(680.0))
             .debug_selector(|| "log-window".into())
-            .child(div().relative().child(rows).child(parts::scrollbar("log-bar", &self.scroll, theme)))
+            .child(div().relative().child(rows).scrollbar("log-bar", &self.scroll, theme))
             .child(
                 div()
                     .flex()
