@@ -169,7 +169,8 @@ jobs:
           if ($LASTEXITCODE) { throw "gh release failed" }
 
       - name: winget pull request
-        if: github.ref_type == 'tag' && env.WINGET_TOKEN != ''
+        # Not for 0.2.1, which is only on GitHub.
+        if: github.ref_type == 'tag' && github.ref_name != 'v0.2.1' && env.WINGET_TOKEN != ''
         env:
           # wingetcreate reads the token from here; on its command line it could be logged.
           WINGET_CREATE_GITHUB_TOKEN: ${{ secrets.WINGET_TOKEN }}

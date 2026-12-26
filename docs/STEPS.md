@@ -1238,6 +1238,12 @@ UI work (steps 23–25) is closed for now.
     microsoft/winget-pkgs#507211 for `Doolooper.DoGit` 0.1.0. The token
     now reaches wingetcreate in `WINGET_CREATE_GITHUB_TOKEN` rather than
     on its command line, which it warned could be logged.
+    **Released as v0.2.0** (run 51119222437, from f7f33c8): the installer
+    (5,306,412 bytes), the zip (4,796,951) and `SHA256SUMS.txt`. The winget
+    step failed: wingetcreate could not sync the fork
+    `Doolooper/winget-pkgs`, which has to be synced by hand first.
+    **0.2.1** is not sent to winget: the workflow skips that step for its
+    tag only.
     Left for later: a code-signing certificate (until then SmartScreen
     warns on first run; Azure Trusted Signing would need its own sign
     step); an ARM64 build (x64 runs emulated there); a top-level Windows
