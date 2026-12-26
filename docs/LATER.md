@@ -6,6 +6,8 @@ step) and remove it here. Smaller leftovers of finished steps stay in each
 step's "Still to do" / "Left for later" list in STEPS.md; the ones worth
 doing soon are also here.
 
+The long plan, in phases, is in [FUTURE.md](FUTURE.md).
+
 Suggested next: packaging (item 1). Before a release, try the
 app by hand on Windows and Linux.
 
