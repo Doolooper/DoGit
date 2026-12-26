@@ -74,7 +74,12 @@ as they do on the command line.
 - **Side by side**: the third switch, two columns (⌥⌘B / Ctrl+Alt+B), draws
   diffs with the old file on the left and the new one on the right: lines
   removed beside the lines added in their place, blank where one side has
-  more. Lines are picked to stage on either side; the setting is kept.
+  more. Lines are picked to stage on either side; the setting is kept. Drag
+  the line between the two sides to give one more room (double-click it for
+  halves again); long lines scroll sideways on both sides together.
+- **Word wrap**: the fourth switch, a line that turns back (⌥⌘Z / Ctrl+Alt+Z),
+  wraps the long lines of diffs, in one column and side by side, instead of
+  scrolling sideways; the setting is kept.
 - **Changes on the scrollbar**: a diff's scrollbar is marked green where lines
   are added and red where they are removed; click a mark to go there.
 - **Copy text**: drag over the code of a diff or a blame to select text
@@ -323,6 +328,7 @@ show_whitespace = false # draw spaces as · and tabs as →
 ignore_whitespace = false  # leave changes of whitespace out of diffs
 whole_file = false         # show every line of the file in diffs
 side_by_side = false       # show diffs as two columns, old and new
+word_wrap = false          # wrap long lines in diffs
 dock_git_commands = false  # the Git commands as a panel along the bottom
 fetch = "all-prune"        # what Fetch runs: "current", "all", "all-prune", "all-prune-tags"
 auto_fetch = "off"         # fetch by itself, never pruning: "off", "current" or "all"
@@ -374,6 +380,7 @@ only: F1 says so when another has the key.
 | Ignore whitespace in diffs, or not | ⌥⌘W | Ctrl+Alt+W |
 | Show the whole file in diffs, or not | ⌥⌘U | Ctrl+Alt+U |
 | Show diffs side by side, or not | ⌥⌘B | Ctrl+Alt+B |
+| Wrap long lines in diffs, or not | ⌥⌘Z | Ctrl+Alt+Z |
 | Zoom in / out / actual size | ⌘= / ⌘- / ⌘0 | Ctrl+= / Ctrl+- / Ctrl+0 |
 | Keyboard shortcuts | F1 | F1 |
 | Bring DoGit forward from any app, also from the tray or menu bar | ⌃⌥⇧G | Ctrl+Alt+Shift+G (Windows) |

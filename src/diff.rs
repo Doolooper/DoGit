@@ -6,7 +6,7 @@
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::ops::Range;
-use std::sync::OnceLock;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use anyhow::{Context, Result};
@@ -17,6 +17,7 @@ use gix::object::tree::diff::ChangeDetached;
 
 use crate::git;
 use crate::highlight::{self, Language, State};
+use crate::rows::Rows;
 use crate::stop::Stop;
 use crate::whitespace;
 use crate::words::{self, Places};
@@ -123,6 +124,8 @@ pub struct FileDiff {
     /// Where its changes are in one column, and side by side: read them
     /// with `changes()`.
     pub changed: [OnceLock<Vec<Changed>>; 2],
+    /// The rows it was last drawn in: `diff_view::rows` keeps them.
+    pub rows: Mutex<Option<Arc<Rows>>>,
 }
 
 /// Rows of a diff, one after the other, that add lines (or remove them).

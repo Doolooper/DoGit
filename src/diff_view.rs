@@ -2,21 +2,23 @@
 //! column or side by side. Used for a commit's files, stashes and local
 //! changes.
 
-use std::collections::BTreeSet;
+use std::cell::RefCell;
+use std::collections::{BTreeSet, HashMap};
 use std::ops::Range;
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError};
 
-use gpui::{AnyElement, App, ClickEvent, Div, Hsla, ListHorizontalSizingBehavior, Pixels, TextLayout, UniformListScrollHandle, div, prelude::*, px, uniform_list};
+use gpui::{AnyElement, App, Bounds, ClickEvent, Div, DragMoveEvent, Global, Hsla, ListHorizontalSizingBehavior, Pixels, UniformListScrollHandle, Window, canvas, div, prelude::*, px, uniform_list};
 
 use crate::actions::Action;
-use crate::code_select::Selecting;
+use crate::code_select::{Drawn, Selecting};
 use crate::diff::{FileDiff, LineKind};
 use crate::find::Text;
 use crate::find_bar::Marks;
 use crate::icons::{self, Icon};
 use crate::look::{self, pt};
-use crate::parts::WithScrollbar;
+use crate::parts::{EdgeAt, WithScrollbar};
+use crate::rows::{Layout, Part, Rows};
 use crate::{keys, parts};
 use crate::theme::{Theme, alpha, color};
 
@@ -80,36 +82,164 @@ pub fn body(diff: Option<&Read>, scroll: &UniformListScrollHandle, picking: Opti
         Some(Ok(diff)) => match &diff.note {
             Some(text) => note(text, color(theme.weak)),
             None if look::side_by_side(cx) => sides(diff, scroll, picking, marks, select, theme, cx),
-            None => lines(diff, scroll, picking, marks, select, theme),
+            None => lines(diff, scroll, picking, marks, select, theme, cx),
         },
     }
 }
 
-/// The old file's lines on the left and the new file's on the right, each
-/// side as wide as the longest line (or half the view), scrolled together.
-/// A hunk's header goes across both.
+/// How much of the width the old side takes, side by side; half at first.
+/// One for all the diffs, as long as DoGit runs.
+struct OldShare(f32);
+
+impl Global for OldShare {}
+
+/// What is dragged when the line between the sides is.
+struct SidesEdge;
+
+/// The least of a side that is left, in points: its line numbers and some code.
+const LEAST_SIDE: f32 = NUMBER + SIGN + 60.0;
+/// Room after the code.
+const AFTER: f32 = 16.0;
+const AFTER_WRAPPED: f32 = 6.0;
+
+/// How wide the two sides are in a view as wide as this.
+fn widths(view: Pixels, cx: &App) -> [Pixels; 2] {
+    let share = cx.try_global::<OldShare>().map_or(0.5, |share| share.0);
+    crate::rows::split(view.into(), share, look::scaled(look::for_code(LEAST_SIDE, cx), cx).into()).map(px)
+}
+
+/// What is before the code of a line on one side.
+fn side_gutter(cx: &App) -> Pixels {
+    look::scaled(look::for_code(NUMBER + SIGN, cx), cx)
+}
+
+/// The list's width, when it was last drawn.
+fn view_width(scroll: &UniformListScrollHandle) -> Pixels {
+    look::of_list(scroll).bounds().size.width
+}
+
+/// The rows that `diff` is drawn in, in the list that `scroll` scrolls. When
+/// they become others, what is at the top of the view stays there.
+pub fn rows(diff: &FileDiff, scroll: &UniformListScrollHandle, cx: &App) -> Arc<Rows> {
+    let (sides, view) = (look::side_by_side(cx), view_width(scroll));
+    let (font, size) = (look::code_font(cx), look::code_pixels(cx));
+    // Not before the list was drawn: then its width is known.
+    let wrap = (look::word_wrap(cx) && view > px(0.0)).then(|| {
+        let after = look::scaled(AFTER_WRAPPED, cx);
+        let room = |width: Pixels| f32::from((width - after).max(size));
+        if sides { widths(view, cx).map(|width| room(width - side_gutter(cx))) } else { [room(view - look::scaled(look::for_code(GUTTER, cx), cx)); 2] }
+    });
+    let layout = Layout { sides, wrap, font: (font.family.to_string(), size.into()) };
+    let mut kept = diff.rows.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(rows) = kept.as_ref().filter(|rows| rows.layout == layout) {
+        return Arc::clone(rows);
+    }
+    let text = cx.text_system();
+    let id = text.resolve_font(&font);
+    let mut measured: HashMap<char, f32> = HashMap::new();
+    let mut ascii = [None; 128];
+    let measure = |c: char| f32::from(text.layout_width(id, size, c));
+    let rows = Arc::new(Rows::new(diff, layout, |c| match ascii.get_mut(c as usize) {
+        Some(width) => *width.get_or_insert_with(|| measure(c)),
+        None => *measured.entry(c).or_insert_with(|| measure(c)),
+    }));
+    if let Some(before) = kept.replace(Arc::clone(&rows)) {
+        let (list, height) = (look::of_list(scroll), row_height(cx));
+        let mut offset = list.offset();
+        let top = -offset.y / height;
+        if top > 0.0 {
+            let row = before.moved(&rows, diff, top as usize);
+            offset.y = -height * (row as f32 + top.fract());
+            list.set_offset(offset);
+        }
+    }
+    rows
+}
+
+/// `rows` of a diff; those of a blame are its lines.
+pub fn rows_of(text: &Text, scroll: &UniformListScrollHandle, cx: &App) -> Option<Arc<Rows>> {
+    match text {
+        Text::Diff(diff) => Some(rows(diff, scroll, cx)),
+        Text::Blame(_) => None,
+    }
+}
+
+/// The line in `row` of `text`, with `rows_of` it, and the bytes shown there:
+/// that on `side`, side by side.
+pub fn line_in_row(text: &Text, rows: Option<&Rows>, row: usize, side: Option<bool>) -> Option<(usize, Range<usize>)> {
+    match (text, rows) {
+        (Text::Diff(diff), Some(rows)) => rows.line_in(diff, row, side).map(|(i, part)| (i, part.range)),
+        _ => (row < text.len()).then(|| (row, 0..text.line(row).len())),
+    }
+}
+
+/// Where the code of line `i` starts, not scrolled sideways, and how wide the
+/// part of the view is that it is seen in. `None` when lines are wrapped.
+pub fn code_place(diff: &FileDiff, i: usize, scroll: &UniformListScrollHandle, cx: &App) -> Option<(Pixels, Pixels)> {
+    if look::word_wrap(cx) {
+        return None;
+    }
+    let view = view_width(scroll);
+    if !look::side_by_side(cx) {
+        return Some((look::scaled(look::for_code(GUTTER, cx), cx), view));
+    }
+    // The line numbers stay where they are, and an unchanged line is on both sides.
+    let new = diff.lines[i].kind == LineKind::Added;
+    Some((px(0.0), widths(view, cx)[usize::from(new)] - side_gutter(cx)))
+}
+
+/// Draws again when the list came out as wide as it was not known to be.
+fn check_width(scroll: &UniformListScrollHandle) -> impl IntoElement + use<> {
+    let (list, view) = (scroll.clone(), view_width(scroll));
+    let check = move |_: Bounds<Pixels>, window: &mut Window, cx: &mut App| {
+        if view_width(&list) != view {
+            window.defer(cx, |window, _| window.refresh());
+        }
+    };
+    canvas(check, |_, (), _, _| ()).absolute().size_0()
+}
+
+/// The old file's lines on the left and the new file's on the right, with a
+/// line between them that can be dragged. Lines longer than their side are
+/// wrapped, or scrolled sideways, both sides together. A hunk's header goes
+/// across both.
 fn sides(diff: &Arc<FileDiff>, scroll: &UniformListScrollHandle, picking: Option<Picking>, marks: Option<Marks>, select: Selecting, theme: &'static Theme, cx: &App) -> AnyElement {
-    let width = side_width(diff, cx);
-    let shown = Arc::clone(diff);
+    let rows = rows(diff, scroll, cx);
+    let (shown, laid, list) = (Arc::clone(diff), Arc::clone(&rows), look::of_list(scroll));
     let watch = select.watch();
+    // How wide each side would be to show its longest line.
+    let wanted = rows.longest.map(|columns| side_gutter(cx) + look::scaled(AFTER, cx) + advance(cx) * columns as f32);
+    let wrapped = Wrapped::default();
     let draw = move |row: usize, cx: &App| {
-        let pair = shown.pairs()[row];
+        let view = list.bounds().size.width;
+        let widths = widths(view, cx);
+        // The list scrolls sideways by what the longest lines need more, but
+        // only their code goes with it: the row is put back where it was.
+        let hidden = if laid.layout.wrap.is_some() { px(0.0) } else { (wanted[0] - widths[0]).max(wanted[1] - widths[1]).max(px(0.0)) };
+        let x = if hidden > px(0.0) { list.offset().x } else { px(0.0) };
+        let (at, nth) = laid.at(row);
+        let pair = shown.pairs()[at];
         let found = |i: usize| marks.as_ref().map_or(Vec::new(), |marks| marks.in_line(i));
         let dressed = |i: usize, el: Div| match &picking {
             None => el.into_any_element(),
             Some(Picking { dress, .. }) => dress(i, el, cx),
         };
         let picked = |i: usize| picking.as_ref().is_some_and(|picking| picking.picked.contains(&i));
+        let line = |i: usize, new: Option<bool>| {
+            let part = laid.part(i, new == Some(true), nth, shown.lines[i].text.len());
+            row_of(&shown, i, part, picked(i), &found(i), new, Some(x), &wrapped, &select, theme, cx)
+        };
+        let whole = div().w(view + hidden);
         if let Some(i) = pair.old.filter(|&i| shown.lines[i].kind == LineKind::Hunk) {
-            return dressed(i, row_of(&shown, i, picked(i), &found(i), None, &select, theme, cx).0);
+            return whole.child(dressed(i, line(i, None).0.w(view).ml(-x))).into_any_element();
         }
-        let mut lines = Vec::new();
+        let mut code = Vec::new();
         let mut side = |at: Option<usize>, new: bool| -> AnyElement {
-            let half = div().flex_1().flex_basis(px(0.0)).min_w(width).overflow_hidden();
+            let half = div().w(widths[usize::from(new)]).flex_shrink_0().overflow_hidden();
             match at {
                 Some(i) => {
-                    let (line, layout) = row_of(&shown, i, picked(i), &found(i), Some(new), &select, theme, cx);
-                    lines.extend(layout.map(|layout| (i, Some(new), layout)));
+                    let (line, on) = line(i, Some(new));
+                    code.extend(on);
                     dressed(i, half.child(line))
                 }
                 // Nothing on this side: the other has more lines here.
@@ -118,93 +248,94 @@ fn sides(diff: &Arc<FileDiff>, scroll: &UniformListScrollHandle, picking: Option
         };
         let row = div()
             .flex()
-            .min_w_full()
+            .w(view)
+            .ml(-x)
             .child(side(pair.old, false))
             .child(div().w(px(1.0)).flex_shrink_0().h(pt(look::for_code(ROW, cx))).bg(color(theme.line)))
             .child(side(pair.new, true));
-        select.on_row(row, lines).into_any_element()
+        whole.child(select.on_row(row, code)).into_any_element()
     };
-    let list = uniform_list("diff", diff.pairs().len(), move |range, _, cx| range.map(|row| draw(row, cx)).collect())
+    let list = uniform_list("diff", rows.len(), move |range, _, cx| range.map(|row| draw(row, cx)).collect())
         .with_width_from_item(Some(0))
         .with_horizontal_sizing_behavior(ListHorizontalSizingBehavior::Unconstrained)
         .size_full()
         .track_scroll(scroll);
-    let handle = scroll.0.borrow().base_handle.clone();
-    div().relative().size_full().debug_selector(|| "side-by-side".into()).child(list).child(watch).diff_scrollbar("diff-bar", &handle, diff, true, theme).into_any_element()
+    let handle = look::of_list(scroll);
+    let dragged = handle.clone();
+    let edge = parts::splitter("sides-edge", EdgeAt::At(widths(view_width(scroll), cx)[0]), || SidesEdge)
+        .debug_selector(|| "sides-edge".into())
+        // Or text would be selected below it.
+        .block_mouse_except_scroll()
+        .on_click(|event: &ClickEvent, window, cx| {
+            if event.click_count() == 2 {
+                cx.set_global(OldShare(0.5));
+                window.refresh();
+            }
+        })
+        .tooltip(parts::tip("Drag to resize, double-click for halves"));
+    div()
+        .relative()
+        .size_full()
+        .debug_selector(|| "side-by-side".into())
+        .on_drag_move(move |event: &DragMoveEvent<SidesEdge>, window, cx| {
+            let view = dragged.bounds();
+            if view.size.width > px(0.0) {
+                cx.set_global(OldShare(((event.event.position.x - view.left()) / view.size.width).clamp(0.0, 1.0)));
+                window.refresh();
+            }
+        })
+        .child(list)
+        .child(check_width(scroll))
+        .child(watch)
+        .child(edge)
+        .diff_scrollbar("diff-bar", &handle, diff, &rows, theme)
+        .into_any_element()
 }
 
-/// The row of the list that line `i` is in, as the diff is drawn.
-pub fn row_for(diff: &FileDiff, i: usize, cx: &App) -> usize {
-    if look::side_by_side(cx) { diff.pair_of(i) } else { i }
-}
-
-/// How many rows `text` has, as it is drawn.
-pub fn rows(text: &Text, cx: &App) -> usize {
-    match text {
-        Text::Diff(diff) if look::side_by_side(cx) => diff.pairs().len(),
-        text => text.len(),
-    }
-}
-
-/// The line in `row` of `text` as it is drawn: that on `side`, side by side.
-pub fn line_in_row(text: &Text, row: usize, side: Option<bool>, cx: &App) -> Option<usize> {
-    match text {
-        Text::Diff(diff) if look::side_by_side(cx) => {
-            let pair = diff.pairs().get(row)?;
-            if side == Some(false) { pair.old } else { pair.new }
-        }
-        text => (row < text.len()).then_some(row),
-    }
-}
-
-/// Where the text of line `i` starts in its row, as the diff is drawn.
-pub fn text_start(diff: &FileDiff, i: usize, cx: &App) -> Pixels {
-    if !look::side_by_side(cx) {
-        return look::scaled(look::for_code(GUTTER, cx), cx);
-    }
-    // A line that is only in the new file is on the right.
-    let right = diff.pairs().get(diff.pair_of(i)).is_some_and(|pair| pair.old != Some(i));
-    let left = if right { side_width(diff, cx) + px(1.0) } else { px(0.0) };
-    left + look::scaled(look::for_code(NUMBER + SIGN, cx), cx)
-}
-
-/// How wide one side is: its line numbers, sign and longest line.
-fn side_width(diff: &FileDiff, cx: &App) -> Pixels {
-    let font = look::code_font(cx);
+/// How wide a letter of code is.
+fn advance(cx: &App) -> Pixels {
     let text = cx.text_system();
-    let advance = text.advance(text.resolve_font(&font), look::code_pixels(cx), 'm').map_or(look::code_pixels(cx) * 0.6, |size| size.width);
-    look::scaled(look::for_code(NUMBER + SIGN, cx) + 16.0, cx) + advance * diff.max_chars as f32
+    text.advance(text.resolve_font(&look::code_font(cx)), look::code_pixels(cx), 'm').map_or(look::code_pixels(cx) * 0.6, |size| size.width)
 }
 
-fn lines(diff: &Arc<FileDiff>, scroll: &UniformListScrollHandle, picking: Option<Picking>, marks: Option<Marks>, select: Selecting, theme: &'static Theme) -> AnyElement {
-    // The list is as wide as its longest line.
-    let widest = (0..diff.lines.len()).max_by_key(|&i| diff.lines[i].text.len());
-    let shown = Arc::clone(diff);
+fn lines(diff: &Arc<FileDiff>, scroll: &UniformListScrollHandle, picking: Option<Picking>, marks: Option<Marks>, select: Selecting, theme: &'static Theme, cx: &App) -> AnyElement {
+    let rows = rows(diff, scroll, cx);
+    let wraps = look::word_wrap(cx);
+    // The list is as wide as its longest line, unless lines are wrapped.
+    let widest = (0..diff.lines.len()).max_by_key(|&i| diff.lines[i].text.len()).filter(|_| !wraps);
+    let (shown, laid) = (Arc::clone(diff), Arc::clone(&rows));
     let watch = select.watch();
-    let draw = move |i, cx: &App| {
+    let wrapped = Wrapped::default();
+    let draw = move |row: usize, cx: &App| {
+        let (i, nth) = laid.at(row);
         let found = marks.as_ref().map_or(Vec::new(), |marks| marks.in_line(i));
         let picked = picking.as_ref().is_some_and(|picking| picking.picked.contains(&i));
-        let (row, layout) = row_of(&shown, i, picked, &found, None, &select, theme, cx);
-        let row = select.on_row(row, layout.map(|layout| (i, None, layout)).into_iter().collect());
+        let part = laid.part(i, false, nth, shown.lines[i].text.len());
+        let (row, on) = row_of(&shown, i, part, picked, &found, None, wraps.then_some(px(0.0)), &wrapped, &select, theme, cx);
+        let row = select.on_row(row, on.into_iter().collect());
         match &picking {
             None => row.into_any_element(),
             Some(Picking { dress, .. }) => dress(i, row, cx),
         }
     };
-    let list = uniform_list("diff", diff.lines.len(), move |range, _, cx| range.map(|i| draw(i, cx)).collect())
+    let list = uniform_list("diff", rows.len(), move |range, _, cx| range.map(|row| draw(row, cx)).collect())
         .with_width_from_item(widest)
-        .with_horizontal_sizing_behavior(ListHorizontalSizingBehavior::Unconstrained)
+        .with_horizontal_sizing_behavior(if wraps { ListHorizontalSizingBehavior::FitList } else { ListHorizontalSizingBehavior::Unconstrained })
         .size_full()
         .track_scroll(scroll);
-    let handle = scroll.0.borrow().base_handle.clone();
-    div().relative().size_full().child(list).child(watch).diff_scrollbar("diff-bar", &handle, diff, false, theme).into_any_element()
+    let handle = look::of_list(scroll);
+    div().relative().size_full().child(list).child(check_width(scroll)).child(watch).diff_scrollbar("diff-bar", &handle, diff, &rows, theme).into_any_element()
 }
 
-/// Line `i`, with both line numbers, or on one side (`Some(true)` for the
-/// new file) with that side's; and where its code is, unless it is a hunk's
-/// header, which cannot be selected.
+/// The wrapped lines of a frame, as they are drawn.
+type Wrapped = RefCell<HashMap<usize, parts::Code>>;
+
+/// A row of line `i`, with both line numbers, or on one side (`Some(true)`
+/// for the new file) with that side's; and its code, unless it is a hunk's
+/// header, which cannot be selected. With `within` the row is as wide as what
+/// it is in, and its code is that far to the left; or else as wide as the code.
 #[allow(clippy::too_many_arguments)]
-fn row_of(diff: &FileDiff, i: usize, picked: bool, found: &[(Range<usize>, bool)], side: Option<bool>, select: &Selecting, theme: &'static Theme, cx: &App) -> (Div, Option<TextLayout>) {
+fn row_of(diff: &FileDiff, i: usize, part: Part, picked: bool, found: &[(Range<usize>, bool)], side: Option<bool>, within: Option<Pixels>, wrapped: &Wrapped, select: &Selecting, theme: &'static Theme, cx: &App) -> (Div, Option<Drawn>) {
     let line = &diff.lines[i];
     let (bg, sign) = match line.kind {
         LineKind::Hunk => (Some(theme.palette.diff_hunk_bg), ""),
@@ -214,17 +345,28 @@ fn row_of(diff: &FileDiff, i: usize, picked: bool, found: &[(Range<usize>, bool)
     };
     let weak = color(theme.weak);
     let width = |width: f32| pt(look::for_code(width, cx));
-    let number = |no: Option<u32>| div().w(width(NUMBER)).flex_shrink_0().text_right().text_color(weak).child(no.map(|n| n.to_string()).unwrap_or_default());
-    let (code, layout) = match line.kind {
-        LineKind::Hunk => (div().text_color(weak).pr_4().child(line.text.clone()), None),
+    // Only the first row of a line has its number and sign.
+    let first = part.nth == 0;
+    let number = |no: Option<u32>| div().w(width(NUMBER)).flex_shrink_0().text_right().text_color(weak).child(no.filter(|_| first).map(|n| n.to_string()).unwrap_or_default());
+    let (code, on) = match line.kind {
+        LineKind::Hunk => (div().text_color(weak).pr_4().when(within.is_some(), |el| el.flex_1().min_w_0().truncate()).child(line.text.clone()), None),
         kind => {
             let hue = if kind == LineKind::Added { theme.palette.diff_added_word } else { theme.palette.diff_removed_word };
             let changed = diff.words.get(&i).map_or(&[][..], Vec::as_slice);
             let lang = diff.lang.filter(|_| look::highlight(cx));
-            let behind = parts::Behind { changed: (changed, alpha(hue)), found, selected: select.in_line(i) };
-            let code = parts::code_line(&line.text, lang, line.state, behind, look::show_whitespace(cx), theme);
-            let layout = code.layout().clone();
-            (select.on_code(div().pr_4().child(code), i, side, layout.clone()), Some(layout))
+            let make = || {
+                let behind = parts::Behind { changed: (changed, alpha(hue)), found, selected: select.in_line(i) };
+                parts::code(&line.text, lang, line.state, behind, look::show_whitespace(cx), theme)
+            };
+            // The rows of a wrapped line are cut from one: it may be very long.
+            let code = if part.range == (0..line.text.len()) { make().part(&part.range) } else { wrapped.borrow_mut().entry(i).or_insert_with(make).part(&part.range) };
+            let on = Drawn { line: i, side, part: part.range, layout: code.layout().clone() };
+            let code = select.on_code(div().pr_4().pl(px(part.indent)).child(code), on.clone());
+            let code = match within {
+                Some(x) => div().flex().flex_1().min_w_0().h_full().overflow_hidden().child(code.ml(x)),
+                None => code,
+            };
+            (code, Some(on))
         }
     };
     let gutter = div()
@@ -235,11 +377,11 @@ fn row_of(diff: &FileDiff, i: usize, picked: bool, found: &[(Range<usize>, bool)
         .when(picked, |el| el.bg(color(theme.selection)))
         .when(side != Some(true), |el| el.child(number(line.old_no)))
         .when(side != Some(false), |el| el.child(number(line.new_no)))
-        .child(div().w(width(SIGN)).flex_shrink_0().text_center().child(sign));
+        .child(div().w(width(SIGN)).flex_shrink_0().text_center().child(if first { sign } else { "" }));
     let row = div()
         .flex()
         .items_center()
-        .min_w_full()
+        .map(|el| if within.is_some() { el.w_full() } else { el.min_w_full() })
         .h(width(ROW))
         .whitespace_nowrap()
         .font(look::code_font(cx))
@@ -247,17 +389,19 @@ fn row_of(diff: &FileDiff, i: usize, picked: bool, found: &[(Range<usize>, bool)
         .when_some(bg, |el, bg| el.bg(alpha(bg)))
         .child(gutter)
         .child(code);
-    (row, layout)
+    (row, on)
 }
 
 /// The switches of the line above a diff: changes of whitespace left out
-/// (-w), the whole file, and side by side.
+/// (-w), the whole file, side by side, and long lines wrapped.
 pub fn switches(theme: &'static Theme, cx: &App) -> impl IntoElement + use<> {
     let options = look::diff_options(cx);
     let space = if options.ignore_space { "Show changes of whitespace again" } else { "Ignore changes of whitespace, as git diff -w" };
     let whole = if options.whole { "Show only the lines around the changes" } else { "Show the whole file" };
     let sides = look::side_by_side(cx);
     let sides_tip = if sides { "Show the diff in one column" } else { "Show the old file and the new one side by side" };
+    let wrap = look::word_wrap(cx);
+    let wrap_tip = if wrap { "Do not wrap long lines" } else { "Wrap long lines" };
     div()
         .flex()
         .flex_shrink_0()
@@ -265,6 +409,7 @@ pub fn switches(theme: &'static Theme, cx: &App) -> impl IntoElement + use<> {
         .child(switch("ignore-space", icons::SPACE, options.ignore_space, keys::tip(space, Action::IgnoreWhitespace, cx), Box::new(keys::IgnoreWhitespace), theme))
         .child(switch("whole-file", icons::WHOLE, options.whole, keys::tip(whole, Action::WholeFile, cx), Box::new(keys::WholeFile), theme))
         .child(switch("side-by-side-switch", icons::SIDES, sides, keys::tip(sides_tip, Action::SideBySide, cx), Box::new(keys::SideBySide), theme))
+        .child(switch("word-wrap", icons::WRAP, wrap, keys::tip(wrap_tip, Action::WordWrap, cx), Box::new(keys::WordWrap), theme))
 }
 
 /// A switch drawn as `icon`, on while `on`, that dispatches `action`.

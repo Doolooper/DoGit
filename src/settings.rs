@@ -186,6 +186,11 @@ impl Settings {
         self.change(|config| config.set_side_by_side(on), cx);
     }
 
+    /// Wrap the long lines of diffs, or scroll sideways to their ends.
+    pub fn set_word_wrap(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.change(|config| config.set_word_wrap(on), cx);
+    }
+
     pub fn set_dock_git_commands(&mut self, on: bool, cx: &mut Context<Self>) {
         self.change(|config| config.set_dock_git_commands(on), cx);
     }

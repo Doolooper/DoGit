@@ -36,10 +36,12 @@ pub const MINUS: Icon = include_str!("../assets/icons/minus.svg");
 pub const REVERT: Icon = include_str!("../assets/icons/revert.svg");
 
 /// Over a diff: changes of whitespace left out (a pilcrow), the whole file
-/// (a line with arrows away from it), side by side (two columns).
+/// (a line with arrows away from it), side by side (two columns), long lines
+/// wrapped (a line that turns back).
 pub const SPACE: Icon = include_str!("../assets/icons/space.svg");
 pub const WHOLE: Icon = include_str!("../assets/icons/whole.svg");
 pub const SIDES: Icon = include_str!("../assets/icons/sides.svg");
+pub const WRAP: Icon = include_str!("../assets/icons/wrap.svg");
 /// A pushpin: the way to fetch that Fetch runs.
 pub const PIN: Icon = include_str!("../assets/icons/pin.svg");
 /// Two sheets: copy.
@@ -95,7 +97,7 @@ mod tests {
 
     #[test]
     fn every_icon_is_read_whole() {
-        for icon in [FOLDER, FILE, BRANCH, FETCH, PUBLISH, PULL, PUSH, RELOAD, HISTORY, LINE, CHANGES, STASHES, SEARCH, SETTINGS, CLOSE, PLUS, MINUS, REVERT, UP, DOWN, SPACE, WHOLE, SIDES, PIN, COPY, TRASH, FLOAT] {
+        for icon in [FOLDER, FILE, BRANCH, FETCH, PUBLISH, PULL, PUSH, RELOAD, HISTORY, LINE, CHANGES, STASHES, SEARCH, SETTINGS, CLOSE, PLUS, MINUS, REVERT, UP, DOWN, SPACE, WHOLE, SIDES, WRAP, PIN, COPY, TRASH, FLOAT] {
             let path = icon.split('"').find(|part| part.starts_with('M')).unwrap();
             let pieces: Vec<Piece> = outline(icon).collect();
             assert_eq!(pieces.len(), path.chars().filter(char::is_ascii_alphabetic).count(), "{path}");

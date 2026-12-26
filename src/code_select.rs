@@ -29,6 +29,16 @@ pub fn bindings(cx: &App) -> Vec<gpui::KeyBinding> {
 /// Some text is selected now, with the mouse or the keys.
 pub struct Selected;
 
+/// The code that a row shows: this part of a line, on this side of a diff
+/// side by side, and where it is on the screen.
+#[derive(Clone)]
+pub struct Drawn {
+    pub line: usize,
+    pub side: Option<bool>,
+    pub part: Range<usize>,
+    pub layout: TextLayout,
+}
+
 /// The right-click menu.
 struct Menu {
     /// The line it was opened on, which is copied when nothing is selected.
@@ -144,9 +154,10 @@ impl CodeSelect {
         cx.notify();
     }
 
-    /// The mouse went down on the code of line `i`.
-    fn press(&mut self, i: usize, side: Option<bool>, layout: &TextLayout, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+    /// The mouse went down on this code.
+    fn press(&mut self, on: &Drawn, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let Some((text, _)) = &self.text else { return };
+        let i = on.line;
         // Adds a line to those picked in Changes, or takes it out.
         if event.modifiers.secondary(cx) {
             return;
@@ -155,7 +166,7 @@ impl CodeSelect {
             // Where lines are picked it is for them, unless text is selected.
             let picks = self.picks;
             if let Some(now) = self.now.as_mut().filter(|now| !(picks && now.is_empty()) && now.takes(text, i)) {
-                now.extend(text, (i, byte_at(layout, text.line(i), event.position.x, now.unit(), cx)));
+                now.extend(text, (i, byte_at(on, text.line(i), event.position.x, now.unit(), cx)));
                 self.dragging = true;
                 self.focus.focus(window, cx);
                 cx.stop_propagation();
@@ -164,7 +175,7 @@ impl CodeSelect {
             return;
         }
         let unit = Unit::of_clicks(event.click_count);
-        self.now = Some(Selection::new(text, side, (i, byte_at(layout, text.line(i), event.position.x, unit, cx)), unit));
+        self.now = Some(Selection::new(text, on.side, (i, byte_at(on, text.line(i), event.position.x, unit, cx)), unit));
         self.dragging = true;
         self.focus.focus(window, cx);
         if unit != Unit::Char {
@@ -174,15 +185,15 @@ impl CodeSelect {
         self.changed(cx);
     }
 
-    /// The mouse is over a row with these lines, each with its side.
-    fn drag(&mut self, row: &[(usize, Option<bool>, TextLayout)], event: &MouseMoveEvent, cx: &mut Context<Self>) {
+    /// The mouse is over a row with this code.
+    fn drag(&mut self, row: &[Drawn], event: &MouseMoveEvent, cx: &mut Context<Self>) {
         let (Some((text, _)), Some(now)) = (&self.text, &mut self.now) else { return };
         if !self.dragging || event.pressed_button != Some(MouseButton::Left) {
             return;
         }
-        let Some((i, _, layout)) = row.iter().find(|(_, side, _)| *side == now.side()) else { return };
+        let Some(on) = row.iter().find(|on| on.side == now.side()) else { return };
         let before = now.clone();
-        now.extend(text, (*i, byte_at(layout, text.line(*i), event.position.x, now.unit(), cx)));
+        now.extend(text, (on.line, byte_at(on, text.line(on.line), event.position.x, now.unit(), cx)));
         if *now != before {
             self.changed(cx);
         }
@@ -205,6 +216,7 @@ impl CodeSelect {
 
     fn scroll(&mut self, past: f32, cx: &mut Context<Self>) {
         let (Some((text, scroll)), Some(now)) = (&self.text, &mut self.now) else { return };
+        let rows = diff_view::rows_of(text, scroll, cx);
         let (list, height) = (look::of_list(scroll), diff_view::row_height(cx));
         let mut offset = list.offset();
         offset.y = (offset.y - height * ROWS * past).clamp(-list.max_offset().y, px(0.0));
@@ -213,12 +225,12 @@ impl CodeSelect {
         let view = list.bounds().size.height;
         let edge = if past < 0.0 { -offset.y } else { view - offset.y - height * 0.5 };
         let edge = (edge / height).max(0.0) as usize;
-        let line = |row: usize| diff_view::line_in_row(text, row, now.side(), cx).filter(|&i| now.takes(text, i));
-        let last = diff_view::rows(text, cx).saturating_sub(1);
+        let line = |row: usize| diff_view::line_in_row(text, rows.as_deref(), row, now.side()).filter(|(i, _)| now.takes(text, *i));
+        let last = rows.as_ref().map_or(text.len(), |rows| rows.len()).saturating_sub(1);
         let rows_in_view = (view / height).ceil() as usize;
-        let i = if past < 0.0 { (edge..=last.min(edge + rows_in_view)).find_map(line) } else { (edge.min(last).saturating_sub(rows_in_view)..=edge.min(last)).rev().find_map(line) };
-        if let Some(i) = i {
-            now.extend(text, (i, if past < 0.0 { 0 } else { text.line(i).len() }));
+        let found = if past < 0.0 { (edge..=last.min(edge + rows_in_view)).find_map(line) } else { (edge.min(last).saturating_sub(rows_in_view)..=edge.min(last)).rev().find_map(line) };
+        if let Some((i, part)) = found {
+            now.extend(text, (i, if past < 0.0 { part.start } else { part.end }));
         }
         self.changed(cx);
     }
@@ -259,15 +271,19 @@ impl Render for CodeSelect {
     }
 }
 
-/// The byte of `line` at `x` on the screen: the nearest place between two
-/// characters, or for words and lines the character that is there.
-fn byte_at(layout: &TextLayout, line: &str, x: Pixels, unit: Unit, cx: &App) -> usize {
-    let x = x - layout.bounds().left();
-    let Some(drawn) = layout.line_layouts().first().map(|line| line.unwrapped_layout.clone()) else { return 0 };
+/// The byte of `line` at `x` on the screen, in the part of it that is drawn
+/// `on` there: the nearest place between two characters, or for words and
+/// lines the character that is there.
+fn byte_at(on: &Drawn, line: &str, x: Pixels, unit: Unit, cx: &App) -> usize {
+    let x = x - on.layout.bounds().left();
+    let Some(drawn) = on.layout.line_layouts().first().map(|line| line.unwrapped_layout.clone()) else { return on.part.start };
     let shown = whitespace::shown(line, look::show_whitespace(cx));
-    let text = shown.as_ref().map_or(line, |shown| shown.text.as_str());
+    let part = shown.as_ref().map_or(on.part.clone(), |shown| shown.range(&on.part));
+    let text = &shown.as_ref().map_or(line, |shown| shown.text.as_str())[part.clone()];
     let at = match drawn.index_for_x(x) {
         _ if x <= px(0.0) => 0,
+        // Where the line goes on in the next row, what is there is not meant.
+        None if unit != Unit::Char && on.part.end < line.len() => text.char_indices().next_back().map_or(0, |(at, _)| at),
         None => text.len(),
         Some(at) => {
             let next = at + text[at..].chars().next().map_or(0, char::len_utf8);
@@ -275,6 +291,7 @@ fn byte_at(layout: &TextLayout, line: &str, x: Pixels, unit: Unit, cx: &App) -> 
             if unit == Unit::Char && nearer { next } else { at }
         }
     };
+    let at = part.start + at;
     shown.as_ref().map_or(at, |shown| shown.back(at))
 }
 
@@ -292,11 +309,12 @@ impl Selecting {
         now.in_line(text, i)
     }
 
-    /// The code of line `i`, `layout` of it, up to the end of the row.
-    pub fn on_code(&self, code: impl IntoElement, i: usize, side: Option<bool>, layout: TextLayout) -> Div {
+    /// The code that is drawn `on` a row, up to the end of that.
+    pub fn on_code(&self, code: impl IntoElement, on: Drawn) -> Div {
         let (this, asked) = (self.this.clone(), self.this.clone());
+        let (i, from) = (on.line, on.part.start);
         div()
-            .debug_selector(|| format!("code-{i}"))
+            .debug_selector(|| if from == 0 { format!("code-{i}") } else { format!("code-{i}-from-{from}") })
             .flex()
             .flex_grow(1.0)
             .flex_shrink_0()
@@ -305,18 +323,18 @@ impl Selecting {
             .cursor_text()
             .child(code)
             .on_mouse_down(MouseButton::Left, move |event, window, cx| {
-                this.update(cx, |this, cx| this.press(i, side, &layout, event, window, cx)).ok();
+                this.update(cx, |this, cx| this.press(&on, event, window, cx)).ok();
             })
             .on_mouse_down(MouseButton::Right, move |event, window, cx| {
                 asked.update(cx, |this, cx| this.open_menu(i, event.position, window, cx)).ok();
             })
     }
 
-    /// A row, with its lines.
-    pub fn on_row(&self, row: Div, lines: Vec<(usize, Option<bool>, TextLayout)>) -> Div {
+    /// A row, with its code.
+    pub fn on_row(&self, row: Div, code: Vec<Drawn>) -> Div {
         let this = self.this.clone();
         row.on_mouse_move(move |event, _, cx| {
-            this.update(cx, |this, cx| this.drag(&lines, event, cx)).ok();
+            this.update(cx, |this, cx| this.drag(&code, event, cx)).ok();
         })
     }
 

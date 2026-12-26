@@ -13,7 +13,7 @@ actions!(
     [
         Open, Reload, Quit, SwitchBranch, ShowHistory, ShowChanges, ShowStashes, Search, Find, CurrentBranch, CloseSearch, NextMatch, PreviousMatch, Up, Down,
         PageUp, PageDown, First, Last, ExtendUp, ExtendDown, NextList, Expand, Collapse, ToggleStaged, StageAll, UnstageAll, DiscardChanges, Commit, Amend, StashChanges, Confirm, Cancel, ShowInHistory,
-        TogglePin, RemoveRepo, NewBranch, RenameBranch, DeleteBranch, Fetch, Pull, Push, PushTo, OpenSettings, ShowShortcuts, ZoomIn, ZoomOut, ZoomReset, IgnoreWhitespace, WholeFile, SideBySide, UndoHistory, ShowRemotes, ApplyPatch, OpenDiffTool, ShowGitCommands,
+        TogglePin, RemoveRepo, NewBranch, RenameBranch, DeleteBranch, Fetch, Pull, Push, PushTo, OpenSettings, ShowShortcuts, ZoomIn, ZoomOut, ZoomReset, IgnoreWhitespace, WholeFile, SideBySide, WordWrap, UndoHistory, ShowRemotes, ApplyPatch, OpenDiffTool, ShowGitCommands,
         ShowMenu, WriteMessage, ToggleBlame, DropStash, ShowWindow
     ]
 );
@@ -69,6 +69,7 @@ fn meaning(action: Action) -> (Box<dyn gpui::Action>, &'static str) {
         Action::IgnoreWhitespace => (Box::new(IgnoreWhitespace), "DoGit"),
         Action::WholeFile => (Box::new(WholeFile), "DoGit"),
         Action::SideBySide => (Box::new(SideBySide), "DoGit"),
+        Action::WordWrap => (Box::new(WordWrap), "DoGit"),
         Action::ZoomIn => (Box::new(ZoomIn), "DoGit"),
         Action::ZoomOut => (Box::new(ZoomOut), "DoGit"),
         Action::ZoomReset => (Box::new(ZoomReset), "DoGit"),
@@ -264,6 +265,7 @@ fn menus() -> [Menu; 3] {
             MenuItem::action("Ignore Whitespace", IgnoreWhitespace),
             MenuItem::action("Whole File", WholeFile),
             MenuItem::action("Side by Side", SideBySide),
+            MenuItem::action("Word Wrap", WordWrap),
             MenuItem::action("Open in Diff Tool", OpenDiffTool),
             MenuItem::separator(),
             MenuItem::action("Git Commands…", ShowGitCommands),

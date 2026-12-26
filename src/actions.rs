@@ -35,6 +35,7 @@ pub enum Action {
     IgnoreWhitespace,
     WholeFile,
     SideBySide,
+    WordWrap,
     DiffTool,
     GitCommands,
     ZoomIn,
@@ -101,6 +102,7 @@ const TABLE: &[Info] = &[
     Info { action: Action::IgnoreWhitespace, name: "ignore_whitespace", description: "Ignore whitespace in diffs, or not", scope: Scope::Everywhere, keys: &["Cmd+Alt+W"] },
     Info { action: Action::WholeFile, name: "whole_file", description: "Show the whole file in diffs, or not", scope: Scope::Everywhere, keys: &["Cmd+Alt+U"] },
     Info { action: Action::SideBySide, name: "side_by_side", description: "Show diffs side by side, or not", scope: Scope::Everywhere, keys: &["Cmd+Alt+B"] },
+    Info { action: Action::WordWrap, name: "word_wrap", description: "Wrap long lines in diffs, or not", scope: Scope::Everywhere, keys: &["Cmd+Alt+Z"] },
     Info { action: Action::DiffTool, name: "diff_tool", description: "Open the selected file's changes in the diff tool (git difftool)", scope: Scope::Everywhere, keys: &["Cmd+Shift+D"] },
     Info { action: Action::GitCommands, name: "git_commands", description: "The git commands DoGit ran, and what git answered", scope: Scope::Everywhere, keys: &["Cmd+Shift+G"] },
     Info { action: Action::ZoomIn, name: "zoom_in", description: "Zoom in", scope: Scope::Everywhere, keys: &["Cmd+=", "Cmd+Plus"] },
@@ -112,7 +114,7 @@ const TABLE: &[Info] = &[
 ];
 
 impl Action {
-    pub const ALL: [Action; 38] = [
+    pub const ALL: [Action; 39] = [
         Action::OpenRepo,
         Action::SwitchBranch,
         Action::History,
@@ -143,6 +145,7 @@ impl Action {
         Action::IgnoreWhitespace,
         Action::WholeFile,
         Action::SideBySide,
+        Action::WordWrap,
         Action::DiffTool,
         Action::GitCommands,
         Action::ZoomIn,

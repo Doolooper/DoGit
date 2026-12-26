@@ -19,6 +19,7 @@ struct Look {
     highlight: bool,
     show_whitespace: bool,
     side_by_side: bool,
+    word_wrap: bool,
     dock_git_commands: bool,
     fetch: crate::fetching::FetchKind,
     auto_fetch: (crate::fetching::AutoFetch, u32),
@@ -29,7 +30,7 @@ impl Global for Look {}
 
 /// Use the sizes of `config` from the next frame on, with fonts GPUI has (`fonts.rs`).
 pub fn apply(config: &Config, ui_font: Option<SharedString>, code_font: Option<SharedString>, cx: &mut App) {
-    cx.set_global(Look { zoom: config.zoom, code_size: config.code_size, ui_font, code_font, highlight: config.highlight, show_whitespace: config.show_whitespace, side_by_side: config.side_by_side, dock_git_commands: config.dock_git_commands, fetch: config.fetch, auto_fetch: (config.auto_fetch, config.auto_fetch_minutes), diff: diff::Options { ignore_space: config.ignore_whitespace, whole: config.whole_file } });
+    cx.set_global(Look { zoom: config.zoom, code_size: config.code_size, ui_font, code_font, highlight: config.highlight, show_whitespace: config.show_whitespace, side_by_side: config.side_by_side, word_wrap: config.word_wrap, dock_git_commands: config.dock_git_commands, fetch: config.fetch, auto_fetch: (config.auto_fetch, config.auto_fetch_minutes), diff: diff::Options { ignore_space: config.ignore_whitespace, whole: config.whole_file } });
     cx.refresh_windows();
 }
 
@@ -61,6 +62,11 @@ pub fn auto_fetch(cx: &App) -> (crate::fetching::AutoFetch, u32) {
 /// Whether diffs are drawn side by side (`side_by_side`).
 pub fn side_by_side(cx: &App) -> bool {
     cx.try_global::<Look>().is_some_and(|look| look.side_by_side)
+}
+
+/// Whether the long lines of diffs go on in the next row (`word_wrap`).
+pub fn word_wrap(cx: &App) -> bool {
+    cx.try_global::<Look>().is_some_and(|look| look.word_wrap)
 }
 
 /// Whether the Git commands are docked at the bottom of the window (`dock_git_commands`).

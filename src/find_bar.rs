@@ -134,21 +134,22 @@ impl FindBar {
     }
 
     fn top(&self, cx: &App) -> usize {
-        let Some((_, scroll)) = &self.text else { return 0 };
-        (-look::of_list(scroll).offset().y / diff_view::row_height(cx)).ceil().max(0.0) as usize
+        let Some((text, scroll)) = &self.text else { return 0 };
+        let rows = diff_view::rows_of(text, scroll, cx);
+        let row = (-look::of_list(scroll).offset().y / diff_view::row_height(cx)).ceil().max(0.0) as usize;
+        diff_view::line_in_row(text, rows.as_deref(), row, None).map_or(0, |(line, _)| line)
     }
 
     /// Scroll down or up to the match, if it is not in view already.
     fn reveal(&self, cx: &App) {
-        let (Some((_, scroll)), Some(hit)) = (&self.text, self.at.and_then(|at| self.found.get(at))) else { return };
+        let (Some((text, scroll)), Some(hit)) = (&self.text, self.at.and_then(|at| self.found.get(at))) else { return };
+        let at = match text {
+            Text::Diff(diff) => diff_view::rows(diff, scroll, cx).row_of(diff, hit.line, hit.range.start),
+            Text::Blame(_) => hit.line,
+        };
         let list = look::of_list(scroll);
         let (view, offset) = (list.bounds().size, list.offset());
         let row = diff_view::row_height(cx);
-        let Some((text, _)) = &self.text else { return };
-        let at = match text {
-            Text::Diff(diff) => diff_view::row_for(diff, hit.line, cx),
-            Text::Blame(_) => hit.line,
-        };
         let top = row * at as f32 + offset.y;
         if top < gpui::px(0.0) || top + row > view.height {
             scroll.scroll_to_item(at, ScrollStrategy::Center);
@@ -160,10 +161,14 @@ impl FindBar {
     fn reveal_sideways(&self, window: &Window, cx: &App) {
         let (Some((text, scroll)), Some(hit)) = (&self.text, self.at.and_then(|at| self.found.get(at))) else { return };
         let list = look::of_list(scroll);
-        let (view, mut offset) = (list.bounds().size, list.offset());
-        let start = match text {
-            Text::Diff(diff) => diff_view::text_start(diff, hit.line, cx),
-            Text::Blame(_) => look::scaled(look::for_code(crate::blame_view::GUTTER, cx), cx),
+        let mut offset = list.offset();
+        let (start, width) = match text {
+            Text::Diff(diff) => match diff_view::code_place(diff, hit.line, scroll, cx) {
+                Some(place) => place,
+                // All of it is in view.
+                None => return,
+            },
+            Text::Blame(_) => (look::scaled(look::for_code(crate::blame_view::GUTTER, cx), cx), list.bounds().size.width),
         };
         // As drawn: tabs are spaces, or marks (`whitespace.rs`).
         let line = text.line(hit.line);
@@ -172,8 +177,8 @@ impl FindBar {
         let run = TextRun { len: line.len(), font: look::code_font(cx), color: gpui::black(), background_color: None, underline: None, strikethrough: None };
         let layout = window.text_system().layout_line(line, look::code_pixels(cx), &[run], None);
         let (left, right) = (start + layout.x_for_index(range.start), start + layout.x_for_index(range.end));
-        if left + offset.x < gpui::px(0.0) || right + offset.x > view.width {
-            offset.x = if right < view.width { gpui::px(0.0) } else { view.width / 3.0 - left };
+        if left + offset.x < gpui::px(0.0) || right + offset.x > width {
+            offset.x = if right < width { gpui::px(0.0) } else { width / 3.0 - left };
             list.set_offset(offset);
         }
     }

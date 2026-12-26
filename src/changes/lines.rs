@@ -82,11 +82,16 @@ impl Changes {
     /// Scroll to what the keys are on.
     fn reveal(&self, cx: &App) {
         let (Some(pick), Some(Ok(diff))) = (&self.pick, &self.diff) else { return };
-        let row = diff_view::row_for(diff, pick.at(), cx);
+        let (first, last) = diff_view::rows(diff, &self.diff_scroll, cx).rows_of(diff, pick.at());
         if pick.by_line() {
+            // All the rows of a line that is wrapped, or as many as there is room for.
+            let list = look::of_list(&self.diff_scroll);
+            let (height, above, room) = (diff_view::row_height(cx), -list.offset().y, list.bounds().size.height);
+            let last = last.min(first + ((room / height) as usize).saturating_sub(1));
+            let row = if height * (first as f32) < above { first } else { last };
             self.diff_scroll.scroll_to_item(row, ScrollStrategy::Nearest);
         } else {
-            self.diff_scroll.scroll_to_item_strict(row, ScrollStrategy::Top);
+            self.diff_scroll.scroll_to_item_strict(first, ScrollStrategy::Top);
         }
     }
 
@@ -428,6 +433,21 @@ mod tests {
             let Some((Some(pick), (diff, ..))) = self.split().map(|split| (self.pick.as_ref(), split)) else { return String::new() };
             let text = |&i: &usize| format!("{}{}", if diff.lines[i].kind == LineKind::Added { '+' } else { '-' }, diff.lines[i].text);
             pick.lines().iter().map(text).collect::<Vec<_>>().join(" ")
+        }
+
+        /// The text selected in the diff.
+        pub fn selected_text(&self, cx: &App) -> String {
+            self.select.read(cx).selected()
+        }
+
+        pub fn diff_scroll(&self) -> &gpui::UniformListScrollHandle {
+            &self.diff_scroll
+        }
+
+        /// The line of the diff in a row of its list.
+        pub fn line_in_row(&self, row: usize, cx: &App) -> Option<usize> {
+            let diff = self.diff.as_ref()?.as_ref().ok()?;
+            diff_view::rows(diff, &self.diff_scroll, cx).line_in(diff, row, None).map(|(line, _)| line)
         }
 
         /// The rows of the diff.

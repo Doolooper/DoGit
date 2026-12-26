@@ -61,6 +61,7 @@ from egui cheap: no Git or layout code had to change for it.
 | `src/highlight.rs` | Syntax highlighting: languages by file name, a scanner per line with the state carried between lines, block comments nested where the language does (tested) | No |
 | `src/errlog.rs` | The error log: failed git commands, load failures and panics appended to `dogit.log` with the time, moved aside past 1 MB, and read back newest first (tested) | No |
 | `src/file_history.rs` | One file's commits across renames and copies, a name at a time and newer names first, a folder's commits, and a file's blame (`git blame --porcelain`) in a commit or the working copy, parsed (tested) | No |
+| `src/rows.rs` | The rows a diff is drawn in: where long lines wrap, how many rows each line or pair takes, which line a row shows, and how wide the two sides are (tested) | No |
 | `src/selection.rs` | Text selected in a diff or blame: characters, words or lines, on one side of a diff side by side, and what is copied (tested) | No |
 | `src/find.rs` | Where a text is in the lines of a diff or blame (match case, whole words), and the match after a place (tested) | No |
 | `src/search.rs` | History search: words of a query matched in summary, author, hash start and ref names, ignoring case, and in whole messages if asked, with the offsets to highlight; the filters narrow the commits first (tested) | No |
@@ -90,7 +91,7 @@ from egui cheap: no Git or layout code had to change for it.
 | `src/stashes.rs` | The Stashes mode and its dialogs | Yes |
 | `src/stash_form.rs` | What is asked before stashing, for Changes and Stashes: the message and what to take | Yes |
 | `src/files.rs` | The changed files of a commit or a stash as a folder tree: rows, closed folders, the cursor | Yes |
-| `src/diff_view.rs` | The diff panel, used by all modes, in one column or side by side, and its switches (-w, whole file, side by side) | Yes |
+| `src/diff_view.rs` | The diff panel, used by all modes, in one column or side by side with a line between that can be dragged, and its switches (-w, whole file, side by side, word wrap) | Yes |
 | `src/code_select.rs` | Selecting the text of a diff or blame with the mouse, scrolling while it is held past the edge, and copying it | Yes |
 | `src/find_bar.rs` | The bar that finds text in a diff or blame, its marks and icon | Yes |
 | `src/blame_view.rs` | The lines of a blame, in the same panel, and the line picked with the keys | Yes |
@@ -2684,6 +2685,29 @@ UI work (steps 23–25) is closed for now.
       colour.
     - Binary on Windows 10,736,640 → 10,742,784 bytes (+6,144); tests 430.
       Looked at on Windows, not tried on macOS or Linux.
+80. ✅ **Sides that can be resized, and word wrap** (a request).
+    - Side by side, each side was as wide as the longest line, so that with
+      a long one the new side was outside the view. Now the two share the
+      view, half each at first, and the line between them is dragged
+      (double-click: halves again). The share is one for all modes and is
+      not kept when DoGit quits, like the sizes of the panels.
+    - Long lines scroll sideways on both sides together, and the line
+      numbers and signs stay: the list scrolls by what is hidden, and each
+      row is put back by as much, so that only its code moves.
+    - Word wrap (`word_wrap`, ⌥⌘Z / Ctrl+Alt+Z, the fourth switch over a
+      diff, View → Word Wrap), in one column and side by side; off at
+      first. Not in the blame. Lines wrap before a word if they can, and go
+      on below their code; headers of hunks are cut.
+    - The list needs rows of one height, so a wrapped line takes several
+      (`rows.rs`). Find, the keys, selecting text and the marks on the
+      scrollbar ask it where a line is. When the width, the zoom or a
+      switch changes the rows, the line at the top of the view stays there.
+    - Measured on macOS: wrapping 10 MB of new lines takes 63 to 95 ms, once
+      for each width; a frame with one line of 500 KB takes 55 ms wrapped
+      (682 ms before its highlighting was made once for all its rows) and
+      197 ms not wrapped, as before.
+    - Binary on macOS 8,894,944 → 8,911,552 bytes (+16,608); tests 442. Looked at
+      in drawn screens on macOS, not tried on Windows or Linux.
 
 Check timings on any repo with (`DOGIT_TEST_FILE` adds one file's
 history, blame and highlighting):

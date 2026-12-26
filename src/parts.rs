@@ -22,6 +22,7 @@ use crate::highlight::{self, Language, State};
 use crate::icons::{self, Icon, Piece};
 use crate::look::{self, pt};
 use crate::nav;
+use crate::rows::Rows;
 use crate::theme::{Theme, color};
 use crate::whitespace;
 
@@ -126,10 +127,19 @@ pub struct Behind<'a> {
     pub selected: Option<Range<usize>>,
 }
 
+/// A line of code as it is drawn, in one row or in several.
+pub struct Code {
+    /// With its tabs and spaces as they are drawn, unless that is as they are.
+    shown: Option<whitespace::Shown>,
+    text: String,
+    /// In order, and none over another.
+    styles: Vec<(Range<usize>, HighlightStyle)>,
+}
+
 /// `text` in its highlighting colours, with the places in `behind` on theirs.
 /// A line of code: tabs are four columns, and spaces and tabs are marks
 /// when `spaces` (`whitespace.rs`); the ranges are of `text` as it is.
-pub fn code_line(text: &str, lang: Option<&Language>, state: State, behind: Behind, spaces: bool, theme: &Theme) -> StyledText {
+pub fn code(text: &str, lang: Option<&Language>, state: State, behind: Behind, spaces: bool, theme: &Theme) -> Code {
     let spans = lang.map(|lang| highlight::line(lang, text, state).0).unwrap_or_default();
     let shown = whitespace::shown(text, spaces);
     let place = |range: &Range<usize>| shown.as_ref().map_or_else(|| range.clone(), |shown| shown.range(range));
@@ -141,9 +151,23 @@ pub fn code_line(text: &str, lang: Option<&Language>, state: State, behind: Behi
     let found: Vec<_> = found.iter().map(|(range, at)| on(range, color(theme.palette.modified).opacity(if *at { 0.6 } else { 0.25 }))).collect();
     let selected = selected.filter(|range| !range.is_empty()).map(|range| on(&range, color(theme.selection)));
     let colours: Vec<_> = gpui::combine_highlights(styles, marks.collect::<Vec<_>>()).collect();
-    let text = StyledText::new(SharedString::from(shown.map_or_else(|| text.to_owned(), |shown| shown.text)));
     let marked: Vec<_> = gpui::combine_highlights(gpui::combine_highlights(colours, changed), found).collect();
-    text.with_highlights(gpui::combine_highlights(marked, selected))
+    let styles = gpui::combine_highlights(marked, selected).collect();
+    Code { text: if shown.is_some() { String::new() } else { text.to_owned() }, shown, styles }
+}
+
+impl Code {
+    /// These bytes of the line, for one row.
+    pub fn part(&self, part: &Range<usize>) -> StyledText {
+        let (text, part) = match &self.shown {
+            Some(shown) => (&shown.text, shown.range(part)),
+            None => (&self.text, part.clone()),
+        };
+        let first = self.styles.partition_point(|(range, _)| range.end <= part.start);
+        let styles = self.styles[first..].iter().take_while(|(range, _)| range.start < part.end);
+        let styles = styles.map(|(range, style)| (range.start.max(part.start) - part.start..range.end.min(part.end) - part.start, *style));
+        StyledText::new(SharedString::from(text[part.clone()].to_owned())).with_highlights(styles.collect::<Vec<_>>())
+    }
 }
 
 /// `text` with the characters at the byte offsets in `marks` standing out.
@@ -489,16 +513,19 @@ pub enum EdgeAt {
     Left,
     Right,
     Top,
+    /// Not on an edge: this far from the left.
+    At(Pixels),
 }
 
 /// The strip on a panel's edge that resizes it; the view handles the moves of
 /// the `drag` value. Each needs its own id: GPUI keeps the state of a drag by
 /// id, and two strips with one id would share it.
-pub fn splitter<T: 'static>(id: &'static str, at: EdgeAt, drag: impl Fn() -> T) -> impl IntoElement {
+pub fn splitter<T: 'static>(id: &'static str, at: EdgeAt, drag: impl Fn() -> T) -> Stateful<Div> {
     let strip = div().id(id).absolute().top_0();
     let strip = match at {
         EdgeAt::Left => strip.left_0().w(pt(5.0)).h_full().cursor_col_resize(),
         EdgeAt::Right => strip.right_0().w(pt(5.0)).h_full().cursor_col_resize(),
+        EdgeAt::At(x) => strip.left(x - px(2.0)).w(pt(5.0)).h_full().cursor_col_resize(),
         EdgeAt::Top => strip.left_0().h(pt(5.0)).w_full().cursor_row_resize(),
     };
     strip.on_drag(drag(), |_, _, _, cx| cx.new(|_| Empty))
@@ -579,16 +606,16 @@ pub trait WithScrollbar: ParentElement + Styled {
     }
 
     /// `scrollbar` for a diff, with marks where its changes are: lines
-    /// removed at the left of the track, added at the right. `sides`: it is
-    /// drawn side by side.
-    fn diff_scrollbar(self, id: &'static str, handle: &ScrollHandle, diff: &Arc<FileDiff>, sides: bool, theme: &'static Theme) -> Self {
-        with_bar(self, id, handle, Some((Arc::clone(diff), sides)), theme)
+    /// removed at the left of the track, added at the right. `rows` are those
+    /// it is drawn in.
+    fn diff_scrollbar(self, id: &'static str, handle: &ScrollHandle, diff: &Arc<FileDiff>, rows: &Arc<Rows>, theme: &'static Theme) -> Self {
+        with_bar(self, id, handle, Some((Arc::clone(diff), Arc::clone(rows))), theme)
     }
 }
 
 impl<T: ParentElement + Styled> WithScrollbar for T {}
 
-fn with_bar<T: ParentElement + Styled>(el: T, id: &'static str, handle: &ScrollHandle, diff: Option<(Arc<FileDiff>, bool)>, theme: &'static Theme) -> T {
+fn with_bar<T: ParentElement + Styled>(el: T, id: &'static str, handle: &ScrollHandle, diff: Option<(Arc<FileDiff>, Arc<Rows>)>, theme: &'static Theme) -> T {
     let (view, hidden, _) = seen(handle);
     let shown = view > px(0.0) && hidden > px(0.0);
     let list = handle.clone();
@@ -604,10 +631,9 @@ fn with_bar<T: ParentElement + Styled>(el: T, id: &'static str, handle: &ScrollH
 }
 
 /// The changes of `diff` on a track at `bounds`.
-fn paint_changes(diff: &FileDiff, sides: bool, bounds: Bounds<Pixels>, handle: &ScrollHandle, theme: &Theme, window: &mut Window) {
+fn paint_changes(diff: &FileDiff, rows: &Rows, bounds: Bounds<Pixels>, handle: &ScrollHandle, theme: &Theme, window: &mut Window) {
     let (view, hidden, _) = seen(handle);
-    let rows = if sides { diff.pairs().len() } else { diff.lines.len() };
-    let y = |row: usize| on_track((view + hidden) * (row as f32 / rows as f32), bounds.size.height, view, hidden);
+    let y = |at: usize| on_track((view + hidden) * (rows.first(at) as f32 / rows.len() as f32), bounds.size.height, view, hidden);
     let half = bounds.size.width / 2.0;
     for added in [false, true] {
         let (left, hue) = if added { (bounds.left() + half, theme.palette.added) } else { (bounds.left(), theme.palette.deleted) };
@@ -616,7 +642,7 @@ fn paint_changes(diff: &FileDiff, sides: bool, bounds: Bounds<Pixels>, handle: &
         };
         // Those that touch are painted as one: a large diff has more than the track has pixels.
         let mut last: Option<(Pixels, Pixels)> = None;
-        for change in diff.changes(sides).iter().filter(|change| change.added == added) {
+        for change in diff.changes(rows.layout.sides).iter().filter(|change| change.added == added) {
             let from = y(change.rows.start);
             let to = y(change.rows.end).max(from + LEAST_MARK);
             last = match last {
@@ -634,7 +660,7 @@ fn paint_changes(diff: &FileDiff, sides: bool, bounds: Bounds<Pixels>, handle: &
     }
 }
 
-fn bar(id: &'static str, handle: &ScrollHandle, diff: Option<(Arc<FileDiff>, bool)>, theme: &'static Theme) -> impl IntoElement {
+fn bar(id: &'static str, handle: &ScrollHandle, diff: Option<(Arc<FileDiff>, Arc<Rows>)>, theme: &'static Theme) -> impl IntoElement {
     let (view, hidden, above) = seen(handle);
     let at = (above / hidden).clamp(0.0, 1.0);
     // Where the track is on the screen, for a press on it.
@@ -679,8 +705,8 @@ fn bar(id: &'static str, handle: &ScrollHandle, diff: Option<(Arc<FileDiff>, boo
             }
         })
         .child(canvas(move |bounds, _, _| placed.set(bounds), move |bounds, (), window, _| {
-            if let Some((diff, sides)) = &diff {
-                paint_changes(diff, *sides, bounds, &marked, theme, window);
+            if let Some((diff, rows)) = &diff {
+                paint_changes(diff, rows, bounds, &marked, theme, window);
             }
         }).absolute().top_0().left_0().size_full())
         // The room over the thumb and under it, as `thumb` has it.

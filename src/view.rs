@@ -1342,6 +1342,11 @@ impl DoGit {
         self.settings.update(cx, |settings, cx| settings.set_side_by_side(on, cx));
     }
 
+    fn toggle_word_wrap(&self, cx: &mut Context<Self>) {
+        let on = !look::word_wrap(cx);
+        self.settings.update(cx, |settings, cx| settings.set_word_wrap(on, cx));
+    }
+
     /// Whitespace is ignored now, or no more, or the whole file is shown or
     /// not: the diffs shown are read again.
     fn reread_diffs(&mut self, cx: &mut Context<Self>) {
@@ -2921,6 +2926,7 @@ impl Render for DoGit {
             .on_action(cx.listener(|this, _: &IgnoreWhitespace, _, cx| this.toggle_whitespace(cx)))
             .on_action(cx.listener(|this, _: &WholeFile, _, cx| this.toggle_whole_file(cx)))
             .on_action(cx.listener(|this, _: &SideBySide, _, cx| this.toggle_side_by_side(cx)))
+            .on_action(cx.listener(|this, _: &WordWrap, _, cx| this.toggle_word_wrap(cx)))
             .on_action(cx.listener(Self::show_menu))
             .on_action(cx.listener(Self::write_message))
             .on_action(cx.listener(|this, _: &ToggleBlame, _, cx| this.toggle_blame(cx)))
@@ -7631,6 +7637,162 @@ mod tests {
         assert!(bounds("line-3", cx).origin.y > bounds("line-1", cx).origin.y);
     }
 
+    /// "start", a long line of words changed at both its ends, "end", and
+    /// `more` short lines after them, all new.
+    fn long_lines(more: usize) -> (TempDir, PathBuf) {
+        let (tmp, repo) = temp_repo();
+        let long = |ends: &str| format!("{ends} {}{ends}\n", "word ".repeat(100));
+        commit_file(&repo, "a.txt", &format!("start\n{}end\n", long("old")));
+        let more: String = (0..more).map(|i| format!("more {i}\n")).collect();
+        std::fs::write(repo.join("a.txt"), format!("start\n{}end\n{more}", long("new"))).unwrap();
+        (tmp, repo)
+    }
+
+    fn drag_from_to(from: gpui::Point<Pixels>, to: gpui::Point<Pixels>, cx: &mut VisualTestContext) {
+        cx.simulate_mouse_move(from, None, Modifiers::none());
+        cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_move(from + (to - from) * 0.5, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn the_line_between_the_sides_is_dragged(cx: &mut TestAppContext) {
+        let (_tmp, repo) = long_lines(0);
+        let (view, changes, cx) = &mut open_changes(&repo, cx);
+        keys(cx, &cmd("alt-b"));
+        // Header, "start", old beside new, "end".
+        let sides = |cx: &mut VisualTestContext| [cx.debug_bounds("line-2").unwrap(), cx.debug_bounds("line-3").unwrap()];
+        let whole = cx.debug_bounds("side-by-side").unwrap();
+        let [old, new] = sides(cx);
+        assert!((old.size.width - new.size.width).abs() <= px(1.0), "not halves, though the lines are longer: {old:?} {new:?}");
+        assert!((new.right() - whole.right()).abs() <= px(1.0), "the new side ends outside the view");
+        // Sideways the code of both goes, and the line numbers stay.
+        let code = |cx: &mut VisualTestContext| [cx.debug_bounds("code-2").unwrap().left(), cx.debug_bounds("code-3").unwrap().left()];
+        let before = code(cx);
+        cx.simulate_event(ScrollEvent { position: old.center(), delta: ScrollDelta::Pixels(point(px(-100.0), px(0.0))), ..Default::default() });
+        cx.run_until_parked();
+        assert_eq!((code(cx), sides(cx)), (before.map(|x| x - px(100.0)), [old, new]));
+        // The line is dragged, which selects no text and picks no lines.
+        let edge = cx.debug_bounds("sides-edge").unwrap().center();
+        drag_from_to(edge, point(whole.left() + whole.size.width * 0.75, edge.y), cx);
+        let [old, new] = sides(cx);
+        assert!((old.size.width - whole.size.width * 0.75).abs() < px(3.0), "{old:?} of {whole:?}");
+        assert!((new.right() - whole.right()).abs() <= px(1.0));
+        assert_eq!(changes.read_with(cx, |c, cx| (c.picked(), c.selected_text(cx))), Default::default());
+        // Neither side can be closed.
+        let edge = cx.debug_bounds("sides-edge").unwrap().center();
+        drag_from_to(edge, point(whole.right() + px(50.0), edge.y), cx);
+        assert!(sides(cx)[1].size.width > px(100.0), "{:?}", sides(cx));
+        // It is the same in the history, and a double click makes halves again.
+        let kept = sides(cx)[0].size.width / whole.size.width;
+        git(&repo, &["commit", "-q", "-am", "long"]);
+        keys(cx, &cmd("1"));
+        keys(cx, "f5");
+        cx.run_until_parked();
+        keys(cx, "home");
+        view.read_with(cx, |view, _| assert_eq!(view.mode, Mode::History));
+        let (whole, edge) = (cx.debug_bounds("side-by-side").unwrap(), cx.debug_bounds("sides-edge").unwrap().center());
+        assert!(((edge.x - whole.left()) / whole.size.width - kept).abs() < 0.1, "{edge:?} {whole:?} {kept}");
+        click_times(edge, 2, cx);
+        let edge = cx.debug_bounds("sides-edge").unwrap().center();
+        assert!((edge.x - whole.center().x).abs() < px(3.0), "{edge:?} {whole:?}");
+    }
+
+    #[gpui::test]
+    fn long_lines_of_a_diff_are_wrapped(cx: &mut TestAppContext) {
+        let (_tmp, repo) = long_lines(200);
+        let dir = temp_dir();
+        let file = dir.0.join("config.toml");
+        let (view, cx) = &mut open_with(Some(&repo), Box::new(RepoList::default), Config::load_file(file.clone()), cx);
+        keys(cx, &cmd("2"));
+        cx.run_until_parked();
+        let changes = view.read_with(cx, |view, _| view.changes.clone().unwrap());
+        let scroll = changes.read_with(cx, |c, _| c.diff_scroll().clone());
+        let list = |cx: &mut VisualTestContext| cx.update(|_, _| look::of_list(&scroll));
+        // The rows of the list, by how high it is.
+        let rows = |cx: &mut VisualTestContext| {
+            let (list, height) = (list(cx), cx.update(|_, cx| diff_view::row_height(cx)));
+            ((list.max_offset().y + list.bounds().size.height) / height).round() as usize
+        };
+        let top = |line: &'static str, cx: &mut VisualTestContext| cx.debug_bounds(line).unwrap().top();
+        // Header, "start", old, new, "end", and 200 more.
+        assert_eq!(rows(cx), 205);
+        assert!(list(cx).max_offset().x > px(0.0));
+        press_on("word-wrap", MouseButton::Left, cx);
+        assert!(std::fs::read_to_string(&file).unwrap().contains("\nword_wrap = true\n"));
+        let wrapped = rows(cx);
+        assert!(wrapped > 207, "{wrapped}");
+        assert_eq!(list(cx).max_offset().x, px(0.0), "there is nothing to scroll sideways to");
+        // Side by side there is less room for each: more rows, and "end" is below both.
+        keys(cx, &cmd("alt-b"));
+        let halves = rows(cx);
+        assert!(halves > wrapped - 1, "{halves} {wrapped}");
+        assert_eq!(top("code-2", cx), top("code-3", cx));
+        assert!(top("code-4", cx) > top("code-2", cx) + px(60.0));
+        // The more room it has, the fewer rows it takes.
+        let (whole, edge) = (cx.debug_bounds("side-by-side").unwrap(), cx.debug_bounds("sides-edge").unwrap().center());
+        drag_from_to(edge, point(whole.left() + whole.size.width * 0.8, edge.y), cx);
+        assert!(rows(cx) > halves, "{} {halves}", rows(cx));
+        // Text is selected over the rows of a line, without a break in it.
+        let first = cx.debug_bounds("code-2").unwrap();
+        let from = point(first.left() + px(1.0), first.center().y);
+        drag_from_to(from, from + point(px(0.0), first.size.height), cx);
+        let selected = changes.read_with(cx, |c, cx| c.selected_text(cx));
+        assert!(selected.starts_with("old word word") && selected.ends_with("word ") && !selected.contains('\n'), "{selected:?}");
+        // What is at the top stays there when lines are wrapped no more, and again.
+        let first_line = |cx: &mut VisualTestContext| {
+            cx.update(|_, cx| {
+                let row = (-look::of_list(&scroll).offset().y / diff_view::row_height(cx)).round() as usize;
+                changes.read(cx).line_in_row(row, cx)
+            })
+        };
+        cx.update(|window, cx| {
+            let (list, height) = (look::of_list(&scroll), diff_view::row_height(cx));
+            list.set_offset(point(px(0.0), -height * 60.0));
+            window.refresh();
+        });
+        cx.run_until_parked();
+        let at_top = first_line(cx);
+        assert!(at_top.is_some_and(|line| line > 4), "{at_top:?}");
+        for _ in 0..2 {
+            keys(cx, &cmd("alt-z"));
+            assert_eq!(first_line(cx), at_top);
+        }
+        // The keys show a line where it is now, also the last one.
+        let last = "code-204";
+        let (edge, middle) = (cx.debug_bounds("sides-edge").unwrap(), list(cx).bounds().center());
+        click_times(point(edge.right() + px(10.0), middle.y), 1, cx);
+        assert!(changes.read_with(cx, |c, _| c.picked()).starts_with("+more"));
+        keys(cx, "end");
+        let (line, view_now) = (cx.debug_bounds(last).unwrap(), list(cx).bounds());
+        assert!(line.top() >= view_now.top() && line.bottom() <= view_now.bottom() + px(1.0), "{line:?} {view_now:?}");
+    }
+
+    #[gpui::test]
+    fn finds_text_in_a_wrapped_line(cx: &mut TestAppContext) {
+        let (_tmp, repo) = temp_repo();
+        // Far more rows than the view has, and the word at the end of them.
+        commit_file(&repo, "a.txt", &format!("{}needle\n", "word ".repeat(4000)));
+        let (view, cx) = &mut open(&repo, cx);
+        keys(cx, &cmd("alt-z"));
+        for sides in [false, true] {
+            if sides {
+                keys(cx, &cmd("alt-b"));
+            }
+            view.update(cx, |view, _| look::of_list(&view.diff_scroll).set_offset(Default::default()));
+            keys(cx, &cmd("alt-f"));
+            cx.simulate_input("needle");
+            cx.run_until_parked();
+            keys(cx, "enter");
+            assert_eq!(finds(view, cx), (Some(1), 1));
+            let list = view.read_with(cx, |view, _| look::of_list(&view.diff_scroll));
+            assert!((list.max_offset().y + list.offset().y).abs() < px(20.0), "{:?} of {:?}", list.offset(), list.max_offset());
+            keys(cx, "escape");
+        }
+    }
+
     #[gpui::test]
     fn the_git_commands_window_follows_what_ran(cx: &mut TestAppContext) {
         let (_tmp, repo) = sixty();
@@ -8370,6 +8532,13 @@ mod tests {
             press(&mut cx, "enter");
             shoot(&mut cx, "find");
             press(&mut cx, "escape escape");
+            press(&mut cx, &cmd("alt-b"));
+            shoot(&mut cx, "sides");
+            press(&mut cx, &cmd("alt-z"));
+            shoot(&mut cx, "sides-wrapped");
+            press(&mut cx, &cmd("alt-b"));
+            shoot(&mut cx, "wrapped");
+            press(&mut cx, &cmd("alt-z"));
             // The history of the file whose diff is open, its blame, and the menu.
             let commit = cx.update(|cx| view.read(cx).selected.as_ref().unwrap().commit);
             let at = gpui::point(px(300.0), px(200.0));

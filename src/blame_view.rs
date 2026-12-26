@@ -9,7 +9,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use gix::ObjectId;
 use gpui::{AnyElement, App, ClickEvent, ListHorizontalSizingBehavior, MouseButton, MouseDownEvent, ScrollStrategy, UniformListScrollHandle, Window, div, prelude::*, uniform_list};
 
-use crate::code_select::Selecting;
+use crate::code_select::{Drawn, Selecting};
 use crate::diff_view::{self, ROW};
 use crate::file_history::Blame;
 use crate::find_bar::Marks;
@@ -109,8 +109,9 @@ fn row(blame: &Blame, i: usize, current: ObjectId, now: i64, marks: Option<&Mark
             })
     };
     let behind = parts::Behind { changed: (&[], gpui::transparent_black()), found: &found, selected: select.in_line(i) };
-    let code = parts::code_line(&line.text, blame.lang.filter(|_| look::highlight(cx)), line.state, behind, look::show_whitespace(cx), theme);
-    let layout = code.layout().clone();
+    let part = 0..line.text.len();
+    let code = parts::code(&line.text, blame.lang.filter(|_| look::highlight(cx)), line.state, behind, look::show_whitespace(cx), theme).part(&part);
+    let on = Drawn { line: i, side: None, part, layout: code.layout().clone() };
     let row = div()
         .flex()
         .items_center()
@@ -123,6 +124,6 @@ fn row(blame: &Blame, i: usize, current: ObjectId, now: i64, marks: Option<&Mark
         .when(first && i > 0, |el| el.border_t_1().border_color(color(theme.line)))
         .child(gutter)
         .child(div().w(width(NUMBER)).flex_shrink_0().text_right().text_color(weak).child((i + 1).to_string()))
-        .child(select.on_code(div().pl_4().pr_4().child(code), i, None, layout.clone()));
-    select.on_row(row, vec![(i, None, layout)])
+        .child(select.on_code(div().pl_4().pr_4().child(code), on.clone()));
+    select.on_row(row, vec![on])
 }
