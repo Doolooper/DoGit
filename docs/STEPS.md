@@ -2717,8 +2717,9 @@ UI work (steps 23–25) is closed for now.
 81. ✅ **A shorter README, and a changelog** (a request). Documentation only.
     - The features are in [FEATURES.md](FEATURES.md), by part of the app, and
       the settings and shortcuts in [CONFIGURATION.md](CONFIGURATION.md). The
-      README names the main ones and links there:
-      442 → 148 lines.
+      README names the main ones and links there. What is for people who work
+      on DoGit is in [CONTRIBUTING.md](../CONTRIBUTING.md). README: 442 → 127
+      lines.
     - [CHANGELOG.md](../CHANGELOG.md) has what changed for users in 0.1.0,
       0.2.0 and 0.2.1.
     - The sizes in the README were old ones. They are now those CI measured

@@ -17,6 +17,8 @@ A small, fast desktop Git GUI in Rust (`gpui`, `gix` for reads, the
   settings and default shortcuts; keep them in step when one of those
   changes. `README.md` stays short: it only names the main features and links
   to them.
+- `CONTRIBUTING.md` is for people who work on DoGit: checks, layout of the
+  code, rules. Keep it in step with the rules below.
 - `CHANGELOG.md` says what changed for users. Add a line under "Unreleased"
   with the work; at a release, that section gets the version and date.
 

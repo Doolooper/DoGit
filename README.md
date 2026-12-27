@@ -111,37 +111,16 @@ and Linux):
 
 **[All settings and shortcuts](docs/CONFIGURATION.md)**
 
-## Development
+## Contributing
 
-```sh
-cargo test
-cargo clippy --release --all-targets
-```
-
-[CI](.github/workflows/ci.yml) runs both on Windows, Linux and macOS for
-every push and pull request, and reports the release binary size.
-
-- [docs/FEATURES.md](docs/FEATURES.md): every feature in detail.
-- [docs/CONFIGURATION.md](docs/CONFIGURATION.md): settings and shortcuts.
-- [docs/STEPS.md](docs/STEPS.md): the build plan, the architecture (which
-  file does what) and measured numbers.
-- [docs/UI.md](docs/UI.md): the UI design.
-- [docs/GPUI.md](docs/GPUI.md): what was measured and learned about GPUI, the
-  UI framework.
-- [docs/LATER.md](docs/LATER.md): ideas not yet scheduled.
-
-Git work and layout math live in UI-free modules with unit tests; the
-views only draw and handle input. Dependencies are trimmed on purpose to
-keep the binary small.
+[CONTRIBUTING.md](CONTRIBUTING.md) has how to report a problem, how to check a
+change, how the code is laid out, and what the other documents are for.
 
 ## Status
 
-Early and in active development, on macOS. The window is drawn with
-[GPUI](https://www.gpui.rs/) since step 29 of
-[docs/STEPS.md](docs/STEPS.md); release 0.1.0 was still the version drawn
-with egui. CI builds and tests this one on Windows and Linux too (no tray on
-Linux: closing the window quits), but it has not been tried there by hand
-yet.
+Early and in active development. It is used by hand on macOS and Windows; on
+Linux, CI builds and tests it, but it has not been tried by hand yet. Linux
+has no tray: closing the window quits.
 
 ## License
 
