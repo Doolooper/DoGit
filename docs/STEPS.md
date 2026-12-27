@@ -2714,6 +2714,18 @@ UI work (steps 23–25) is closed for now.
       197 ms not wrapped, as before.
     - Binary on macOS 8,894,944 → 8,911,552 bytes (+16,608); tests 442. Looked at
       in drawn screens on macOS, not tried on Windows or Linux.
+81. ✅ **A shorter README, and a changelog** (a request). Documentation only.
+    - The features are in [FEATURES.md](FEATURES.md), by part of the app, and
+      the settings and shortcuts in [CONFIGURATION.md](CONFIGURATION.md). The
+      README names the main ones and links there:
+      442 → 148 lines.
+    - [CHANGELOG.md](../CHANGELOG.md) has what changed for users in 0.1.0,
+      0.2.0 and 0.2.1.
+    - The sizes in the README were old ones. They are now those CI measured
+      for 0.2.1: macOS 8,928,368, Windows 10,744,320 and Linux 19,959,288
+      bytes.
+    - Left: `release.yml` still writes GitHub's own notes; the section of the
+      changelog is copied over them by hand.
 
 Check timings on any repo with (`DOGIT_TEST_FILE` adds one file's
 history, blame and highlighting):

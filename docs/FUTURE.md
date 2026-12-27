@@ -121,7 +121,7 @@ not touched. This covers untracked files, which `git stash create` leaves out.
 Then the question before a discard is no longer needed. In its place the
 status line says "Discarded 3 files" with an Undo button.
 
-Limits, to be said in the README:
+Limits, to be said in FEATURES.md:
 
 - Git removes objects that nothing points to after two weeks by default
   (`gc.pruneExpire`), so that is how long it lasts.
@@ -511,8 +511,7 @@ beside it, using the fuzzy search there is.
   `main`, and fail above a limit.
 - Load time, first diff and memory on a generated repository, as a trend. CI
   machines vary, so this warns and does not fail.
-- README says 9.4 MB on Windows; it is 10.7 MB at step 77. Write it at each
-  release.
+- The README gives the binary sizes of 0.2.1. Write them at each release.
 
 ### 8.6 When it goes wrong
 

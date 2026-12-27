@@ -13,8 +13,12 @@ A small, fast desktop Git GUI in Rust (`gpui`, `gix` for reads, the
   learned" before working on a view.
 - `docs/LATER.md` holds unscheduled work; when an item is picked up, move
   it into `docs/STEPS.md` and remove it from `LATER.md`.
-- `README.md` lists the features, settings and default shortcuts; keep it
-  in step when one of those changes.
+- `docs/FEATURES.md` describes every feature, and `docs/CONFIGURATION.md` the
+  settings and default shortcuts; keep them in step when one of those
+  changes. `README.md` stays short: it only names the main features and links
+  to them.
+- `CHANGELOG.md` says what changed for users. Add a line under "Unreleased"
+  with the work; at a release, that section gets the version and date.
 
 ## Rules
 
